@@ -122,12 +122,36 @@ func streamSinkFromContext(ctx context.Context) func(StreamEvent) {
 	return sink
 }
 
-// withoutStreamSink returns a context with any stream sink removed. Internal
-// housekeeping calls (Session Summary, Compaction, the memory-flush
-// sub-agent) must never stream to the caller's sink - their output/usage is
-// explicitly excluded from -mode stream-jsonl (see spec 4.1, 4.2).
-func withoutStreamSink(ctx context.Context) context.Context {
-	return context.WithValue(ctx, streamSinkKey{}, (func(StreamEvent))(nil))
+type answerHookKey struct{}
+
+// WithAnswerHook attaches a callback that Process invokes as soon as the
+// model's answer is appended to the session - before compaction, summary
+// generation, persistence, and AfterChat hooks run. Callers that want to
+// react to the answer as fast as possible (e.g. gateway/router.go sending
+// the reply to a channel before AfterChat's memory-flush sub-agent runs,
+// which can take several seconds) should use this instead of waiting for
+// Process to return; Process still runs its housekeeping and returns
+// synchronously afterward, so callers that don't need the early signal (the
+// CLI) are unaffected.
+func WithAnswerHook(ctx context.Context, hook func(*goai.TextResult)) context.Context {
+	return context.WithValue(ctx, answerHookKey{}, hook)
+}
+
+func answerHookFromContext(ctx context.Context) func(*goai.TextResult) {
+	hook, _ := ctx.Value(answerHookKey{}).(func(*goai.TextResult))
+	return hook
+}
+
+// withoutInternalHooks returns a context with the stream sink and answer
+// hook both removed. Internal housekeeping calls (Session Summary,
+// Compaction, the memory-flush sub-agent) must never trigger either - a
+// stream sink would leak their own text/tool events into e.g. -mode
+// stream-jsonl (spec 4.1, 4.2), and an answer hook would make the
+// memory-flush sub-agent's own Process call re-fire the caller's "send the
+// reply" callback with the flush turn's irrelevant result.
+func withoutInternalHooks(ctx context.Context) context.Context {
+	ctx = context.WithValue(ctx, streamSinkKey{}, (func(StreamEvent))(nil))
+	return context.WithValue(ctx, answerHookKey{}, (func(*goai.TextResult))(nil))
 }
 
 // Process runs one conversational turn: builds the system prompt and tool
@@ -198,8 +222,12 @@ func (a *Agent) Process(ctx context.Context, userInput string, attachments ...At
 
 	a.Session.AppendResult(result)
 
+	if hook := answerHookFromContext(ctx); hook != nil {
+		hook(result)
+	}
+
 	if a.skipPersist {
-		afterChatCtx := withoutStreamSink(ctx)
+		afterChatCtx := withoutInternalHooks(ctx)
 		for _, p := range a.Plugins {
 			if p.AfterChat != nil {
 				p.AfterChat(afterChatCtx, result)
@@ -215,7 +243,7 @@ func (a *Agent) Process(ctx context.Context, userInput string, attachments ...At
 		return nil, err
 	}
 
-	afterChatCtx := withoutStreamSink(ctx)
+	afterChatCtx := withoutInternalHooks(ctx)
 	for _, p := range a.Plugins {
 		if p.AfterChat != nil {
 			p.AfterChat(afterChatCtx, result)
@@ -268,6 +296,21 @@ func (a *Agent) processStream(ctx context.Context, opts []goai.Option, sink func
 	if err := stream.Err(); err != nil {
 		return nil, err
 	}
+
+	// goai quirk: for StreamText, TextResult.Text includes reasoning tokens
+	// for backward compatibility (unlike GenerateText, where it's already
+	// text-only) - see the goai.TextResult.Text doc comment. Left as-is, this
+	// leaks the model's thinking straight into whatever the caller sends the
+	// user (observed live: Telegram replies started with a visible reasoning
+	// preamble like "The user is requesting a one-sentence reply..." ahead of
+	// the real answer). Steps[i].Text is documented as reasoning-free, so
+	// rebuild Text from that instead, matching GenerateText's behavior.
+	var clean strings.Builder
+	for _, s := range result.Steps {
+		clean.WriteString(s.Text)
+	}
+	result.Text = clean.String()
+
 	return result, nil
 }
 
@@ -298,7 +341,7 @@ func (a *Agent) generateSummary(ctx context.Context) {
 	// model's own previous long answer. Appending an explicit user request
 	// gives the model a live turn to respond to.
 	messages := append(lightMessages, goai.UserMessage(summaryUserPrompt))
-	result, err := goai.GenerateText(withoutStreamSink(ctx), a.Model,
+	result, err := goai.GenerateText(withoutInternalHooks(ctx), a.Model,
 		goai.WithSystem(summarySystemPrompt),
 		goai.WithMessages(messages...),
 		goai.WithMaxSteps(1),

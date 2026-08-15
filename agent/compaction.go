@@ -40,7 +40,7 @@ func (a *Agent) maybeCompact(ctx context.Context, result *goai.TextResult) {
 	// appended here too, built from a fresh slice so it never aliases
 	// a.Session.Messages' backing array.
 	messages := append(append([]provider.Message(nil), a.Session.Messages...), goai.UserMessage(compactionUserPrompt))
-	summary, err := goai.GenerateText(withoutStreamSink(ctx), a.Model,
+	summary, err := goai.GenerateText(withoutInternalHooks(ctx), a.Model,
 		goai.WithSystem(compactionSystemPrompt),
 		goai.WithMessages(messages...),
 		goai.WithMaxSteps(1),

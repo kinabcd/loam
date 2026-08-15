@@ -1,6 +1,6 @@
 # Loam Agent Harness 計劃書
 
-狀態：**已實作第一版**。`agent/` 與 `cmd/loam/main.go` 已依本文件寫完，通過 `go build`／`go vet`／`gofmt`／`go test ./...`，並對 `openai-compat`（`https://loquat.lospot.tw/v1`）跑過真實端到端驗證（text／json／stream-jsonl 三種模式、多輪 `-c` 延續、`-r`、工具呼叫、記憶寫入皆手動驗證過）。文中內容已同步更新為實作後的實際行為；與原始設計不同的地方（多半是實測抓到的正確性 bug）會標註「**實作修正**」。
+狀態：**已實作第一版**，並持續依 gateway（`specs/gateway.md`）真實使用中發現的問題修正。`agent/` 與 `cmd/loam/main.go` 已依本文件寫完，通過 `go build`／`go vet`／`gofmt`／`go test ./...`，並對 `openai-compat`（`https://loquat.lospot.tw/v1`）跑過真實端到端驗證（text／json／stream-jsonl 三種模式、多輪 `-c` 延續、`-r`、工具呼叫、記憶寫入皆手動驗證過；之後又對真實 Telegram 驗證過 `WithAnswerHook`／`processStream` 的兩個修正，見第 10 節第 5、6 點）。文中內容已同步更新為實作後的實際行為；與原始設計不同的地方（多半是實測抓到的正確性 bug）會標註「**實作修正**」。
 範圍：`cmd/loam` CLI 入口 + `agent/` 套件（對話歷史／工具使用／記憶／技能／AGENTS.md 載入）
 
 ## 0. 背景與現況問題
@@ -216,7 +216,21 @@ type StreamEvent struct {
 func WithStreamSink(ctx context.Context, sink func(StreamEvent)) context.Context
 ```
 
-`cmd/loam` 只在 `-mode stream-jsonl` 時呼叫 `WithStreamSink`，把 sink 接到「收到事件就序列化印一行 JSONL」；`Process` 內部再用一個 `withoutStreamSink(ctx)`，在呼叫 Session Summary（4.1）、Compaction（4.2）、以及 `AfterChat` hook（例如 `MemoryPlugin` 的 flush sub-agent）之前，把 sink 從 ctx 裡拔掉——**這是實測時抓到的第二個真實 bug**：一開始沒有這層防護，flush sub-agent 自己的工具呼叫／文字輸出會混進使用者看到的 JSONL 串流裡；修法是這三個內部呼叫點一律先過 `withoutStreamSink`，讓它們永遠走 plain `GenerateText`，不管外層 ctx 有沒有掛 sink。
+`cmd/loam` 只在 `-mode stream-jsonl` 時呼叫 `WithStreamSink`，把 sink 接到「收到事件就序列化印一行 JSONL」；`Process` 內部再用一個 `withoutInternalHooks(ctx)`（**實作修正**：原名 `withoutStreamSink`，見下方擴充說明），在呼叫 Session Summary（4.1）、Compaction（4.2）、以及 `AfterChat` hook（例如 `MemoryPlugin` 的 flush sub-agent）之前，把 sink 從 ctx 裡拔掉——**這是實測時抓到的第二個真實 bug**：一開始沒有這層防護，flush sub-agent 自己的工具呼叫／文字輸出會混進使用者看到的 JSONL 串流裡；修法是這三個內部呼叫點一律先過這個函式，讓它們永遠走 plain `GenerateText`，不管外層 ctx 有沒有掛 sink。
+
+**實作修正——`processStream` 回傳的 `TextResult.Text` 混入 thinking 內容（第 5 個真實 bug，經 gateway 對 Telegram 手動測試發現）**：`goai`（`v0.9.4`）的 `TextResult.Text` 文件明確寫著「for StreamText, this includes reasoning tokens (ChunkReasoning) for backward compatibility. Use Steps[n].Text for text-only content excluding reasoning.」——也就是說走 `StreamText`（`-mode stream-jsonl`，以及 gateway 任何用到 `WithStreamSink` 的呼叫）時，`Process` 回傳的 `result.Text` 會夾帶模型的 reasoning 文字；只有 `GenerateText`（`-mode text`／`json`）的 `.Text`才是純文字。這跟本文件第 71 行原本假設的「`Text`／`Reasoning` 是所有 step 串接後的結果」不符（那個假設其實比較接近 `GenerateText` 的行為，`StreamText` 是例外）。實測時在 gateway 端具體看到的症狀：Telegram 收到的回覆開頭多了一段模型自己的推理文字（例如「The user is requesting a one-sentence reply. It's simple.」），才發現這個落差。修法是 `processStream`（`agent/agent.go`）拿到 `stream.Result()` 之後，額外把 `Text` 欄位用 `Steps[i].Text`（文件保證不含 reasoning）重新串接覆寫過去，讓 `Process` 回傳的 `TextResult.Text` 不管走哪條路徑都是乾淨文字——回歸測試見 `agent/agent_test.go` 的 `TestProcessStreamStripsReasoningFromResultText`。
+
+**實作修正——新增 `WithAnswerHook`（讓呼叫者能在 `Process` 做完 housekeeping 之前先拿到答案）**：這是為了讓 `gateway/router.go` 能在 `MemoryPlugin` 的 flush sub-agent（`AfterChat`，實測跑一次要 10~20 秒）真正執行之前，就把回覆送到使用者手上（詳見 `specs/gateway.md` 6.1）。做法跟 `WithStreamSink` 同一個模式：
+
+```go
+// WithAnswerHook 讓呼叫者在 ctx 裡掛一個 callback，Process 會在把模型的答案併入
+// Session 之後（AppendResult 之後）立刻呼叫它一次，這個時間點在 compaction／
+// summary／Store.Save／AfterChat 全部之前；呼叫者不需要的話（例如 CLI）不設定
+// 即可，Process 的同步回傳語意完全不變。
+func WithAnswerHook(ctx context.Context, hook func(*goai.TextResult)) context.Context
+```
+
+`withoutInternalHooks(ctx)`（見上方，原 `withoutStreamSink`）也一併把這個 hook 拔掉——原因跟拔 stream sink一樣：`MemoryPlugin` flush sub-agent 自己也會呼叫一次 `Process`，如果沒拔掉，它跑完會**再次**觸發呼叫者的「送出回覆」callback，內容是 flush 這輪毫不相關的結果，等於重複送一次錯的訊息。回歸測試見 `agent/agent_test.go` 的 `TestProcessAnswerHookFiresBeforeAfterChat`／`TestWithoutInternalHooksStripsAnswerHook`。
 
 `Process` 內部流程（依實作實際順序；與草案版本不同的地方標**實作修正**）：
 
@@ -573,12 +587,15 @@ func BuildModel(p ProviderConfig, modelID string) (provider.LanguageModel, error
 - `go build ./...`／`go vet ./...`／`gofmt -l`／`go test ./...` 全部通過。
 - `agent/*_test.go` 覆蓋：session store 的建立/載入/`-c`/`List` 排序/summary fallback、`oneLine` 的換行收斂與截斷、attachment 解析與副檔名判斷（含路徑含空白、不支援副檔名、讀檔失敗）、config 的 provider/model 解析與錯誤路徑、`glob` pattern 比對、`edit` 工具的唯一匹配/`replace_all`/找不到匹配、`stripToText` 的過濾與同 role 合併（含第 4.1 節提到的那個 regression case）。
 - 額外對真實的 `openai-compat` 端點（`https://loquat.lospot.tw/v1`，決策見第 1 節）跑過手動端到端驗證：`-mode text`／`json`／`stream-jsonl` 三種輸出、多輪 `-c` 延續對話、`exec`／`read`／`write` 工具實際被模型呼叫、`-r`（文字與 `-mode json`）、`-session`/`-c`/`-r` 互斥檢查、附件副檔名錯誤提示、記憶檔（`MEMORY.md`／每日筆記）確實被 flush sub-agent 寫入且內容正確。
+- 之後在 gateway（`specs/gateway.md`）用真實 Telegram 手動測試時，又抓到並修正兩個屬於 `agent/` 這一層的 bug（見下方第 5、6 點），修完後同步跑過 `go test ./agent/... -race`（見 `agent/agent_test.go`）與真實 Telegram 端到端驗證。
 
-**實測時發現並修正的 4 個真實 bug**（皆已在對應章節標註「**實作修正**」，這裡只做索引）：
+**實測時發現並修正的 6 個真實 bug**（皆已在對應章節標註「**實作修正**」，這裡只做索引）：
 
 1. `stripToText`（4.1）原本直接丟掉 `tool` role 訊息，會讓精簡後的歷史出現「結尾兩個以上連續 assistant 訊息」，被 openai-compat 端點直接拒絕——修法是合併相鄰同 role 訊息，見 4.1 與 `agent/compaction_test.go` 的 `TestStripToTextMergesAdjacentSameRoleMessages`。
-2. `-mode stream-jsonl` 的 stream sink 一開始沒有在內部呼叫（Session Summary／Compaction／`AfterChat`）前拔掉，導致 `MemoryPlugin` flush sub-agent 自己的工具呼叫混進使用者看到的 JSONL 輸出——修法是 `withoutStreamSink(ctx)`，見第 4 節。
+2. `-mode stream-jsonl` 的 stream sink 一開始沒有在內部呼叫（Session Summary／Compaction／`AfterChat`）前拔掉，導致 `MemoryPlugin` flush sub-agent 自己的工具呼叫混進使用者看到的 JSONL 輸出——修法是 `withoutInternalHooks(ctx)`（原名 `withoutStreamSink`），見第 4 節。
 3. `MemoryPlugin` 的 flush sub-agent 沿用父 Session 的 ID（`Clone()`），若照正常流程存檔會直接覆寫真正的 session 檔案（連 `Summary` 都被換掉）——修法是新增 `Agent.skipPersist` 內部欄位，見第 4、5 節。
 4. Session Summary（4.1）與 Compaction（4.2）都是把整段歷史（通常以 assistant 結尾）直接當 `WithMessages` 送出，沒有額外加一則 user 輪次明確要求「現在請輸出摘要」——實測發現模型會直接續寫上一輪的長回答，而不是回應 system prompt 的指示，導致 `Session.Summary` 變成舊回答的開頭片段（曾在 `-r` 輸出裡看到摘要是 `# Why the Sky Is Blue ## 1. What Raylei...` 這種明顯是續寫、不是摘要的內容）。修法是兩處都額外 append 一則明確的 `goai.UserMessage(...)` 給模型一個「當前輪次」可以回應；同時新增 `oneLine()` 幫 `Session.Summary` 與 `-r` 的 first-user-message fallback 做保底：收斂換行/空白、截斷到固定長度，確保 `-r` 純文字模式下每個 session 一定剛好一行。
+5. `processStream`（4 節）回傳的 `TextResult.Text` 走 `StreamText` 時會夾帶模型的 reasoning 文字（`goai` 的既有行為，`GenerateText` 沒有這個問題）——實測時在 gateway／Telegram 端具體看到回覆開頭多了一段推理文字。修法是拿到 `stream.Result()` 後用 `Steps[i].Text`（文件保證不含 reasoning）重新串接覆寫 `Text` 欄位，見第 4 節與 `agent/agent_test.go` 的 `TestProcessStreamStripsReasoningFromResultText`。
+6. `Process` 原本要等 compaction／summary／`Store.Save`／`AfterChat`（`MemoryPlugin` flush sub-agent，實測跑一次 10~20 秒）全部跑完才回傳，導致 gateway 端每次回覆都要多等一段時間才送出——修法是新增 `WithAnswerHook`，讓呼叫者能在答案併入 Session 後、housekeeping 開始前就先拿到結果，`withoutInternalHooks` 同步把這個 hook 也從內部子呼叫（含 flush sub-agent）拔掉，避免它重複觸發呼叫者的送出邏輯。見第 4 節與 `agent/agent_test.go` 的 `TestProcessAnswerHookFiresBeforeAfterChat`／`TestWithoutInternalHooksStripsAnswerHook`；gateway 端的實際用法見 `specs/gateway.md` 6.1。
 
 除此之外，實作內容與本文件其他章節描述的行為一致；`Attachment` 型別實際定義位置（`attachment.go` 而非 `agent.go`）與 `Process` 內部步驟順序（`AppendUser` 在 `BeforeChat` 之前）的調整已直接反映在第 2、4 節，不在此重複列出。

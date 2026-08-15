@@ -46,6 +46,13 @@ func fatal(format string, args ...any) {
 }
 
 func main() {
+	// --gateway must be the very first argument; it switches to an entirely
+	// different flag set and run mode (see specs/gateway.md 8).
+	if len(os.Args) > 1 && os.Args[1] == "--gateway" {
+		runGateway(os.Args[2:])
+		return
+	}
+
 	configDir, err := os.UserConfigDir()
 	if err != nil {
 		slog.Error("Error getting user config dir", "err", err)

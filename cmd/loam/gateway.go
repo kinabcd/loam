@@ -1,0 +1,59 @@
+package main
+
+import (
+	"context"
+	"flag"
+	"fmt"
+	"log/slog"
+	"os"
+	"os/signal"
+	"path/filepath"
+
+	"github.com/kinabcd/loam/gateway"
+	"github.com/kinabcd/loam/internal/slogext"
+)
+
+// runGateway is the --gateway entry point (see specs/gateway.md 8). It uses
+// its own flag.FlagSet, independent of the single-shot CLI's flags (-mode,
+// -session, -r, ... don't apply to a long-running daemon).
+func runGateway(args []string) {
+	fs := flag.NewFlagSet("loam --gateway", flag.ExitOnError)
+
+	defaultConfigDir, err := os.UserConfigDir()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "error: cannot determine user config dir:", err)
+		os.Exit(1)
+	}
+	configDirFlag := fs.String("config_dir", filepath.Join(defaultConfigDir, "loam"), "Path to config directory (gateway.json lives here)")
+	debugFlag := fs.Bool("debug", false, "Enable debug mode")
+	fs.Parse(args)
+
+	logLevel := slog.LevelInfo
+	if *debugFlag {
+		logLevel = slog.LevelDebug
+	}
+	slog.SetDefault(slog.New(slogext.NewTagHandler(os.Stderr, logLevel)))
+
+	cfgPath := filepath.Join(*configDirFlag, "gateway.json")
+	cfg, err := gateway.LoadConfig(cfgPath)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "error:", err)
+		os.Exit(1)
+	}
+
+	gw, err := gateway.New(cfg)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "error:", err)
+		os.Exit(1)
+	}
+
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer cancel()
+
+	slog.Info("gateway starting")
+	if err := gw.Run(ctx); err != nil {
+		fmt.Fprintln(os.Stderr, "error:", err)
+		os.Exit(1)
+	}
+	slog.Info("gateway stopped")
+}

@@ -1,0 +1,236 @@
+package channels
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"log/slog"
+	"os"
+	"slices"
+	"strconv"
+	"strings"
+
+	tgmd "github.com/Mad-Pixels/goldmark-tgmd"
+	"github.com/go-telegram/bot"
+	"github.com/go-telegram/bot/models"
+)
+
+var tagTelegram = slog.String("tag", "telegram")
+
+// TelegramChannel is a Channel backed by the Telegram Bot API. A single
+// instance can serve any number of chats; allowedChatIDs is a fail-closed
+// allowlist - an empty list rejects every chat (see specs/gateway.md 9).
+type TelegramChannel struct {
+	name           string
+	allowedChatIDs map[string]struct{}
+
+	bot      *bot.Bot
+	callback func(InboundMessage)
+}
+
+// NewTelegramChannel creates a TelegramChannel. allowedChatIDs is fail-closed:
+// empty means no chat is allowed to talk to this bot at all.
+func NewTelegramChannel(name, token string, allowedChatIDs []string) (*TelegramChannel, error) {
+	tc := &TelegramChannel{
+		name:           name,
+		allowedChatIDs: make(map[string]struct{}, len(allowedChatIDs)),
+	}
+	for _, id := range allowedChatIDs {
+		tc.allowedChatIDs[id] = struct{}{}
+	}
+
+	b, err := bot.New(token, bot.WithDefaultHandler(tc.handler))
+	if err != nil {
+		return nil, fmt.Errorf("failed to create telegram bot: %w", err)
+	}
+	tc.bot = b
+	return tc, nil
+}
+
+func (c *TelegramChannel) Name() string { return c.name }
+
+func (c *TelegramChannel) isAllowed(chatID string) bool {
+	_, ok := c.allowedChatIDs[chatID]
+	return ok
+}
+
+func (c *TelegramChannel) Listen(ctx context.Context, callback func(InboundMessage)) error {
+	if c.callback != nil {
+		return fmt.Errorf("channel already listening")
+	}
+	c.callback = callback
+
+	me, err := c.bot.GetMe(ctx)
+	if err != nil {
+		return fmt.Errorf("failed to start long polling: %w", err)
+	}
+	slog.Info("telegram bot connected", tagTelegram, "username", me.Username)
+	go c.bot.Start(ctx)
+	return nil
+}
+
+func (c *TelegramChannel) Send(ctx context.Context, target string, msg OutboundMessage) error {
+	chatID, err := parseChatID(target)
+	if err != nil {
+		return err
+	}
+
+	var buf bytes.Buffer
+	tgMsg := &bot.SendMessageParams{ChatID: chatID, Text: msg.Content}
+	if err := tgmd.TGMD().Convert([]byte(msg.Content), &buf); err == nil {
+		tgMsg.Text = buf.String()
+		tgMsg.ParseMode = models.ParseModeMarkdown
+	}
+
+	if _, err := c.bot.SendMessage(ctx, tgMsg); err != nil {
+		slog.Info("telegram markdown send failed, falling back to plain text", tagTelegram, "error", err)
+		_, err = c.bot.SendMessage(ctx, &bot.SendMessageParams{ChatID: chatID, Text: msg.Content})
+		return err
+	}
+	return nil
+}
+
+func (c *TelegramChannel) SendTyping(ctx context.Context, target string) error {
+	chatID, err := parseChatID(target)
+	if err != nil {
+		return err
+	}
+	_, err = c.bot.SendChatAction(ctx, &bot.SendChatActionParams{ChatID: chatID, Action: models.ChatActionTyping})
+	return err
+}
+
+func (c *TelegramChannel) SendDraft(ctx context.Context, target, draftID, text string) error {
+	chatID, err := parseChatID(target)
+	if err != nil {
+		return err
+	}
+	_, err = c.bot.SendMessageDraft(ctx, &bot.SendMessageDraftParams{ChatID: chatID, DraftID: draftID, Text: text})
+	return err
+}
+
+// ClearDraft is a no-op. The Bot API docs describe an empty-text
+// SendMessageDraft as the way to clear a previously shown draft, but manual
+// testing against a real client showed the opposite: an empty draft renders
+// as a bare "..." placeholder instead of disappearing. The real answer sent
+// via Send supersedes the draft in the chat UI on its own, so there is
+// nothing useful to do here.
+func (c *TelegramChannel) ClearDraft(ctx context.Context, target, draftID string) error {
+	return nil
+}
+
+func (c *TelegramChannel) handler(ctx context.Context, b *bot.Bot, update *models.Update) {
+	message := update.Message
+	if message == nil {
+		return
+	}
+	user := message.From
+	if user == nil {
+		return
+	}
+
+	chatIDStr := strconv.FormatInt(message.Chat.ID, 10)
+	if !c.isAllowed(chatIDStr) {
+		slog.Debug("telegram message rejected by allowlist", tagTelegram, "chat_id", chatIDStr)
+		return
+	}
+
+	senderID := strconv.FormatInt(user.ID, 10)
+	sender := senderID
+	switch {
+	case user.Username != "":
+		sender = fmt.Sprintf("%s|%s", senderID, user.Username)
+	case user.FirstName != "":
+		sender = fmt.Sprintf("%s|%s", senderID, user.FirstName)
+	}
+
+	var content, mediaPaths, localFiles []string
+	defer func() {
+		for _, file := range localFiles {
+			if err := os.Remove(file); err != nil {
+				slog.Info("telegram failed to cleanup temp file", tagTelegram, "file", file, "error", err.Error())
+			}
+		}
+	}()
+
+	content = append(content, message.Text, message.Caption)
+
+	if len(message.Photo) > 0 {
+		photo := message.Photo[len(message.Photo)-1]
+		if photoPath := c.downloadFile(ctx, photo.FileID, ".jpg"); photoPath != "" {
+			localFiles = append(localFiles, photoPath)
+			if b64, err := LocalImageAsBase64(photoPath); err == nil {
+				mediaPaths = append(mediaPaths, b64)
+			}
+		}
+	}
+	if message.Voice != nil {
+		if voicePath := c.downloadFile(ctx, message.Voice.FileID, ".ogg"); voicePath != "" {
+			localFiles = append(localFiles, voicePath)
+			mediaPaths = append(mediaPaths, voicePath)
+			content = append(content, fmt.Sprintf("[voice](%s)", voicePath))
+		}
+	}
+	if message.Audio != nil {
+		if audioPath := c.downloadFile(ctx, message.Audio.FileID, ".mp3"); audioPath != "" {
+			localFiles = append(localFiles, audioPath)
+			mediaPaths = append(mediaPaths, audioPath)
+			content = append(content, fmt.Sprintf("[audio](%s)", audioPath))
+		}
+	}
+	if message.Document != nil {
+		if docPath := c.downloadFile(ctx, message.Document.FileID, ""); docPath != "" {
+			localFiles = append(localFiles, docPath)
+			if b64, err := LocalImageAsBase64(docPath); err == nil {
+				mediaPaths = append(mediaPaths, b64)
+			} else {
+				content = append(content, fmt.Sprintf("[file](%s)", docPath))
+			}
+		}
+	}
+
+	content = slices.DeleteFunc(content, func(s string) bool { return s == "" })
+	if len(content) == 0 {
+		content = []string{"[empty message]"}
+	}
+
+	inbound := InboundMessage{
+		ChannelName: c.name,
+		Sender:      sender,
+		Target:      chatIDStr,
+		Content:     strings.Join(content, "\n"),
+		Media:       mediaPaths,
+		Metadata: map[string]string{
+			"message_id": strconv.Itoa(message.ID),
+			"user_id":    senderID,
+			"username":   user.Username,
+			"first_name": user.FirstName,
+			"is_group":   strconv.FormatBool(message.Chat.Type != "private"),
+		},
+	}
+
+	if c.callback != nil {
+		c.callback(inbound)
+	}
+}
+
+func (c *TelegramChannel) downloadFile(ctx context.Context, fileID, ext string) string {
+	file, err := c.bot.GetFile(ctx, &bot.GetFileParams{FileID: fileID})
+	if err != nil {
+		slog.Error("telegram failed to get file", tagTelegram, "error", err, "file_id", fileID)
+		return ""
+	}
+	if file.FilePath == "" {
+		return ""
+	}
+	url := c.bot.FileDownloadLink(file)
+	filename := file.FilePath + ext
+	return DownloadFile(ctx, url, filename, DownloadOptions{LoggerPrefix: "telegram"})
+}
+
+func parseChatID(target string) (int64, error) {
+	id, err := strconv.ParseInt(target, 10, 64)
+	if err != nil {
+		return 0, fmt.Errorf("invalid telegram target %q: %w", target, err)
+	}
+	return id, nil
+}

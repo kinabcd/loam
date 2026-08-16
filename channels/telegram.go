@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	tgmd "github.com/Mad-Pixels/goldmark-tgmd"
 	"github.com/go-telegram/bot"
@@ -16,6 +18,26 @@ import (
 )
 
 var tagTelegram = slog.String("tag", "telegram")
+
+// draftKeepAliveInterval is how long a draft can go unrefreshed before
+// TelegramChannel resends it on the draft owner's behalf. Telegram clears a
+// message draft that isn't refreshed within a few seconds (observed ~4s),
+// so a long silent gap between SendDraft calls - e.g. while the agent is
+// mid tool-call - would otherwise make the draft disappear even though the
+// real answer isn't ready yet.
+const draftKeepAliveInterval = 3 * time.Second
+
+// draftKeepAlive tracks the resend loop for one in-flight draft.
+type draftKeepAlive struct {
+	ctx context.Context
+
+	mu       sync.Mutex
+	text     string
+	lastSent time.Time
+
+	stop chan struct{}
+	done chan struct{}
+}
 
 // TelegramChannel is a Channel backed by the Telegram Bot API. A single
 // instance can serve any number of chats; allowedChatIDs is a fail-closed
@@ -26,6 +48,9 @@ type TelegramChannel struct {
 
 	bot      *bot.Bot
 	callback func(InboundMessage)
+
+	draftsMu sync.Mutex
+	drafts   map[string]*draftKeepAlive // draftID -> keep-alive loop
 }
 
 // NewTelegramChannel creates a TelegramChannel. allowedChatIDs is fail-closed:
@@ -34,6 +59,7 @@ func NewTelegramChannel(name, token string, allowedChatIDs []string) (*TelegramC
 	tc := &TelegramChannel{
 		name:           name,
 		allowedChatIDs: make(map[string]struct{}, len(allowedChatIDs)),
+		drafts:         make(map[string]*draftKeepAlive),
 	}
 	for _, id := range allowedChatIDs {
 		tc.allowedChatIDs[id] = struct{}{}
@@ -104,17 +130,85 @@ func (c *TelegramChannel) SendDraft(ctx context.Context, target, draftID, text s
 	if err != nil {
 		return err
 	}
-	_, err = c.bot.SendMessageDraft(ctx, &bot.SendMessageDraftParams{ChatID: chatID, DraftID: draftID, Text: text})
+
+	c.draftsMu.Lock()
+	ka, ok := c.drafts[draftID]
+	if !ok {
+		ka = &draftKeepAlive{ctx: ctx, stop: make(chan struct{}), done: make(chan struct{})}
+		c.drafts[draftID] = ka
+		go c.runDraftKeepAlive(chatID, draftID, ka)
+	}
+	c.draftsMu.Unlock()
+
+	ka.mu.Lock()
+	ka.text = text
+	ka.lastSent = time.Time{}
+	ka.mu.Unlock()
+	return nil
+}
+
+// runDraftKeepAlive resends ka's current text every draftKeepAliveInterval
+// of silence, until ClearDraft(draftID) stops it or ka.ctx ends.
+func (c *TelegramChannel) runDraftKeepAlive(chatID int64, draftID string, ka *draftKeepAlive) {
+	defer close(ka.done)
+	defer func() {
+		c.draftsMu.Lock()
+		if c.drafts[draftID] == ka {
+			delete(c.drafts, draftID)
+		}
+		c.draftsMu.Unlock()
+	}()
+
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ka.ctx.Done():
+			return
+		case <-ka.stop:
+			return
+		case <-ticker.C:
+			ka.mu.Lock()
+			idle := time.Since(ka.lastSent) >= draftKeepAliveInterval
+			text := ka.text
+			ka.mu.Unlock()
+			if !idle {
+				continue
+			}
+			if err := c.sendMessageDraft(ka.ctx, chatID, draftID, text); err != nil {
+				slog.Debug("telegram draft keep-alive failed", tagTelegram, "error", err)
+				continue
+			}
+			ka.mu.Lock()
+			ka.lastSent = time.Now()
+			ka.mu.Unlock()
+		}
+	}
+}
+
+func (c *TelegramChannel) sendMessageDraft(ctx context.Context, chatID int64, draftID, text string) error {
+	_, err := c.bot.SendMessageDraft(ctx, &bot.SendMessageDraftParams{ChatID: chatID, DraftID: draftID, Text: text})
 	return err
 }
 
-// ClearDraft is a no-op. The Bot API docs describe an empty-text
-// SendMessageDraft as the way to clear a previously shown draft, but manual
-// testing against a real client showed the opposite: an empty draft renders
-// as a bare "..." placeholder instead of disappearing. The real answer sent
-// via Send supersedes the draft in the chat UI on its own, so there is
-// nothing useful to do here.
+// ClearDraft stops this draft's keep-alive resend loop. It does not call
+// the Bot API: the docs describe an empty-text SendMessageDraft as the way
+// to clear a previously shown draft, but manual testing against a real
+// client showed the opposite - an empty draft renders as a bare "..."
+// placeholder instead of disappearing. The real answer sent via Send
+// supersedes the draft in the chat UI on its own once the keep-alive loop
+// stops refreshing it.
 func (c *TelegramChannel) ClearDraft(ctx context.Context, target, draftID string) error {
+	c.draftsMu.Lock()
+	ka, ok := c.drafts[draftID]
+	if ok {
+		delete(c.drafts, draftID)
+	}
+	c.draftsMu.Unlock()
+	if ok {
+		close(ka.stop)
+		<-ka.done
+	}
 	return nil
 }
 

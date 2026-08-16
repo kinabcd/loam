@@ -202,17 +202,15 @@ func replyTo(ctx context.Context, ag *agentpkg.Agent, ch channels.Channel, targe
 	}
 
 	if ds != nil && draftID != "" {
+		// No throttling here: how often it's safe/useful to actually hit the
+		// draft API is a channel-specific concern (e.g. Telegram rate-limits
+		// its own draft sends internally), not the router's.
 		var textSoFar strings.Builder
-		lastFlush := time.Now()
 		ctx = agentpkg.WithStreamSink(ctx, func(ev agentpkg.StreamEvent) {
 			if ev.Type != "text_delta" {
 				return // only stream the final answer text; thinking_delta is not shown
 			}
 			textSoFar.WriteString(ev.Delta)
-			if time.Since(lastFlush) < 700*time.Millisecond {
-				return // throttle: don't hit the channel's draft API on every token
-			}
-			lastFlush = time.Now()
 			if err := ds.SendDraft(ctx, target, draftID, textSoFar.String()); err != nil {
 				slog.Debug("gateway: draft update failed", "error", err)
 			}

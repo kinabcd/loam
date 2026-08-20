@@ -226,16 +226,13 @@ func replyTo(ctx context.Context, ag *agentpkg.Agent, ch channels.Channel, targe
 			stopTyping()
 			stopTyping = nil
 		}
-		if err := ch.Send(ctx, target, channels.OutboundMessage{Content: result.Text}); err != nil {
-			slog.Warn("gateway: failed to send reply", "error", err)
-		}
 		if ds != nil && draftID != "" {
-			// Send the real message first, clear the draft only once it has
-			// landed, so there is never a visible gap between "draft cleared"
-			// and "real message arrived".
 			if err := ds.ClearDraft(context.WithoutCancel(ctx), target, draftID); err != nil {
 				slog.Debug("gateway: clear draft failed", "error", err)
 			}
+		}
+		if err := ch.Send(ctx, target, channels.OutboundMessage{Content: result.Text}); err != nil {
+			slog.Warn("gateway: failed to send reply", "error", err)
 		}
 	})
 
@@ -252,11 +249,11 @@ func replyTo(ctx context.Context, ag *agentpkg.Agent, ch channels.Channel, targe
 		return
 	}
 
-	if sendErr := ch.Send(ctx, target, channels.OutboundMessage{Content: "發生錯誤：" + err.Error()}); sendErr != nil {
-		slog.Warn("gateway: failed to send error reply", "error", sendErr)
-	}
 	if ds != nil && draftID != "" {
 		ds.ClearDraft(context.WithoutCancel(ctx), target, draftID)
+	}
+	if sendErr := ch.Send(ctx, target, channels.OutboundMessage{Content: "發生錯誤：" + err.Error()}); sendErr != nil {
+		slog.Warn("gateway: failed to send error reply", "error", sendErr)
 	}
 }
 

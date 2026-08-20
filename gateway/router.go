@@ -7,8 +7,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"uuid"
 
-	"github.com/google/uuid"
 	"github.com/zendev-sh/goai"
 
 	agentpkg "github.com/kinabcd/loam/agent"
@@ -195,10 +195,7 @@ func replyTo(ctx context.Context, ag *agentpkg.Agent, ch channels.Channel, targe
 	var draftID string
 	if d, ok := ch.(channels.DraftSender); ok {
 		ds = d
-		id, err := uuid.NewV7()
-		if err == nil {
-			draftID = id.String()
-		}
+		draftID = uuid.NewV7().String()
 	}
 
 	if ds != nil && draftID != "" {

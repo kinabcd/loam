@@ -9,9 +9,9 @@ import (
 	"path/filepath"
 	"sync"
 	"time"
+	"uuid"
 
 	"github.com/adhocore/gronx"
-	"github.com/google/uuid"
 
 	"github.com/kinabcd/loam/agent"
 	"github.com/kinabcd/loam/channels"
@@ -88,13 +88,9 @@ func (cs *CronStore) Add(schedule, prompt, channel, target string) (Job, error) 
 	if err != nil {
 		return Job{}, fmt.Errorf("gateway: computing next run for %q: %w", schedule, err)
 	}
-	id, err := uuid.NewV7()
-	if err != nil {
-		return Job{}, err
-	}
 
 	job := Job{
-		ID:        id.String(),
+		ID:        uuid.NewV7().String(),
 		Schedule:  schedule,
 		Prompt:    prompt,
 		Channel:   channel,

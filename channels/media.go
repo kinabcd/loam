@@ -13,8 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
-
-	"github.com/google/uuid"
+	"uuid"
 
 	"golang.org/x/image/draw"
 

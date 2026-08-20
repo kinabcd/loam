@@ -8,8 +8,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"uuid"
 
-	"github.com/google/uuid"
 	"github.com/zendev-sh/goai"
 	"github.com/zendev-sh/goai/provider"
 )
@@ -133,12 +133,8 @@ func (st *Store) lastPath() string {
 // New creates a brand-new, empty session with a UUIDv7 ID. It is not
 // persisted until Save is called.
 func (st *Store) New() (*Session, error) {
-	id, err := uuid.NewV7()
-	if err != nil {
-		return nil, err
-	}
 	now := time.Now()
-	return &Session{ID: id.String(), CreatedAt: now, UpdatedAt: now}, nil
+	return &Session{ID: uuid.NewV7().String(), CreatedAt: now, UpdatedAt: now}, nil
 }
 
 // Load reads the session with the given ID from disk. If no such session

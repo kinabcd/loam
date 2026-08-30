@@ -58,9 +58,11 @@ func TestProcessStreamStripsReasoningFromResultText(t *testing.T) {
 		text:      "Hi there!",
 	}
 	a := newTestAgent(t, model)
+	a.Plugins = []*Plugin{{
+		HookStreamEvent: func(context.Context, StreamEvent) {},
+	}}
 
-	ctx := WithStreamSink(context.Background(), func(StreamEvent) {})
-	result, err := a.Process(ctx, "hello")
+	result, err := a.Process(context.Background(), "hello")
 	if err != nil {
 		t.Fatalf("Process: %v", err)
 	}
@@ -74,44 +76,27 @@ func TestProcessStreamStripsReasoningFromResultText(t *testing.T) {
 // requested fix: a caller (gateway/router.go's replyTo) must be able to send
 // the reply to the user before Process runs its housekeeping - in
 // particular before AfterChat, since MemoryPlugin's AfterChat can spawn a
-// multi-second sub-agent call. The answer hook must fire with the final
-// (reasoning-stripped) text before any AfterChat plugin runs.
+// multi-second sub-agent call. HookAnswer must fire with the final
+// (reasoning-stripped) text before any HookAfterChat plugin runs.
 func TestProcessAnswerHookFiresBeforeAfterChat(t *testing.T) {
 	model := &streamingFakeModel{text: "Hi there!"}
 	a := newTestAgent(t, model)
 
 	var order []string
 	a.Plugins = []*Plugin{{
-		AfterChat: func(ctx context.Context, result *goai.TextResult) {
+		HookAnswer: func(ctx context.Context, result *goai.TextResult) {
+			order = append(order, "answer_hook:"+result.Text)
+		},
+		HookAfterChat: func(ctx context.Context, messages []provider.Message, result *goai.TextResult, skipPersist bool) {
 			order = append(order, "after_chat")
 		},
 	}}
 
-	ctx := WithAnswerHook(context.Background(), func(result *goai.TextResult) {
-		order = append(order, "answer_hook:"+result.Text)
-	})
-	if _, err := a.Process(ctx, "hello"); err != nil {
+	if _, err := a.Process(context.Background(), "hello"); err != nil {
 		t.Fatalf("Process: %v", err)
 	}
 
 	if len(order) != 2 || order[0] != "answer_hook:Hi there!" || order[1] != "after_chat" {
 		t.Fatalf("hook/AfterChat order = %v, want [answer_hook:Hi there! after_chat]", order)
-	}
-}
-
-// TestWithoutInternalHooksStripsAnswerHook guards against the answer hook
-// leaking into internal sub-calls the way the original streamSink leak did
-// (see spec 4's withoutStreamSink history) - e.g. MemoryPlugin's flush
-// sub-agent must never re-trigger the parent's "send the reply" callback.
-func TestWithoutInternalHooksStripsAnswerHook(t *testing.T) {
-	fired := false
-	ctx := WithAnswerHook(context.Background(), func(*goai.TextResult) { fired = true })
-	ctx = withoutInternalHooks(ctx)
-
-	if hook := answerHookFromContext(ctx); hook != nil {
-		hook(&goai.TextResult{})
-	}
-	if fired {
-		t.Fatal("answer hook fired after withoutInternalHooks stripped it")
 	}
 }

@@ -141,17 +141,18 @@ func main() {
 		fatal("error: %v", err)
 	}
 
-	var sess *agent.Session
+	var sessionID string
 	switch {
 	case *continueFlag:
-		sess, err = store.Last()
+		id, lastErr := store.LastID()
+		if lastErr != nil {
+			fatal("error: cannot load session: %v", lastErr)
+		}
+		sessionID = id
 	case *sessionFlag != "":
-		sess, err = store.Load(*sessionFlag)
+		sessionID = *sessionFlag
 	default:
-		sess, err = store.New()
-	}
-	if err != nil {
-		fatal("error: cannot load session: %v", err)
+		sessionID = agent.NewSessionID()
 	}
 
 	userInput, attachments, err := agent.ParseArgs(flag.Args())
@@ -166,7 +167,6 @@ func main() {
 		Model:         model,
 		ExtraOptions:  agent.BuildExtraOptions(modelCfg),
 		ContextWindow: modelCfg.ContextWindow,
-		Session:       sess,
 		MaxSteps:      cfg.MaxSteps,
 		Plugins: []*agent.Plugin{
 			agent.NewAgentsMdPlugin(workspace),
@@ -180,7 +180,10 @@ func main() {
 	if err != nil {
 		fatal("error: cannot create agent: %v", err)
 	}
-	a.Plugins = append(a.Plugins, agent.NewMemoryPlugin(a, workspace, loamPath, true))
+	a.Plugins = append(a.Plugins,
+		agent.NewSessionPlugin(a, loamPath, sessionID),
+		agent.NewMemoryPlugin(a, workspace, loamPath),
+	)
 
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer cancel()
@@ -189,21 +192,23 @@ func main() {
 	case "stream-jsonl":
 		out := bufio.NewWriter(os.Stdout)
 		defer out.Flush()
-		ctx = agent.WithStreamSink(ctx, func(ev agent.StreamEvent) {
-			printLine(out, streamEventJSON(ev))
+		a.Plugins = append(a.Plugins, &agent.Plugin{
+			HookStreamEvent: func(ctx context.Context, ev agent.StreamEvent) {
+				printLine(out, streamEventJSON(ev))
+			},
 		})
 		result, err := a.Process(ctx, userInput, attachments...)
 		if err != nil {
 			out.Flush()
 			fatal("error: %v", err)
 		}
-		printLine(out, resultJSON(sess.ID, result))
+		printLine(out, resultJSON(sessionID, result))
 	case "json":
 		result, err := a.Process(ctx, userInput, attachments...)
 		if err != nil {
 			fatal("error: %v", err)
 		}
-		data, _ := json.Marshal(resultJSON(sess.ID, result))
+		data, _ := json.Marshal(resultJSON(sessionID, result))
 		fmt.Println(string(data))
 	default:
 		result, err := a.Process(ctx, userInput, attachments...)

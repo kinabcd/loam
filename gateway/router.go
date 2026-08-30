@@ -112,16 +112,12 @@ func (r *Router) handleSessionCommand(ctx context.Context, ga *Agent, ch channel
 	case arg == "":
 		reply = r.sessionStatusAndList(ga, channelName, target)
 	case arg == "new":
-		sess, err := ga.Store.New()
-		if err != nil {
+		sessionID := agentpkg.NewSessionID()
+		if err := ga.Sessions.SetSession(channelName, target, sessionID); err != nil {
 			reply = "error: " + err.Error()
 			break
 		}
-		if err := ga.Sessions.SetSession(channelName, target, sess.ID); err != nil {
-			reply = "error: " + err.Error()
-			break
-		}
-		reply = "Switched to new session " + sess.ID
+		reply = "Switched to new session " + sessionID
 	default:
 		sess, err := ga.Store.Load(arg)
 		if err != nil {
@@ -198,12 +194,14 @@ func replyTo(ctx context.Context, ag *agentpkg.Agent, ch channels.Channel, targe
 		draftID = uuid.NewV7().String()
 	}
 
+	replyPlugin := &agentpkg.Plugin{}
+
 	if ds != nil && draftID != "" {
 		// No throttling here: how often it's safe/useful to actually hit the
 		// draft API is a channel-specific concern (e.g. Telegram rate-limits
 		// its own draft sends internally), not the router's.
 		var textSoFar strings.Builder
-		ctx = agentpkg.WithStreamSink(ctx, func(ev agentpkg.StreamEvent) {
+		replyPlugin.HookStreamEvent = func(ctx context.Context, ev agentpkg.StreamEvent) {
 			if ev.Type != "text_delta" {
 				return // only stream the final answer text; thinking_delta is not shown
 			}
@@ -211,16 +209,16 @@ func replyTo(ctx context.Context, ag *agentpkg.Agent, ch channels.Channel, targe
 			if err := ds.SendDraft(ctx, target, draftID, textSoFar.String()); err != nil {
 				slog.Debug("gateway: draft update failed", "error", err)
 			}
-		})
+		}
 	}
 
-	// Send the real answer the moment agent.Process has it, via the answer
-	// hook - Process still has compaction/summary/persistence/AfterChat left
-	// to run (AfterChat can spawn a memory-flush sub-agent that takes several
+	// Send the real answer the moment agent.Process has it, via HookAnswer -
+	// Process still has compaction/summary/persistence/AfterChat left to run
+	// (AfterChat can spawn a memory-flush sub-agent that takes several
 	// seconds, see plugin_memory.go), but none of that should delay delivery
 	// to the user (see specs/gateway.md 6.1: 實作修正).
 	sent := false
-	ctx = agentpkg.WithAnswerHook(ctx, func(result *goai.TextResult) {
+	replyPlugin.HookAnswer = func(ctx context.Context, result *goai.TextResult) {
 		sent = true
 		if stopTyping != nil {
 			stopTyping()
@@ -234,7 +232,8 @@ func replyTo(ctx context.Context, ag *agentpkg.Agent, ch channels.Channel, targe
 		if err := ch.Send(ctx, target, channels.OutboundMessage{Content: result.Text}); err != nil {
 			slog.Warn("gateway: failed to send reply", "error", err)
 		}
-	})
+	}
+	ag.Plugins = append(ag.Plugins, replyPlugin)
 
 	_, err := ag.Process(ctx, userInput)
 	if err == nil {

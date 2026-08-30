@@ -10,37 +10,37 @@ import (
 	"time"
 
 	"github.com/zendev-sh/goai"
+	"github.com/zendev-sh/goai/provider"
 )
 
 // MemoryPlugin gives the agent persistent memory (see spec 5):
 //   - Long-term memory: <loamPath>/MEMORY.md
-//   - Daily notes:      <loamPath>/memory/YYYY-MM-DD.md
+//   - Daily notes:      <loamPath>/memory/YYYY-MM/YYYY-MM-DD.md
 type MemoryPlugin struct {
 	workspace string
 	loamPath  string
 	memoryDir string
 	agent     *Agent
-
-	flushAfterChat bool
 }
 
-// NewMemoryPlugin returns the memory Plugin. When flushAfterChat is true,
-// AfterChat spawns a one-off sub-agent (MaxSteps fixed at 20, independent of
-// the parent's MaxSteps) that writes any lasting notes to the memory files.
-func NewMemoryPlugin(agent *Agent, workspace, loamPath string, flushAfterChat bool) *Plugin {
+// NewMemoryPlugin returns the memory Plugin. AfterChat spawns a one-off
+// sub-agent (MaxSteps fixed at 20, independent of the parent's MaxSteps)
+// that writes any lasting notes to the memory files - unless skipPersist is
+// true, which means this call is itself running inside that flush sub-agent
+// (see AfterChat below), so it returns immediately instead of recursing.
+func NewMemoryPlugin(agent *Agent, workspace, loamPath string) *Plugin {
 	memoryDir := filepath.Join(loamPath, "memory")
 	os.MkdirAll(memoryDir, 0o755)
 
 	mp := &MemoryPlugin{
-		workspace:      workspace,
-		loamPath:       loamPath,
-		memoryDir:      memoryDir,
-		agent:          agent,
-		flushAfterChat: flushAfterChat,
+		workspace: workspace,
+		loamPath:  loamPath,
+		memoryDir: memoryDir,
+		agent:     agent,
 	}
 	return &Plugin{
-		Prompt:    mp.Prompt,
-		AfterChat: mp.AfterChat,
+		Prompt:        mp.Prompt,
+		HookAfterChat: mp.AfterChat,
 	}
 }
 
@@ -57,7 +57,8 @@ func (mp *MemoryPlugin) longTermFile() string {
 }
 
 func (mp *MemoryPlugin) dailyFile(t time.Time) string {
-	return filepath.Join(mp.memoryDir, t.Format("2006-01-02")+".md")
+	name := t.Format("2006-01-02")
+	return filepath.Join(mp.memoryDir, name[0:7], name+".md")
 }
 
 func (mp *MemoryPlugin) todayFile() string {
@@ -76,11 +77,11 @@ func (mp *MemoryPlugin) Prompt() string {
 	return b.String()
 }
 
-func (mp *MemoryPlugin) AfterChat(ctx context.Context, result *goai.TextResult) {
-	if !mp.flushAfterChat {
+func (mp *MemoryPlugin) AfterChat(ctx context.Context, messages []provider.Message, result *goai.TextResult, skipPersist bool) {
+	if skipPersist {
 		return
 	}
-	if len(mp.agent.Session.Messages) == 0 {
+	if len(messages) == 0 {
 		return
 	}
 
@@ -92,22 +93,26 @@ func (mp *MemoryPlugin) AfterChat(ctx context.Context, result *goai.TextResult) 
 		Model:         mp.agent.Model,
 		ExtraOptions:  mp.agent.ExtraOptions,
 		ContextWindow: mp.agent.ContextWindow,
-		Session:       mp.agent.Session.Clone(),
 		MaxSteps:      20,
 	})
 	if err != nil {
 		slog.Warn("memory flush: failed to create sub-agent", "agent", subName, "error", err)
 		return
 	}
-	// The clone shares the real session's ID purely so the sub-agent's
-	// context matches; it must never be persisted back (see Agent.skipPersist).
+	// skipPersist keeps this sub-agent's own turn from being persisted (see
+	// Agent.skipPersist); it has no SessionPlugin of its own either, so
+	// there's nothing to persist even without this flag. snapshot seeds its
+	// context with this turn's messages via HookBuildMessages - a fresh
+	// slice so the sub-agent can never alias/mutate the real turn's data.
 	sub.skipPersist = true
+	snapshot := append([]provider.Message(nil), messages...)
 	sub.Plugins = []*Plugin{
+		{HookBuildMessages: func(ctx context.Context, _ []provider.Message) []provider.Message { return snapshot }},
 		NewAgentsMdPlugin(mp.workspace),
 		NewSkillsPlugin(mp.workspace, mp.loamPath),
 		NewExecPlugin(mp.workspace),
 		NewFsPlugin(mp.workspace),
-		NewMemoryPlugin(sub, mp.workspace, mp.loamPath, false),
+		NewMemoryPlugin(sub, mp.workspace, mp.loamPath),
 	}
 
 	prompt := strings.Join([]string{

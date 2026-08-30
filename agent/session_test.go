@@ -9,17 +9,14 @@ import (
 	"github.com/zendev-sh/goai/provider"
 )
 
-func TestStoreNewLoadSave(t *testing.T) {
+func TestStoreLoadSaveRoundTrip(t *testing.T) {
 	dir := t.TempDir()
 	store, err := NewStore(dir)
 	if err != nil {
 		t.Fatalf("NewStore: %v", err)
 	}
 
-	sess, err := store.New()
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
+	sess := &Session{ID: NewSessionID()}
 	if sess.ID == "" {
 		t.Fatal("expected a non-empty UUIDv7 ID")
 	}
@@ -39,12 +36,12 @@ func TestStoreNewLoadSave(t *testing.T) {
 		t.Fatalf("expected one user message, got %+v", loaded.Messages)
 	}
 
-	last, err := store.Last()
+	last, err := store.LastID()
 	if err != nil {
-		t.Fatalf("Last: %v", err)
+		t.Fatalf("LastID: %v", err)
 	}
-	if last.ID != sess.ID {
-		t.Fatalf("Last returned %s, want %s", last.ID, sess.ID)
+	if last != sess.ID {
+		t.Fatalf("LastID returned %s, want %s", last, sess.ID)
 	}
 }
 
@@ -62,13 +59,13 @@ func TestStoreLoadMissingCreatesEmptySession(t *testing.T) {
 	}
 }
 
-func TestStoreLastWithoutAnySessionErrors(t *testing.T) {
+func TestStoreLastIDWithoutAnySessionErrors(t *testing.T) {
 	store, err := NewStore(t.TempDir())
 	if err != nil {
 		t.Fatalf("NewStore: %v", err)
 	}
-	if _, err := store.Last(); err != ErrNoLastSession {
-		t.Fatalf("Last: got %v, want ErrNoLastSession", err)
+	if _, err := store.LastID(); err != ErrNoLastSession {
+		t.Fatalf("LastID: got %v, want ErrNoLastSession", err)
 	}
 }
 
@@ -79,13 +76,13 @@ func TestStoreListOrdersByUpdatedAtDescending(t *testing.T) {
 		t.Fatalf("NewStore: %v", err)
 	}
 
-	first, _ := store.New()
+	first := &Session{ID: NewSessionID()}
 	first.AppendUser("first")
 	if err := store.Save(first); err != nil {
 		t.Fatal(err)
 	}
 
-	second, _ := store.New()
+	second := &Session{ID: NewSessionID()}
 	second.AppendUser("second")
 	second.UpdatedAt = first.UpdatedAt.Add(1)
 	if err := store.Save(second); err != nil {
@@ -107,7 +104,7 @@ func TestStoreListOrdersByUpdatedAtDescending(t *testing.T) {
 func TestSessionMetaFallsBackToFirstUserMessage(t *testing.T) {
 	dir := t.TempDir()
 	store, _ := NewStore(dir)
-	sess, _ := store.New()
+	sess := &Session{ID: NewSessionID()}
 	sess.AppendUser("what is the weather like today")
 	sess.Messages = append(sess.Messages, goai.AssistantMessage("sunny"))
 	if err := store.Save(sess); err != nil {
@@ -149,7 +146,7 @@ func TestSessionPersistsUnderSessionsSubdir(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sess, _ := store.New()
+	sess := &Session{ID: NewSessionID()}
 	if err := store.Save(sess); err != nil {
 		t.Fatal(err)
 	}

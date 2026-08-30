@@ -65,10 +65,7 @@ func TestSessionRouterSetSessionOverrides(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	other, err := store.New()
-	if err != nil {
-		t.Fatal(err)
-	}
+	other := &agent.Session{ID: agent.NewSessionID()}
 	if err := store.Save(other); err != nil {
 		t.Fatal(err)
 	}

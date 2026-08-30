@@ -47,7 +47,6 @@ func (a *Agent) newAgent(session *agentpkg.Session) (*agentpkg.Agent, error) {
 		Model:         a.Model,
 		ExtraOptions:  a.ExtraOptions,
 		ContextWindow: a.ContextWindow,
-		Session:       session,
 		MaxSteps:      a.Config.MaxSteps,
 		Plugins: []*agentpkg.Plugin{
 			agentpkg.NewAgentsMdPlugin(a.Workspace),
@@ -62,7 +61,10 @@ func (a *Agent) newAgent(session *agentpkg.Session) (*agentpkg.Agent, error) {
 	if err != nil {
 		return nil, err
 	}
-	ag.Plugins = append(ag.Plugins, agentpkg.NewMemoryPlugin(ag, a.Workspace, a.LoamPath, true))
+	ag.Plugins = append(ag.Plugins,
+		agentpkg.NewSessionPlugin(ag, a.LoamPath, session.ID),
+		agentpkg.NewMemoryPlugin(ag, a.Workspace, a.LoamPath),
+	)
 	return ag, nil
 }
 

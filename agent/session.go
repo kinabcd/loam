@@ -27,6 +27,15 @@ type Session struct {
 	Messages  []provider.Message `json:"messages"`
 }
 
+// NewSessionID returns a fresh UUIDv7 session ID. It does not touch disk or
+// otherwise create a Session - callers that only need an ID to hand to
+// something like SessionPlugin (see plugin_session.go) shouldn't have to go
+// through a Store at all; Store.Load already handles "create if missing"
+// for whatever ID actually gets used.
+func NewSessionID() string {
+	return uuid.NewV7().String()
+}
+
 // AppendUser builds a user message from text and attachments and appends it
 // to the session history. text may be empty when the round only carries
 // attachments. See spec 4 step 5 / 7.6.
@@ -50,21 +59,6 @@ func (s *Session) AppendUser(text string, attachments ...Attachment) error {
 // round to the session history.
 func (s *Session) AppendResult(result *goai.TextResult) {
 	s.Messages = append(s.Messages, result.ResponseMessages...)
-}
-
-// Clone returns a deep-enough copy of the session for use by a one-off
-// sub-agent (e.g. the MemoryPlugin flush agent) without aliasing the live
-// Messages slice.
-func (s *Session) Clone() *Session {
-	clone := &Session{
-		ID:        s.ID,
-		CreatedAt: s.CreatedAt,
-		UpdatedAt: s.UpdatedAt,
-		Summary:   s.Summary,
-		Messages:  make([]provider.Message, len(s.Messages)),
-	}
-	copy(clone.Messages, s.Messages)
-	return clone
 }
 
 // firstUserText returns the text of the first PartText found in the first
@@ -130,13 +124,6 @@ func (st *Store) lastPath() string {
 	return filepath.Join(st.dir, "LAST")
 }
 
-// New creates a brand-new, empty session with a UUIDv7 ID. It is not
-// persisted until Save is called.
-func (st *Store) New() (*Session, error) {
-	now := time.Now()
-	return &Session{ID: uuid.NewV7().String(), CreatedAt: now, UpdatedAt: now}, nil
-}
-
 // Load reads the session with the given ID from disk. If no such session
 // file exists, a brand-new empty session using that exact ID is returned
 // (not an error) so that `-session <id>` can double as "create if missing".
@@ -156,18 +143,17 @@ func (st *Store) Load(id string) (*Session, error) {
 	return &s, nil
 }
 
-// Last loads the most recently used session, as recorded by Save. It
-// returns ErrNoLastSession if no session has ever been saved.
-func (st *Store) Last() (*Session, error) {
+// LastID returns the ID of the most recently used session, as recorded by
+// Save. It returns ErrNoLastSession if no session has ever been saved.
+func (st *Store) LastID() (string, error) {
 	data, err := os.ReadFile(st.lastPath())
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, ErrNoLastSession
+		return "", ErrNoLastSession
 	}
 	if err != nil {
-		return nil, err
+		return "", err
 	}
-	id := string(data)
-	return st.Load(id)
+	return string(data), nil
 }
 
 // Save persists the session to disk and records it as the last-used session.

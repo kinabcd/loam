@@ -174,24 +174,17 @@ func (cs *CronStore) RecomputeAll() error {
 func (cs *CronStore) EnsureSharedSession() (*agent.Session, error) {
 	cs.mu.Lock()
 	id := cs.data.SessionID
+	if id == "" {
+		id = agent.NewSessionID()
+		cs.data.SessionID = id
+		if err := cs.persist(); err != nil {
+			cs.mu.Unlock()
+			return nil, err
+		}
+	}
 	cs.mu.Unlock()
 
-	if id != "" {
-		return cs.store.Load(id)
-	}
-
-	sess, err := cs.store.New()
-	if err != nil {
-		return nil, err
-	}
-
-	cs.mu.Lock()
-	defer cs.mu.Unlock()
-	cs.data.SessionID = sess.ID
-	if err := cs.persist(); err != nil {
-		return nil, err
-	}
-	return sess, nil
+	return cs.store.Load(id)
 }
 
 // cronTarget is a single (channel, chat) a fired job's result should reach.

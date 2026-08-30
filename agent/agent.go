@@ -3,15 +3,17 @@ package agent
 import (
 	"context"
 	"encoding/json"
-	"log/slog"
 	"strings"
 
 	"github.com/zendev-sh/goai"
 	"github.com/zendev-sh/goai/provider"
 )
 
-// Agent ties a model, a persisted session and a set of plugins together into
-// a single conversational turn (Process). See spec 4.
+// Agent ties a model and a set of plugins together into a single
+// conversational turn (Process). It holds no session/persistence state of
+// its own - that is entirely SessionPlugin's job (plugin_session.go); Process
+// only ever works with a Session it creates and discards locally for the
+// duration of one call. See spec 4.
 type Agent struct {
 	Name          string
 	Workspace     string
@@ -19,19 +21,16 @@ type Agent struct {
 	Model         provider.LanguageModel
 	ExtraOptions  []goai.Option // generation params explicitly set in config (see 6.5)
 	ContextWindow int           // > 0 always; defaulted in New (see 4.2)
-	Session       *Session
 	Plugins       []*Plugin
 	MaxSteps      int
 
-	store *Store
-
-	// skipPersist, when true, makes Process operate entirely in-memory: no
-	// save to disk, no Session Summary, no compaction. Set by MemoryPlugin's
-	// flush sub-agent (see plugin_memory.go), which clones the real
-	// session's messages for context but must never write back to the real
-	// session's file - Session.ID is shared with the parent purely so the
-	// sub-agent's system prompt/tools see identical context; persisting it
-	// would silently overwrite the real conversation with the flush turn.
+	// skipPersist, when true, is passed to every HookAfterChat plugin so
+	// state-persisting ones (e.g. SessionPlugin, plugin_session.go) skip
+	// saving to disk, Session Summary and compaction. Set by MemoryPlugin's
+	// flush sub-agent (see plugin_memory.go), which seeds its own Process
+	// call with a snapshot of the real turn's messages for context but must
+	// never write that back anywhere - it has no SessionPlugin of its own,
+	// and skipPersist is a second, explicit guard against ever adding one.
 	skipPersist bool
 }
 
@@ -46,7 +45,6 @@ type AgentConfig struct {
 	Model         provider.LanguageModel
 	ExtraOptions  []goai.Option
 	ContextWindow int
-	Session       *Session
 	Plugins       []*Plugin
 	MaxSteps      int
 }
@@ -54,11 +52,6 @@ type AgentConfig struct {
 // New assembles an Agent from cfg, applying defaults for MaxSteps and
 // ContextWindow when the caller left them unset.
 func New(cfg AgentConfig) (*Agent, error) {
-	store, err := NewStore(cfg.LoamPath)
-	if err != nil {
-		return nil, err
-	}
-
 	maxSteps := cfg.MaxSteps
 	if maxSteps <= 0 {
 		maxSteps = DefaultMaxSteps
@@ -68,14 +61,6 @@ func New(cfg AgentConfig) (*Agent, error) {
 		contextWindow = DefaultContextWindow
 	}
 
-	session := cfg.Session
-	if session == nil {
-		session, err = store.New()
-		if err != nil {
-			return nil, err
-		}
-	}
-
 	return &Agent{
 		Name:          cfg.Name,
 		Workspace:     cfg.Workspace,
@@ -83,16 +68,13 @@ func New(cfg AgentConfig) (*Agent, error) {
 		Model:         cfg.Model,
 		ExtraOptions:  cfg.ExtraOptions,
 		ContextWindow: contextWindow,
-		Session:       session,
 		Plugins:       cfg.Plugins,
 		MaxSteps:      maxSteps,
-		store:         store,
 	}, nil
 }
 
 // StreamEvent is a single delta emitted while a Process call is running with
-// a stream sink attached (see WithStreamSink, and spec 7.3's per-line
-// `type` values).
+// a plugin's HookStreamEvent set (see spec 7.3's per-line `type` values).
 type StreamEvent struct {
 	Type         string
 	Step         int
@@ -106,62 +88,16 @@ type StreamEvent struct {
 	Usage        provider.Usage  // step_finish
 }
 
-type streamSinkKey struct{}
-
-// WithStreamSink attaches a callback that Process will invoke with live
-// StreamEvents (text/thinking deltas, tool calls/results, step boundaries)
-// instead of running a single blocking goai.GenerateText call. Used by
-// cmd/loam's -mode stream-jsonl (see spec 7.3); text/json mode should not set
-// this, so Process takes the simpler goai.GenerateText path (see spec 3.1).
-func WithStreamSink(ctx context.Context, sink func(StreamEvent)) context.Context {
-	return context.WithValue(ctx, streamSinkKey{}, sink)
-}
-
-func streamSinkFromContext(ctx context.Context) func(StreamEvent) {
-	sink, _ := ctx.Value(streamSinkKey{}).(func(StreamEvent))
-	return sink
-}
-
-type answerHookKey struct{}
-
-// WithAnswerHook attaches a callback that Process invokes as soon as the
-// model's answer is appended to the session - before compaction, summary
-// generation, persistence, and AfterChat hooks run. Callers that want to
-// react to the answer as fast as possible (e.g. gateway/router.go sending
-// the reply to a channel before AfterChat's memory-flush sub-agent runs,
-// which can take several seconds) should use this instead of waiting for
-// Process to return; Process still runs its housekeeping and returns
-// synchronously afterward, so callers that don't need the early signal (the
-// CLI) are unaffected.
-func WithAnswerHook(ctx context.Context, hook func(*goai.TextResult)) context.Context {
-	return context.WithValue(ctx, answerHookKey{}, hook)
-}
-
-func answerHookFromContext(ctx context.Context) func(*goai.TextResult) {
-	hook, _ := ctx.Value(answerHookKey{}).(func(*goai.TextResult))
-	return hook
-}
-
-// withoutInternalHooks returns a context with the stream sink and answer
-// hook both removed. Internal housekeeping calls (Session Summary,
-// Compaction, the memory-flush sub-agent) must never trigger either - a
-// stream sink would leak their own text/tool events into e.g. -mode
-// stream-jsonl (spec 4.1, 4.2), and an answer hook would make the
-// memory-flush sub-agent's own Process call re-fire the caller's "send the
-// reply" callback with the flush turn's irrelevant result.
-func withoutInternalHooks(ctx context.Context) context.Context {
-	ctx = context.WithValue(ctx, streamSinkKey{}, (func(StreamEvent))(nil))
-	return context.WithValue(ctx, answerHookKey{}, (func(*goai.TextResult))(nil))
-}
-
 // Process runs one conversational turn: builds the system prompt and tool
 // set from all Plugins, appends the user's message (with any attachments),
 // calls the model (directly, or via the stream sink path), appends the
-// response, runs compaction/summary housekeeping, persists the session, and
-// runs AfterChat hooks. See spec 4.
+// response, and runs AfterChat hooks - passing a.skipPersist through so a
+// plugin that persists state (e.g. SessionPlugin, plugin_session.go) can
+// skip doing so for a flush sub-agent. See spec 4.
 func (a *Agent) Process(ctx context.Context, userInput string, attachments ...Attachment) (*goai.TextResult, error) {
 	var sysPrompt strings.Builder
 	var tools []goai.Tool
+	var streamHooks []func(context.Context, StreamEvent)
 	for _, p := range a.Plugins {
 		if p.Prompt != nil {
 			if s := p.Prompt(); s != "" {
@@ -172,25 +108,34 @@ func (a *Agent) Process(ctx context.Context, userInput string, attachments ...At
 		if p.Tools != nil {
 			tools = append(tools, p.Tools()...)
 		}
-	}
-
-	for _, p := range a.Plugins {
-		if p.BuildMessages != nil {
-			a.Session.Messages = p.BuildMessages(ctx, a.Session.Messages)
+		if p.HookStreamEvent != nil {
+			streamHooks = append(streamHooks, p.HookStreamEvent)
 		}
 	}
 
-	if err := a.Session.AppendUser(userInput, attachments...); err != nil {
+	// session exists only for the duration of this call - it's a plain
+	// carrier for AppendUser/AppendResult's message-building logic, not
+	// persisted state. Whatever history matters (e.g. from disk) has to
+	// come in through a plugin's HookBuildMessages; SessionPlugin is the one
+	// that does that (see plugin_session.go).
+	session := &Session{}
+	for _, p := range a.Plugins {
+		if p.HookBuildMessages != nil {
+			session.Messages = p.HookBuildMessages(ctx, session.Messages)
+		}
+	}
+
+	if err := session.AppendUser(userInput, attachments...); err != nil {
 		return nil, err
 	}
 
 	var result *goai.TextResult
 	var skipped bool
 	for _, p := range a.Plugins {
-		if p.BeforeChat == nil {
+		if p.HookBeforeChat == nil {
 			continue
 		}
-		if resp, skip := p.BeforeChat(ctx, a.Session.Messages); skip {
+		if resp, skip := p.HookBeforeChat(ctx, session.Messages); skip {
 			result = &goai.TextResult{
 				Text:             resp,
 				FinishReason:     provider.FinishStop,
@@ -204,13 +149,18 @@ func (a *Agent) Process(ctx context.Context, userInput string, attachments ...At
 	if !skipped {
 		opts := append([]goai.Option{
 			goai.WithSystem(sysPrompt.String()),
-			goai.WithMessages(a.Session.Messages...),
+			goai.WithMessages(session.Messages...),
 			goai.WithTools(tools...),
 			goai.WithMaxSteps(a.MaxSteps),
 		}, a.ExtraOptions...)
 
 		var err error
-		if sink := streamSinkFromContext(ctx); sink != nil {
+		if len(streamHooks) > 0 {
+			sink := func(ev StreamEvent) {
+				for _, h := range streamHooks {
+					h(ctx, ev)
+				}
+			}
 			result, err = a.processStream(ctx, opts, sink)
 		} else {
 			result, err = goai.GenerateText(ctx, a.Model, opts...)
@@ -220,33 +170,17 @@ func (a *Agent) Process(ctx context.Context, userInput string, attachments ...At
 		}
 	}
 
-	a.Session.AppendResult(result)
+	session.AppendResult(result)
 
-	if hook := answerHookFromContext(ctx); hook != nil {
-		hook(result)
-	}
-
-	if a.skipPersist {
-		afterChatCtx := withoutInternalHooks(ctx)
-		for _, p := range a.Plugins {
-			if p.AfterChat != nil {
-				p.AfterChat(afterChatCtx, result)
-			}
-		}
-		return result, nil
-	}
-
-	a.maybeCompact(ctx, result)
-	a.generateSummary(ctx)
-
-	if err := a.store.Save(a.Session); err != nil {
-		return nil, err
-	}
-
-	afterChatCtx := withoutInternalHooks(ctx)
 	for _, p := range a.Plugins {
-		if p.AfterChat != nil {
-			p.AfterChat(afterChatCtx, result)
+		if p.HookAnswer != nil {
+			p.HookAnswer(ctx, result)
+		}
+	}
+
+	for _, p := range a.Plugins {
+		if p.HookAfterChat != nil {
+			p.HookAfterChat(ctx, session.Messages, result, a.skipPersist)
 		}
 	}
 
@@ -312,44 +246,4 @@ func (a *Agent) processStream(ctx context.Context, opts []goai.Option, sink func
 	result.Text = clean.String()
 
 	return result, nil
-}
-
-const summarySystemPrompt = "你是對話摘要產生器。你的唯一任務是把使用者提供的對話記錄濃縮成一句極簡摘要。" +
-	"規則：只輸出這一句話本身；最多 20 個字；不要換行；不要條列；不要加引號、前綴（例如「摘要：」）或任何說明；不要逐字重複或繼續對話內容；不要超過 20 個字。"
-
-const summaryUserPrompt = "以上是完整對話記錄。請依照系統指示的規則，直接輸出這句摘要，不要做其他任何事。"
-
-// maxSummaryLen caps Session.Summary length (in runes) as a defensive
-// backstop - the prompt above already asks for <=20 characters, but models
-// don't always obey exactly, and this also guarantees -r's one-line text
-// output (see spec 7.4) never wraps regardless of what the model returns.
-const maxSummaryLen = 40
-
-// generateSummary produces Session.Summary from a lightweight, text-only
-// view of the history (see spec 4.1). Failures are logged and otherwise
-// ignored: they must never interrupt Process.
-func (a *Agent) generateSummary(ctx context.Context) {
-	lightMessages := stripToText(a.Session.Messages)
-	if len(lightMessages) == 0 {
-		return
-	}
-	// lightMessages ends on whichever role the real conversation ended on
-	// (usually assistant). Without a trailing user turn actually asking for
-	// the summary, some models just continue the assistant's last message
-	// (or ignore the system prompt outright) instead of answering it -
-	// found by testing: the "summary" came back as the start of the
-	// model's own previous long answer. Appending an explicit user request
-	// gives the model a live turn to respond to.
-	messages := append(lightMessages, goai.UserMessage(summaryUserPrompt))
-	result, err := goai.GenerateText(withoutInternalHooks(ctx), a.Model,
-		goai.WithSystem(summarySystemPrompt),
-		goai.WithMessages(messages...),
-		goai.WithMaxSteps(1),
-		disableThinkingOption,
-	)
-	if err != nil {
-		slog.Warn("session summary generation failed", "session", a.Session.ID, "error", err)
-		return
-	}
-	a.Session.Summary = oneLine(result.Text, maxSummaryLen)
 }

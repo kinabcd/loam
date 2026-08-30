@@ -65,19 +65,15 @@ func (sr *SessionRouter) EnsureSession(channel, target string) (*agent.Session, 
 	defer sr.mu.Unlock()
 
 	k := sessionRouterKey(channel, target)
-	if id, ok := sr.byKey[k]; ok {
-		return sr.store.Load(id)
+	id, ok := sr.byKey[k]
+	if !ok {
+		id = agent.NewSessionID()
+		sr.byKey[k] = id
+		if err := sr.persist(); err != nil {
+			return nil, err
+		}
 	}
-
-	sess, err := sr.store.New()
-	if err != nil {
-		return nil, err
-	}
-	sr.byKey[k] = sess.ID
-	if err := sr.persist(); err != nil {
-		return nil, err
-	}
-	return sess, nil
+	return sr.store.Load(id)
 }
 
 // SetSession explicitly points (channel, target) at sessionID, overwriting

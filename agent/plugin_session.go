@@ -98,6 +98,7 @@ func (sp *SessionPlugin) maybeCompact(ctx context.Context, result *goai.TextResu
 	if contextTokens <= sp.agent.ContextWindow/2 {
 		return
 	}
+	slog.Debug("compacting session", "session", sp.session.ID, "context_tokens", contextTokens, "context_window", sp.agent.ContextWindow)
 
 	// The real history usually ends on an assistant/tool turn. Without a
 	// trailing user message actually requesting the summary, some models

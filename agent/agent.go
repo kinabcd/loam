@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"strings"
 
 	"github.com/zendev-sh/goai"
@@ -152,6 +153,9 @@ func (a *Agent) Process(ctx context.Context, userInput string, attachments ...At
 			goai.WithMessages(session.Messages...),
 			goai.WithTools(tools...),
 			goai.WithMaxSteps(a.MaxSteps),
+			goai.WithOnToolCallStart(func(info goai.ToolCallStartInfo) {
+				slog.Debug("using tool", "tool", info.ToolName, "step", info.Step)
+			}),
 		}, a.ExtraOptions...)
 
 		var err error

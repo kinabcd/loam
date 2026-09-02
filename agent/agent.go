@@ -3,8 +3,10 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"strings"
+	"sync"
 
 	"github.com/zendev-sh/goai"
 	"github.com/zendev-sh/goai/provider"
@@ -148,6 +150,15 @@ func (a *Agent) Process(ctx context.Context, userInput string, attachments ...At
 	}
 
 	if !skipped {
+		// pendingImages carries a tool's real image bytes from
+		// WithOnAfterToolExecute (which strips them out of the text that
+		// reaches the model/session history) to WithOnBeforeStep (which
+		// promotes them into a real image part) - see both hooks' docs
+		// below. Guarded by mu: goai runs a step's tool calls in parallel,
+		// so multiple OnAfterToolExecute calls can write concurrently.
+		var mu sync.Mutex
+		pendingImages := make(map[string]string) // ToolCallID -> "data:image/...;base64,..."
+
 		opts := append([]goai.Option{
 			goai.WithSystem(sysPrompt.String()),
 			goai.WithMessages(session.Messages...),
@@ -155,6 +166,12 @@ func (a *Agent) Process(ctx context.Context, userInput string, attachments ...At
 			goai.WithMaxSteps(a.MaxSteps),
 			goai.WithOnToolCallStart(func(info goai.ToolCallStartInfo) {
 				slog.Debug("using tool", "tool", info.ToolName, "step", info.Step)
+			}),
+			goai.WithOnAfterToolExecute(func(info goai.AfterToolExecuteInfo) goai.AfterToolExecuteResult {
+				return stashImageToolResult(info, &mu, pendingImages)
+			}),
+			goai.WithOnBeforeStep(func(info goai.BeforeStepInfo) goai.BeforeStepResult {
+				return promoteImageToolResults(info, &mu, pendingImages)
 			}),
 		}, a.ExtraOptions...)
 
@@ -189,6 +206,78 @@ func (a *Agent) Process(ctx context.Context, userInput string, attachments ...At
 	}
 
 	return result, nil
+}
+
+// stashImageToolResult runs right after every tool call (see
+// goai.WithOnAfterToolExecute) so a tool that read an image - namely "read"
+// (plugin_fs.go), which returns one as a "data:image/...;base64,..." string
+// instead of erroring - doesn't leave that raw base64 sitting in the
+// tool-result text: that text becomes part of the model request and the
+// persisted session history on every future turn, and providers never treat
+// PartToolResult content as an image anyway (see promoteImageToolResults),
+// so keeping it there just doubles context size for nothing. It stashes the
+// real data URI in pendingImages, keyed by ToolCallID, for
+// promoteImageToolResults to pick up, and replaces the text the model/
+// history actually sees with a short placeholder.
+func stashImageToolResult(info goai.AfterToolExecuteInfo, mu *sync.Mutex, pendingImages map[string]string) goai.AfterToolExecuteResult {
+	if info.Error != nil || !isImageDataURI(info.Output) {
+		return goai.AfterToolExecuteResult{}
+	}
+	mediaType, _, _ := strings.Cut(strings.TrimPrefix(info.Output, "data:"), ";base64,")
+
+	mu.Lock()
+	pendingImages[info.ToolCallID] = info.Output
+	mu.Unlock()
+
+	return goai.AfterToolExecuteResult{
+		Output: fmt.Sprintf("[%s read successfully; it is attached as an image in the next message]", mediaType),
+	}
+}
+
+// promoteImageToolResults runs before each step 2+ model call (see
+// goai.WithOnBeforeStep) so the image stashImageToolResult stashed actually
+// gets seen: it follows the (now placeholder-text) tool-result with a
+// synthetic user message carrying a real PartImage, the only shape
+// providers actually serialize as an image (see the openai-compat message
+// converter's `hasImage && msg.Role == RoleUser` branch).
+//
+// Draining pendingImages as each entry is used keeps this idempotent across
+// the remaining steps of the same Process call - the map itself is
+// call-scoped (see Process), so an older, already-promoted tool-result from
+// a previous turn's persisted history is never a key in it and is never
+// touched here.
+func promoteImageToolResults(info goai.BeforeStepInfo, mu *sync.Mutex, pendingImages map[string]string) goai.BeforeStepResult {
+	mu.Lock()
+	defer mu.Unlock()
+	if len(pendingImages) == 0 {
+		return goai.BeforeStepResult{}
+	}
+
+	var extra []provider.Message
+	for _, msg := range info.Messages {
+		if msg.Role != provider.RoleTool {
+			continue
+		}
+		for _, part := range msg.Content {
+			if part.Type != provider.PartToolResult {
+				continue
+			}
+			dataURI, ok := pendingImages[part.ToolCallID]
+			if !ok {
+				continue
+			}
+			delete(pendingImages, part.ToolCallID)
+			extra = append(extra, provider.Message{
+				Role:    provider.RoleUser,
+				Content: []provider.Part{{Type: provider.PartImage, URL: dataURI}},
+			})
+		}
+	}
+	return goai.BeforeStepResult{ExtraMessages: extra}
+}
+
+func isImageDataURI(s string) bool {
+	return strings.HasPrefix(s, "data:image/") && strings.Contains(s, ";base64,")
 }
 
 // processStream drives goai.StreamText, forwarding text/thinking chunks and

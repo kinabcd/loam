@@ -94,7 +94,23 @@ func (r *Router) dispatch(ctx context.Context, ga *Agent, ch channels.Channel, m
 		return
 	}
 	ctx = WithChannelContext(ctx, msg.ChannelName, msg.Target)
-	replyTo(ctx, a, ch, msg.Target, msg.Content)
+	replyTo(ctx, a, ch, msg.Target, msg.Content, mediaToAttachments(msg.Media))
+}
+
+// mediaToAttachments converts InboundMessage.Media's data: URIs into
+// agent.Attachments for Process, skipping any entry that isn't a
+// well-formed data URI rather than failing the whole message over it.
+func mediaToAttachments(media []string) []agentpkg.Attachment {
+	var out []agentpkg.Attachment
+	for _, m := range media {
+		mediaType, b64, ok := strings.Cut(strings.TrimPrefix(m, "data:"), ";base64,")
+		if !ok || b64 == "" {
+			slog.Warn("gateway: skipping malformed media entry")
+			continue
+		}
+		out = append(out, agentpkg.AttachmentFromDataURI(m, mediaType))
+	}
+	return out
 }
 
 // handleSessionCommand implements /session, /session new and /session <id>
@@ -176,7 +192,7 @@ func firstNonEmpty(s, fallback string) string {
 // replyTo runs one conversational turn and sends the result back through ch,
 // showing a "typing" indicator and streaming the answer incrementally when
 // ch supports those optional capabilities (see specs/gateway.md 6.1).
-func replyTo(ctx context.Context, ag *agentpkg.Agent, ch channels.Channel, target, userInput string) {
+func replyTo(ctx context.Context, ag *agentpkg.Agent, ch channels.Channel, target, userInput string, attachments []agentpkg.Attachment) {
 	var stopTyping func()
 	if ti, ok := ch.(channels.TypingIndicator); ok {
 		stopTyping = startTypingLoop(ctx, ti, target, 4*time.Second)
@@ -235,7 +251,7 @@ func replyTo(ctx context.Context, ag *agentpkg.Agent, ch channels.Channel, targe
 	}
 	ag.Plugins = append(ag.Plugins, replyPlugin)
 
-	_, err := ag.Process(ctx, userInput)
+	_, err := ag.Process(ctx, userInput, attachments...)
 	if err == nil {
 		return // already sent via the answer hook above
 	}

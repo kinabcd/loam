@@ -17,7 +17,7 @@ type InboundMessage struct {
 	Sender      string // user identifier (e.g. Telegram user ID, possibly with username)
 	Target      string // where to send the reply (e.g. Telegram chat ID; may differ from Sender)
 	Content     string
-	Media       []string
+	Media       []string // each entry a "data:<mediatype>;base64,..." URI (see LocalImageAsBase64/LocalFileAsBase64)
 	Metadata    map[string]string
 }
 

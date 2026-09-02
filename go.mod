@@ -5,8 +5,8 @@ go 1.27
 require (
 	github.com/Mad-Pixels/goldmark-tgmd v0.0.10
 	github.com/adhocore/gronx v1.20.3
-	github.com/go-telegram/bot v1.23.0
-	github.com/zendev-sh/goai v0.9.5
+	github.com/go-telegram/bot v1.25.0
+	github.com/zendev-sh/goai v0.10.0
 	golang.org/x/image v0.45.0
 )
 

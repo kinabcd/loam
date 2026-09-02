@@ -162,6 +162,20 @@ func ResizeMax1024(src image.Image) image.Image {
 
 	return dst
 }
+
+// LocalFileAsBase64 reads a local file's raw bytes into a data: URI tagged
+// with mediaType. Unlike LocalImageAsBase64, it does no image decode/resize,
+// so it's for non-image media (e.g. voice/audio) where the bytes are sent
+// through as-is.
+func LocalFileAsBase64(path, mediaType string) (string, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		slog.Warn("Fail to read file", "err", err)
+		return "", err
+	}
+	return fmt.Sprintf("data:%s;base64,%s", mediaType, base64.StdEncoding.EncodeToString(data)), nil
+}
+
 func LocalImageAsBase64(path string) (string, error) {
 	file, err := os.Open(path)
 	if err != nil {

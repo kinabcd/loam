@@ -260,14 +260,18 @@ func (c *TelegramChannel) handler(ctx context.Context, b *bot.Bot, update *model
 	if message.Voice != nil {
 		if voicePath := c.downloadFile(ctx, message.Voice.FileID, ".ogg"); voicePath != "" {
 			localFiles = append(localFiles, voicePath)
-			mediaPaths = append(mediaPaths, voicePath)
+			if b64, err := LocalFileAsBase64(voicePath, "audio/ogg"); err == nil {
+				mediaPaths = append(mediaPaths, b64)
+			}
 			content = append(content, fmt.Sprintf("[voice](%s)", voicePath))
 		}
 	}
 	if message.Audio != nil {
 		if audioPath := c.downloadFile(ctx, message.Audio.FileID, ".mp3"); audioPath != "" {
 			localFiles = append(localFiles, audioPath)
-			mediaPaths = append(mediaPaths, audioPath)
+			if b64, err := LocalFileAsBase64(audioPath, "audio/mpeg"); err == nil {
+				mediaPaths = append(mediaPaths, b64)
+			}
 			content = append(content, fmt.Sprintf("[audio](%s)", audioPath))
 		}
 	}

@@ -11,6 +11,7 @@ import (
 
 	"github.com/kinabcd/loam/agent"
 	"github.com/kinabcd/loam/channels"
+	"github.com/zendev-sh/goai/provider"
 )
 
 // syncBuffer is a bytes.Buffer safe for concurrent Write (from replyTo's
@@ -131,6 +132,43 @@ func TestRouterSessionCommandStatusAndSwitch(t *testing.T) {
 	gotID, ok := ga.Sessions.Lookup("test", "u")
 	if !ok || gotID != firstID {
 		t.Fatalf("expected to switch back to %q, got %q", firstID, gotID)
+	}
+}
+
+func TestRouterForwardsMediaToAgent(t *testing.T) {
+	model := &fakeModel{reply: "nice photo"}
+	ga := newTestGatewayAgent(t, model)
+	out := &syncBuffer{}
+	ch := channels.NewConsoleChannelIO("test", "tester", strings.NewReader(""), out)
+
+	router := NewRouter(map[string]channels.Channel{"test": ch}, map[string][]*Agent{"test": {ga}})
+	if err := ch.Listen(context.Background(), func(msg channels.InboundMessage) { router.Handle(context.Background(), msg) }); err != nil {
+		t.Fatalf("Listen: %v", err)
+	}
+
+	const imageDataURI = "data:image/jpeg;base64,/9j/fake"
+	ch.Inject(channels.InboundMessage{
+		ChannelName: "test",
+		Sender:      "tester",
+		Target:      "tester",
+		Content:     "what is this",
+		Media:       []string{imageDataURI},
+	})
+
+	waitFor(t, 2*time.Second, func() bool { return strings.Contains(out.String(), "nice photo") })
+
+	var sawImage bool
+	for _, params := range model.allParams() {
+		for _, msg := range params.Messages {
+			for _, part := range msg.Content {
+				if part.Type == provider.PartImage && part.URL == imageDataURI {
+					sawImage = true
+				}
+			}
+		}
+	}
+	if !sawImage {
+		t.Fatalf("expected some call to the model to include the inbound image part, got %+v", model.allParams())
 	}
 }
 

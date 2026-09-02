@@ -311,7 +311,7 @@ func (s *Scheduler) fireBound(ctx context.Context, job Job, target cronTarget) {
 		slog.Warn("gateway: cron failed to build agent", "job", job.ID, "error", err)
 		return
 	}
-	replyTo(ctx, a, ch, target.ID, job.Prompt)
+	replyTo(ctx, a, ch, target.ID, job.Prompt, nil)
 }
 
 // fireBroadcast runs Process exactly once against the shared cron session,

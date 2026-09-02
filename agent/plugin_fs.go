@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/base64"
 	"fmt"
 	"io"
 	"math"
@@ -41,8 +42,16 @@ type readInput struct {
 }
 
 func newReadTool() goai.Tool {
-	return goai.NewTool("read", "Read the contents of a file.",
+	return goai.NewTool("read", "Read the contents of a file. Supports text files and images (returned as base64). Binary files are not supported.",
 		func(ctx context.Context, in readInput) (string, error) {
+			if mediaType, ok := imageExtensions[strings.ToLower(filepath.Ext(in.Path))]; ok {
+				data, err := os.ReadFile(in.Path)
+				if err != nil {
+					return "", fmt.Errorf("failed to read %s: %w", in.Path, err)
+				}
+				return "data:" + mediaType + ";base64," + base64.StdEncoding.EncodeToString(data), nil
+			}
+
 			offset := in.Offset
 			limit := in.Limit
 			if limit <= 0 {

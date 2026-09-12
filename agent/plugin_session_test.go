@@ -43,7 +43,7 @@ func TestSessionPluginPersistsAndReloads(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New (agent 1): %v", err)
 	}
-	a1.Plugins = []*Plugin{NewSessionPlugin(a1, loamPath, sessionID)}
+	a1.Plugins = Plugins{NewSessionPlugin(a1, loamPath, sessionID)}
 
 	if _, err := a1.Process(context.Background(), "hello"); err != nil {
 		t.Fatalf("Process (turn 1): %v", err)
@@ -54,7 +54,7 @@ func TestSessionPluginPersistsAndReloads(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New (agent 2): %v", err)
 	}
-	a2.Plugins = []*Plugin{NewSessionPlugin(a2, loamPath, sessionID)}
+	a2.Plugins = Plugins{NewSessionPlugin(a2, loamPath, sessionID)}
 
 	if _, err := a2.Process(context.Background(), "second message"); err != nil {
 		t.Fatalf("Process (turn 2): %v", err)
@@ -85,7 +85,7 @@ func TestSessionPluginSkipsPersistWhenSkipPersistIsSet(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
-	a.Plugins = []*Plugin{NewSessionPlugin(a, loamPath, sessionID)}
+	a.Plugins = Plugins{NewSessionPlugin(a, loamPath, sessionID)}
 	a.skipPersist = true
 
 	if _, err := a.Process(context.Background(), "hello"); err != nil {

@@ -145,7 +145,7 @@ type Agent struct {
     ExtraOptions  []goai.Option // 由 model 設定（thinking/temperature/...）預先組好的 goai.Option，只包含明確指定的項目（見 6.5），Process 呼叫 GenerateText/StreamText 時原樣附加
     ContextWindow int           // 來自 ModelConfig.ContextWindow（見 6.4），組裝時若未設定已預設成 64000，這裡一定 > 0（見 4.2）
     Session       *Session
-    Plugins       []*Plugin
+    Plugins       Plugins // 具名型別（[]*Plugin），Process 裡的各 hook 迴圈是它的 method（見 plugin.go）
     MaxSteps      int // 對應 goai.WithMaxSteps，來自 config 頂層 max_steps，未設定則 100
 
     store *Store // 內部欄位，New() 組裝，Process 存檔／MemoryPlugin 建立 sub-agent 時不用重建
@@ -173,7 +173,7 @@ type AgentConfig struct {
     ExtraOptions  []goai.Option
     ContextWindow int
     Session       *Session
-    Plugins       []*Plugin
+    Plugins       Plugins
     MaxSteps      int
 }
 

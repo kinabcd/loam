@@ -58,7 +58,7 @@ func TestProcessStreamStripsReasoningFromResultText(t *testing.T) {
 		text:      "Hi there!",
 	}
 	a := newTestAgent(t, model)
-	a.Plugins = []*Plugin{{
+	a.Plugins = Plugins{{
 		HookStreamEvent: func(context.Context, StreamEvent) {},
 	}}
 
@@ -83,7 +83,7 @@ func TestProcessAnswerHookFiresBeforeAfterChat(t *testing.T) {
 	a := newTestAgent(t, model)
 
 	var order []string
-	a.Plugins = []*Plugin{{
+	a.Plugins = Plugins{{
 		HookAnswer: func(ctx context.Context, result *goai.TextResult) {
 			order = append(order, "answer_hook:"+result.Text)
 		},

@@ -106,7 +106,7 @@ func (mp *MemoryPlugin) AfterChat(ctx context.Context, messages []provider.Messa
 	// slice so the sub-agent can never alias/mutate the real turn's data.
 	sub.skipPersist = true
 	snapshot := append([]provider.Message(nil), messages...)
-	sub.Plugins = []*Plugin{
+	sub.Plugins = Plugins{
 		{HookBuildMessages: func(ctx context.Context, _ []provider.Message) []provider.Message { return snapshot }},
 		NewAgentsMdPlugin(mp.workspace),
 		NewSkillsPlugin(mp.workspace, mp.loamPath),

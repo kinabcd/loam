@@ -24,7 +24,7 @@ type Agent struct {
 	Model         provider.LanguageModel
 	ExtraOptions  []goai.Option // generation params explicitly set in config (see 6.5)
 	ContextWindow int           // > 0 always; defaulted in New (see 4.2)
-	Plugins       []*Plugin
+	Plugins       Plugins
 	MaxSteps      int
 
 	// skipPersist, when true, is passed to every HookAfterChat plugin so
@@ -48,7 +48,7 @@ type AgentConfig struct {
 	Model         provider.LanguageModel
 	ExtraOptions  []goai.Option
 	ContextWindow int
-	Plugins       []*Plugin
+	Plugins       Plugins
 	MaxSteps      int
 }
 
@@ -98,23 +98,6 @@ type StreamEvent struct {
 // plugin that persists state (e.g. SessionPlugin, plugin_session.go) can
 // skip doing so for a flush sub-agent. See spec 4.
 func (a *Agent) Process(ctx context.Context, userInput string, attachments ...Attachment) (*goai.TextResult, error) {
-	var sysPrompt strings.Builder
-	var tools []goai.Tool
-	var streamHooks []func(context.Context, StreamEvent)
-	for _, p := range a.Plugins {
-		if p.Prompt != nil {
-			if s := p.Prompt(); s != "" {
-				sysPrompt.WriteString(s)
-				sysPrompt.WriteString("\n\n")
-			}
-		}
-		if p.Tools != nil {
-			tools = append(tools, p.Tools()...)
-		}
-		if p.HookStreamEvent != nil {
-			streamHooks = append(streamHooks, p.HookStreamEvent)
-		}
-	}
 
 	// session exists only for the duration of this call - it's a plain
 	// carrier for AppendUser/AppendResult's message-building logic, not
@@ -122,11 +105,7 @@ func (a *Agent) Process(ctx context.Context, userInput string, attachments ...At
 	// come in through a plugin's HookBuildMessages; SessionPlugin is the one
 	// that does that (see plugin_session.go).
 	session := &Session{}
-	for _, p := range a.Plugins {
-		if p.HookBuildMessages != nil {
-			session.Messages = p.HookBuildMessages(ctx, session.Messages)
-		}
-	}
+	session.Messages = a.Plugins.BuildMessages(ctx, session.Messages)
 
 	if err := session.AppendUser(userInput, attachments...); err != nil {
 		return nil, err
@@ -134,19 +113,13 @@ func (a *Agent) Process(ctx context.Context, userInput string, attachments ...At
 
 	var result *goai.TextResult
 	var skipped bool
-	for _, p := range a.Plugins {
-		if p.HookBeforeChat == nil {
-			continue
+	if resp, skip := a.Plugins.BeforeChat(ctx, session.Messages); skip {
+		result = &goai.TextResult{
+			Text:             resp,
+			FinishReason:     provider.FinishStop,
+			ResponseMessages: []provider.Message{goai.AssistantMessage(resp)},
 		}
-		if resp, skip := p.HookBeforeChat(ctx, session.Messages); skip {
-			result = &goai.TextResult{
-				Text:             resp,
-				FinishReason:     provider.FinishStop,
-				ResponseMessages: []provider.Message{goai.AssistantMessage(resp)},
-			}
-			skipped = true
-			break
-		}
+		skipped = true
 	}
 
 	if !skipped {
@@ -160,9 +133,9 @@ func (a *Agent) Process(ctx context.Context, userInput string, attachments ...At
 		pendingImages := make(map[string]string) // ToolCallID -> "data:image/...;base64,..."
 
 		opts := append([]goai.Option{
-			goai.WithSystem(sysPrompt.String()),
+			goai.WithSystem(a.Plugins.Prompt()),
 			goai.WithMessages(session.Messages...),
-			goai.WithTools(tools...),
+			goai.WithTools(a.Plugins.Tools()...),
 			goai.WithMaxSteps(a.MaxSteps),
 			goai.WithOnToolCallStart(func(info goai.ToolCallStartInfo) {
 				slog.Debug("using tool", "tool", info.ToolName, "step", info.Step)
@@ -176,6 +149,7 @@ func (a *Agent) Process(ctx context.Context, userInput string, attachments ...At
 		}, a.ExtraOptions...)
 
 		var err error
+		streamHooks := a.Plugins.StreamHooks()
 		if len(streamHooks) > 0 {
 			sink := func(ev StreamEvent) {
 				for _, h := range streamHooks {
@@ -193,17 +167,8 @@ func (a *Agent) Process(ctx context.Context, userInput string, attachments ...At
 
 	session.AppendResult(result)
 
-	for _, p := range a.Plugins {
-		if p.HookAnswer != nil {
-			p.HookAnswer(ctx, result)
-		}
-	}
-
-	for _, p := range a.Plugins {
-		if p.HookAfterChat != nil {
-			p.HookAfterChat(ctx, session.Messages, result, a.skipPersist)
-		}
-	}
+	a.Plugins.Answer(ctx, result)
+	a.Plugins.AfterChat(ctx, session.Messages, result, a.skipPersist)
 
 	return result, nil
 }

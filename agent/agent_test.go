@@ -2,6 +2,9 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"sync"
 	"testing"
 
 	"github.com/zendev-sh/goai"
@@ -98,5 +101,134 @@ func TestProcessAnswerHookFiresBeforeAfterChat(t *testing.T) {
 
 	if len(order) != 2 || order[0] != "answer_hook:Hi there!" || order[1] != "after_chat" {
 		t.Fatalf("hook/AfterChat order = %v, want [answer_hook:Hi there! after_chat]", order)
+	}
+}
+
+// toolCallFakeModel drives goai's tool loop: the first model call requests a
+// call to the "echo" tool, the second (after the tool result is appended)
+// returns the final text. This is the minimal shape needed to make
+// Process actually execute a tool, so HookToolCall (wired to goai's
+// OnToolCallStart) fires for real.
+type toolCallFakeModel struct {
+	mu     sync.Mutex
+	calls  int
+	toolID string
+}
+
+func (m *toolCallFakeModel) ModelID() string { return "fake-toolcall" }
+
+func (m *toolCallFakeModel) DoGenerate(ctx context.Context, params provider.GenerateParams) (*provider.GenerateResult, error) {
+	m.mu.Lock()
+	m.calls++
+	n := m.calls
+	m.mu.Unlock()
+	if n == 1 {
+		return &provider.GenerateResult{
+			ToolCalls: []provider.ToolCall{{
+				ID:    "call_1",
+				Name:  "echo",
+				Input: json.RawMessage(`{"text":"hi"}`),
+			}},
+			FinishReason: provider.FinishToolCalls,
+		}, nil
+	}
+	return &provider.GenerateResult{Text: "done", FinishReason: provider.FinishStop}, nil
+}
+
+func (m *toolCallFakeModel) DoStream(ctx context.Context, params provider.GenerateParams) (*provider.StreamResult, error) {
+	return nil, errors.New("not implemented")
+}
+
+// TestProcessToolCallHookFires verifies that a plugin's HookToolCall is
+// invoked (with the tool name and input) right before the tool executes, on
+// the non-streaming path. This is the hook the gateway's Telegram reply
+// plugin will use to show the user which tool the agent is running.
+func TestProcessToolCallHookFires(t *testing.T) {
+	model := &toolCallFakeModel{}
+	a := newTestAgent(t, model)
+
+	var mu sync.Mutex
+	var got []goai.ToolCallStartInfo
+	a.Plugins = Plugins{
+		{
+			Tools: func() []goai.Tool {
+				return []goai.Tool{goai.NewTool("echo", "echo back",
+					func(ctx context.Context, in struct {
+						Text string `json:"text"`
+					}) (string, error) {
+						return in.Text, nil
+					})}
+			},
+			HookToolCall: func(ctx context.Context, info goai.ToolCallStartInfo) {
+				mu.Lock()
+				got = append(got, info)
+				mu.Unlock()
+			},
+		},
+	}
+
+	if _, err := a.Process(context.Background(), "say hi"); err != nil {
+		t.Fatalf("Process: %v", err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(got) != 1 {
+		t.Fatalf("HookToolCall fired %d times, want 1: %+v", len(got), got)
+	}
+	if got[0].ToolName != "echo" {
+		t.Fatalf("ToolName = %q, want %q", got[0].ToolName, "echo")
+	}
+	if string(got[0].Input) != `{"text":"hi"}` {
+		t.Fatalf("Input = %s, want %s", got[0].Input, `{"text":"hi"}`)
+	}
+}
+
+// TestProcessStepFinishHookFires verifies that a plugin's HookStepFinish is
+// invoked once per generation step, on the non-streaming path. toolCallFakeModel
+// produces two steps (a tool-call step, then a final-text step), so the hook
+// must fire twice with the correct step numbers.
+func TestProcessStepFinishHookFires(t *testing.T) {
+	model := &toolCallFakeModel{}
+	a := newTestAgent(t, model)
+
+	var mu sync.Mutex
+	var steps []goai.StepResult
+	a.Plugins = Plugins{
+		{
+			Tools: func() []goai.Tool {
+				return []goai.Tool{goai.NewTool("echo", "echo back",
+					func(ctx context.Context, in struct {
+						Text string `json:"text"`
+					}) (string, error) {
+						return in.Text, nil
+					})}
+			},
+			HookStepFinish: func(ctx context.Context, step goai.StepResult) {
+				mu.Lock()
+				steps = append(steps, step)
+				mu.Unlock()
+			},
+		},
+	}
+
+	if _, err := a.Process(context.Background(), "say hi"); err != nil {
+		t.Fatalf("Process: %v", err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(steps) != 2 {
+		t.Fatalf("HookStepFinish fired %d times, want 2: %+v", len(steps), steps)
+	}
+	if steps[0].Number != 1 || steps[1].Number != 2 {
+		t.Fatalf("step numbers = [%d %d], want [1 2]", steps[0].Number, steps[1].Number)
+	}
+	// Step 1 requested the tool call; step 2 produced the final text.
+	if len(steps[0].ToolCalls) != 1 || steps[0].ToolCalls[0].Name != "echo" {
+		t.Fatalf("step 1 ToolCalls = %+v, want one call to echo", steps[0].ToolCalls)
+	}
+	if steps[1].Text != "done" {
+		t.Fatalf("step 2 Text = %q, want %q", steps[1].Text, "done")
 	}
 }

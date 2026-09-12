@@ -211,19 +211,42 @@ func replyTo(ctx context.Context, ag *agentpkg.Agent, ch channels.Channel, targe
 	}
 
 	replyPlugin := &agentpkg.Plugin{}
+	steps := []*goai.StepResult{}
+	var unfinishedStepText strings.Builder
+	renderSteps := func() string {
+		var b strings.Builder
+		for _, s := range steps {
+			if s.Text != "" {
+				fmt.Fprintf(&b, "\n%s\n", strings.TrimSpace(s.Text))
+			}
+			for _, t := range s.ToolCalls {
+				fmt.Fprintf(&b, "- *🛠️ %s*\n", t.Name)
+			}
+		}
+		return strings.TrimSpace(b.String())
+	}
 
 	if ds != nil && draftID != "" {
 		// No throttling here: how often it's safe/useful to actually hit the
 		// draft API is a channel-specific concern (e.g. Telegram rate-limits
 		// its own draft sends internally), not the router's.
-		var textSoFar strings.Builder
 		replyPlugin.HookStreamEvent = func(ctx context.Context, ev agentpkg.StreamEvent) {
 			if ev.Type != "text_delta" {
 				return // only stream the final answer text; thinking_delta is not shown
 			}
-			textSoFar.WriteString(ev.Delta)
-			if err := ds.SendDraft(ctx, target, draftID, textSoFar.String()); err != nil {
+			unfinishedStepText.WriteString(ev.Delta)
+			if err := ds.SendDraft(ctx, target, draftID, renderSteps()); err != nil {
 				slog.Debug("gateway: draft update failed", "error", err)
+			}
+		}
+		replyPlugin.HookStepFinish = func(ctx context.Context, step goai.StepResult) {
+			if len(step.ToolCalls) > 0 {
+				cloneStep := step
+				steps = append(steps, &cloneStep)
+				unfinishedStepText.Reset()
+				if err := ds.SendDraft(ctx, target, draftID, renderSteps()); err != nil {
+					slog.Debug("gateway: draft update failed", "error", err)
+				}
 			}
 		}
 	}
@@ -245,10 +268,15 @@ func replyTo(ctx context.Context, ag *agentpkg.Agent, ch channels.Channel, targe
 				slog.Debug("gateway: clear draft failed", "error", err)
 			}
 		}
-		if err := ch.Send(ctx, target, channels.OutboundMessage{Content: result.Text}); err != nil {
+		if len(steps) > 0 {
+			ch.Send(ctx, target, channels.OutboundMessage{Content: renderSteps()})
+		}
+		step := result.Steps[len(result.Steps)-1]
+		if err := ch.Send(ctx, target, channels.OutboundMessage{Content: step.Text}); err != nil {
 			slog.Warn("gateway: failed to send reply", "error", err)
 		}
 	}
+
 	ag.Plugins = append(ag.Plugins, replyPlugin)
 
 	_, err := ag.Process(ctx, userInput, attachments...)

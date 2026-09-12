@@ -139,6 +139,10 @@ func (a *Agent) Process(ctx context.Context, userInput string, attachments ...At
 			goai.WithMaxSteps(a.MaxSteps),
 			goai.WithOnToolCallStart(func(info goai.ToolCallStartInfo) {
 				slog.Debug("using tool", "tool", info.ToolName, "step", info.Step)
+				a.Plugins.ToolCall(ctx, info)
+			}),
+			goai.WithOnStepFinish(func(step goai.StepResult) {
+				a.Plugins.StepFinish(ctx, step)
 			}),
 			goai.WithOnAfterToolExecute(func(info goai.AfterToolExecuteInfo) goai.AfterToolExecuteResult {
 				return stashImageToolResult(info, &mu, pendingImages)

@@ -84,6 +84,11 @@ func (mp *MemoryPlugin) AfterChat(ctx context.Context, messages []provider.Messa
 	if len(messages) == 0 {
 		return
 	}
+	last := result.Steps[len(result.Steps)-1]
+	contextTokens := last.Usage.InputTokens + last.Usage.CacheReadTokens + last.Usage.CacheWriteTokens + last.Usage.OutputTokens
+	if contextTokens <= mp.agent.ContextWindow/2 {
+		return
+	}
 
 	subName := mp.agent.Name + "-flush"
 	sub, err := New(AgentConfig{

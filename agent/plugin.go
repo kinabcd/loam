@@ -33,6 +33,22 @@ type Plugin struct {
 	// blocking goai.GenerateText call.
 	HookStreamEvent func(ctx context.Context, ev StreamEvent)
 
+	// HookToolCall runs right before each tool executes (goai's
+	// OnToolCallStart), on both the streaming and non-streaming paths. It is
+	// the user-facing counterpart of the "using tool" debug log: a channel
+	// plugin (e.g. the gateway's Telegram reply plugin) can use it to show
+	// the user which tool the agent is about to run. info carries the tool
+	// name, its raw JSON input, the step, and the provider-assigned call ID.
+	HookToolCall func(ctx context.Context, info goai.ToolCallStartInfo)
+
+	// HookStepFinish runs after each generation step completes (goai's
+	// OnStepFinish), on both the streaming and non-streaming paths. It fires
+	// after the LLM call for the step returns and BEFORE that step's tool
+	// calls execute, so step.ToolResults is always empty (see goai's
+	// WithOnStepFinish docs); step carries the step number, the step's text
+	// and reasoning, the tool calls requested, the finish reason, and usage.
+	HookStepFinish func(ctx context.Context, step goai.StepResult)
+
 	// HookAnswer runs as soon as the model's answer is appended to the
 	// session - before compaction, summary generation, persistence, and
 	// HookAfterChat run. Plugins that want to react to the answer as fast as
@@ -95,6 +111,29 @@ func (ps Plugins) StreamHooks() []func(context.Context, StreamEvent) {
 		}
 	}
 	return hooks
+}
+
+// ToolCall runs every plugin's HookToolCall in order, right before a tool
+// executes (goai's OnToolCallStart). Plugins with no HookToolCall set are
+// skipped, so calling this when none are interested is a no-op.
+func (ps Plugins) ToolCall(ctx context.Context, info goai.ToolCallStartInfo) {
+	for _, p := range ps {
+		if p.HookToolCall != nil {
+			p.HookToolCall(ctx, info)
+		}
+	}
+}
+
+// StepFinish runs every plugin's HookStepFinish in order, after each
+// generation step completes (goai's OnStepFinish). Plugins with no
+// HookStepFinish set are skipped, so calling this when none are interested
+// is a no-op.
+func (ps Plugins) StepFinish(ctx context.Context, step goai.StepResult) {
+	for _, p := range ps {
+		if p.HookStepFinish != nil {
+			p.HookStepFinish(ctx, step)
+		}
+	}
 }
 
 // BuildMessages runs every plugin's HookBuildMessages in order, threading the

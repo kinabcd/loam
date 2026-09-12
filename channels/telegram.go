@@ -187,7 +187,13 @@ func (c *TelegramChannel) runDraftKeepAlive(chatID int64, draftID string, ka *dr
 }
 
 func (c *TelegramChannel) sendMessageDraft(ctx context.Context, chatID int64, draftID, text string) error {
-	_, err := c.bot.SendMessageDraft(ctx, &bot.SendMessageDraftParams{ChatID: chatID, DraftID: draftID, Text: text})
+	var buf bytes.Buffer
+	params := &bot.SendMessageDraftParams{ChatID: chatID, DraftID: draftID, Text: text}
+	if err := tgmd.TGMD().Convert([]byte(text), &buf); err == nil {
+		params.Text = buf.String()
+		params.ParseMode = models.ParseModeMarkdown
+	}
+	_, err := c.bot.SendMessageDraft(ctx, params)
 	return err
 }
 

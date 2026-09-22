@@ -136,6 +136,7 @@ func (a *Agent) Process(ctx context.Context, userInput string, attachments ...At
 			goai.WithSystem(a.Plugins.Prompt()),
 			goai.WithMessages(session.Messages...),
 			goai.WithTools(a.Plugins.Tools()...),
+			goai.WithSequentialToolExecution(),
 			goai.WithMaxSteps(a.MaxSteps),
 			goai.WithOnToolCallStart(func(info goai.ToolCallStartInfo) {
 				slog.Debug("using tool", "tool", info.ToolName, "step", info.Step)

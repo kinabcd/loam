@@ -67,6 +67,9 @@ func (c *ConsoleChannel) Listen(ctx context.Context, callback func(InboundMessag
 				Content:     line,
 			})
 		}
+		if err := scanner.Err(); err != nil {
+			slog.Error("console channel read error", "channel", c.name, "error", err)
+		}
 	}()
 	return nil
 }

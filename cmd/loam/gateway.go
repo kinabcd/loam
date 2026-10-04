@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
-	"os/signal"
 	"path/filepath"
 
 	"github.com/kinabcd/loam/gateway"
@@ -16,7 +15,7 @@ import (
 // runGateway is the --gateway entry point (see specs/gateway.md 8). It uses
 // its own flag.FlagSet, independent of the single-shot CLI's flags (-mode,
 // -session, -r, ... don't apply to a long-running daemon).
-func runGateway(args []string) {
+func runGateway(ctx context.Context, args []string) {
 	fs := flag.NewFlagSet("loam --gateway", flag.ExitOnError)
 
 	defaultConfigDir, err := os.UserConfigDir()
@@ -46,9 +45,6 @@ func runGateway(args []string) {
 		fmt.Fprintln(os.Stderr, "error:", err)
 		os.Exit(1)
 	}
-
-	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
-	defer cancel()
 
 	slog.Info("gateway starting")
 	if err := gw.Run(ctx); err != nil {

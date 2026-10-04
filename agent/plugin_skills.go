@@ -155,6 +155,10 @@ func extractSkillMD(filePath string, extractContent bool) (string, string) {
 			headerSs.WriteString("\n")
 		}
 	}
+	scannerErr := scanner.Err()
+	if scannerErr != nil {
+		return "", ""
+	}
 
 	contentSs := strings.Builder{}
 	if extractContent {

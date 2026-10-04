@@ -54,7 +54,6 @@ func (a *Agent) newAgent(session *agentpkg.Session) (*agentpkg.Agent, error) {
 			agentpkg.NewSkillsPlugin(a.Workspace, a.LoamPath),
 			agentpkg.NewExecPlugin(a.Workspace),
 			agentpkg.NewFsPlugin(a.Workspace),
-			agentpkg.NewSearchPlugin(a.Workspace),
 			NewCronPlugin(a.Cron),
 		},
 	})

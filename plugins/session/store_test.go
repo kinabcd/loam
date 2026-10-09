@@ -1,4 +1,4 @@
-package agent
+package session
 
 import (
 	"os"
@@ -10,8 +10,7 @@ import (
 )
 
 func TestStoreLoadSaveRoundTrip(t *testing.T) {
-	dir := t.TempDir()
-	store, err := NewStore(dir)
+	store, err := NewStore(t.TempDir())
 	if err != nil {
 		t.Fatalf("NewStore: %v", err)
 	}
@@ -70,8 +69,7 @@ func TestStoreLastIDWithoutAnySessionErrors(t *testing.T) {
 }
 
 func TestStoreListOrdersByUpdatedAtDescending(t *testing.T) {
-	dir := t.TempDir()
-	store, err := NewStore(dir)
+	store, err := NewStore(t.TempDir())
 	if err != nil {
 		t.Fatalf("NewStore: %v", err)
 	}
@@ -102,8 +100,7 @@ func TestStoreListOrdersByUpdatedAtDescending(t *testing.T) {
 }
 
 func TestSessionMetaFallsBackToFirstUserMessage(t *testing.T) {
-	dir := t.TempDir()
-	store, _ := NewStore(dir)
+	store, _ := NewStore(t.TempDir())
 	sess := &Session{ID: NewSessionID()}
 	sess.Messages.AppendUser("what is the weather like today")
 	sess.Messages = append(sess.Messages, goai.AssistantMessage("sunny"))
@@ -120,29 +117,9 @@ func TestSessionMetaFallsBackToFirstUserMessage(t *testing.T) {
 	}
 }
 
-func TestOneLineCollapsesNewlinesAndWhitespace(t *testing.T) {
-	got := oneLine("line one\nline two\t\tline three", 100)
-	if got != "line one line two line three" {
-		t.Fatalf("got %q", got)
-	}
-}
-
-func TestOneLineTruncatesLongInput(t *testing.T) {
-	got := oneLine("abcdefghij", 5)
-	if got != "abcde…" {
-		t.Fatalf("got %q", got)
-	}
-}
-
-func TestOneLineShortInputUnchanged(t *testing.T) {
-	if got := oneLine("short", 100); got != "short" {
-		t.Fatalf("got %q", got)
-	}
-}
-
-func TestSessionPersistsUnderSessionsSubdir(t *testing.T) {
-	dir := t.TempDir()
-	store, err := NewStore(dir)
+func TestSessionPersistsUnderStorePath(t *testing.T) {
+	storePath := t.TempDir()
+	store, err := NewStore(storePath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -150,7 +127,7 @@ func TestSessionPersistsUnderSessionsSubdir(t *testing.T) {
 	if err := store.Save(sess); err != nil {
 		t.Fatal(err)
 	}
-	wantPath := filepath.Join(dir, "sessions", sess.ID+".json")
+	wantPath := filepath.Join(storePath, sess.ID+".json")
 	if _, err := os.Stat(wantPath); err != nil {
 		t.Fatalf("expected session file at %s: %v", wantPath, err)
 	}

@@ -1,9 +1,10 @@
-package agent
+package session
 
 import (
 	"context"
 	"log/slog"
 
+	"github.com/kinabcd/loam/agent"
 	"github.com/zendev-sh/goai"
 	"github.com/zendev-sh/goai/provider"
 )
@@ -11,9 +12,10 @@ import (
 // SessionPlugin owns <loamPath>/sessions/<id>.json end to end - it is the
 // only thing in this package that holds a *Session across calls. Agent
 // itself carries no session state (Process's local Session only lives for
-// one call, see agent.go); HookBuildMessages reloads this plugin's session
-// from disk at the start of every turn, and HookAfterChat runs compaction
-// (spec 4.2) and Session Summary (spec 4.1) before writing the result back.
+// one call, see agent/agent.go); HookBuildMessages reloads this plugin's
+// session from disk at the start of every turn, and HookAfterChat runs
+// compaction (spec 4.2) and Session Summary (spec 4.1) before writing the
+// result back.
 type SessionPlugin struct {
 	triggerSize int
 	model       provider.LanguageModel
@@ -21,35 +23,11 @@ type SessionPlugin struct {
 	session     *Session
 }
 
-// NewSessionPlugin returns the session persistence Plugin for the session
-// identified by sessionID (a fresh, unsaved ID is fine - see Store.Load).
-// triggerSize is the token count at which compaction triggers (the caller
-// should pass contextWindow/2). model is used for compaction and summary
-// generation. It must NOT be added to a flush sub-agent's Plugins (see
-// plugin_memory.go) - that Agent has no session of its own to load or save.
-//
-// NewStore(loamPath) failing here would mean <loamPath>/sessions can't even
-// be created, which should never happen in practice (same assumption
-// NewMemoryPlugin already makes about its own memory directory) - so that
-// error panics rather than threading a new error return through every
-// Plugin constructor in this package.
-func NewSessionPlugin(loamPath, sessionID string, triggerSize int, model provider.LanguageModel) *Plugin {
-	store, err := NewStore(loamPath)
-	if err != nil {
-		panic(err)
-	}
-	sp := &SessionPlugin{triggerSize: triggerSize, model: model, store: store, session: &Session{ID: sessionID}}
-	return &Plugin{
-		HookBuildMessages: sp.BuildMessages,
-		HookAfterChat:     sp.AfterChat,
-	}
-}
-
 // BuildMessages reloads sp.session by ID from the store (a session that was
 // never saved just loads back empty - see Store.Load) before this turn's
 // user message is appended. A reload failure is non-fatal: whatever's
 // already in sp.session is used as-is.
-func (sp *SessionPlugin) BuildMessages(ctx context.Context, messages Messages) Messages {
+func (sp *SessionPlugin) BuildMessages(ctx context.Context, messages agent.Messages) agent.Messages {
 	sess, err := sp.store.Load(sp.session.ID)
 	if err != nil {
 		slog.Warn("session reload failed, continuing with in-memory history", "session", sp.session.ID, "error", err)
@@ -63,7 +41,7 @@ func (sp *SessionPlugin) BuildMessages(ctx context.Context, messages Messages) M
 // runs compaction and Session Summary generation, then persists it -
 // unless skipPersist is true, meaning this Process call ran entirely
 // in-memory (see Agent.skipPersist), so nothing here should touch disk.
-func (sp *SessionPlugin) AfterChat(ctx context.Context, messages Messages, result *goai.TextResult, skipPersist bool) {
+func (sp *SessionPlugin) AfterChat(ctx context.Context, messages agent.Messages, result *goai.TextResult, skipPersist bool) {
 	if skipPersist {
 		return
 	}
@@ -110,7 +88,7 @@ func (sp *SessionPlugin) maybeCompact(ctx context.Context, result *goai.TextResu
 	// (same issue found in generateSummary) - so a live user turn is
 	// appended here too, built from a fresh slice so it never aliases
 	// sp.session.Messages' backing array.
-	messages := append(append(Messages(nil), sp.session.Messages...), goai.UserMessage(compactionUserPrompt))
+	messages := append(append(agent.Messages(nil), sp.session.Messages...), goai.UserMessage(compactionUserPrompt))
 	summary, err := goai.GenerateText(ctx, sp.model,
 		goai.WithSystem(compactionSystemPrompt),
 		goai.WithMessages(messages...),
@@ -122,7 +100,7 @@ func (sp *SessionPlugin) maybeCompact(ctx context.Context, result *goai.TextResu
 		return
 	}
 
-	sp.session.Messages = Messages{
+	sp.session.Messages = agent.Messages{
 		goai.UserMessage("[之前的對話已自動壓縮，以下是摘要]\n" + summary.Text),
 		goai.AssistantMessage("好的，我會依據這份摘要的內容繼續協助。"),
 	}
@@ -141,8 +119,8 @@ func (sp *SessionPlugin) maybeCompact(ctx context.Context, result *goai.TextResu
 // openai-compat endpoint) reject a transcript with repeated consecutive
 // roles, so adjacent same-role messages are merged into one instead of left
 // as separate entries.
-func stripToText(messages Messages) Messages {
-	out := make(Messages, 0, len(messages))
+func stripToText(messages agent.Messages) agent.Messages {
+	out := make(agent.Messages, 0, len(messages))
 	for _, m := range messages {
 		var parts []provider.Part
 		for _, p := range m.Content {

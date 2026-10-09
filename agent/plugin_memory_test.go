@@ -8,12 +8,30 @@ import (
 	"github.com/zendev-sh/goai/provider"
 )
 
+// recordingModel is a non-streaming fake that returns a fixed reply and
+// records the Messages it was called with, in call order.
+type recordingModel struct {
+	reply string
+	calls [][]provider.Message
+}
+
+func (m *recordingModel) ModelID() string { return "fake-record" }
+
+func (m *recordingModel) DoGenerate(ctx context.Context, params provider.GenerateParams) (*provider.GenerateResult, error) {
+	m.calls = append(m.calls, params.Messages)
+	return &provider.GenerateResult{Text: m.reply, FinishReason: provider.FinishStop}, nil
+}
+
+func (m *recordingModel) DoStream(ctx context.Context, params provider.GenerateParams) (*provider.StreamResult, error) {
+	panic("recordingModel: DoStream not used by this test")
+}
+
 // TestMemoryPluginAfterChatSeedsFlushSubAgentWithSnapshot is a regression
 // test for the switch away from Session.Clone(): AfterChat no longer reads
-// any session state off *Agent (there is none - see plugin_session.go), so
-// it must seed the flush sub-agent's context from the messages parameter
-// itself, via a synthetic HookBuildMessages plugin, and that snapshot must
-// be independent of the caller's slice.
+// any session state off *Agent (there is none), so it must seed the flush
+// sub-agent's context from the messages parameter itself, via a synthetic
+// HookBuildMessages plugin, and that snapshot must be independent of the
+// caller's slice.
 func TestMemoryPluginAfterChatSeedsFlushSubAgentWithSnapshot(t *testing.T) {
 	workspace := t.TempDir()
 	loamPath := t.TempDir()

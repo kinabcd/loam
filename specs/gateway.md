@@ -1,7 +1,7 @@
 # Loam Gateway 模式計劃書
 
 狀態：**已實作第一版，並已對真實 Telegram bot 完成端到端驗證**。`gateway/`、`channels/`、`cmd/loam/gateway.go` 已依本文件寫完，通過 `go build ./...`／`go test ./... -race`；先用新增的 `channels.ConsoleChannel`（mock channel，見第 2、3 節）跑過一輪端到端手動驗證（一般訊息回覆、typing／draft 串流、`/session` 狀態與切換、cron 工作建立與到點觸發），之後接上真實 Telegram bot 又跑了一輪，過程中發現並修正兩個真實 bug（thinking 內容外洩、回覆被 memory flush 拖住，見第 6.1、10 節）。與原始設計不同的地方會標註「**實作修正**」；索引見第 10 節。
-範圍：`cmd/loam --gateway`（新檔案 `cmd/loam/gateway.go`）＋ 新套件 `gateway/`；會重寫 `channels/` 套件的介面。原本規劃不修改 `agent/` 現有行為（只新增一個 cron plugin，放在 `gateway/` 底下），但實測 Telegram 時發現的兩個 bug 根源在 `agent/` 這一層（見第 6.1、10 節），因此 `agent/agent.go`／`compaction.go` 也一併修正——詳見 `specs/agent-harness.md` 第 4、10 節。
+範圍：`cmd/loam --gateway`（新檔案 `cmd/loam/gateway.go`）＋ 新套件 `gateway/`；會重寫 `channels/` 套件的介面。原本規劃不修改 `agent/` 現有行為（只新增一個 cron plugin，放在 `gateway/` 底下），但實測 Telegram 時發現的兩個 bug 根源在 `agent/` 這一層（見第 6.1、10 節），因此 `agent/agent.go`／`plugins/session/plugin.go`（當時在 `agent/`，現已移到 `plugins/session/`）也一併修正——詳見 `specs/agent-harness.md` 第 4、10 節。
 
 ## 0. 這份文件跟 `specs/agent-harness.md` 的關係
 
@@ -181,7 +181,7 @@ func LoadConfig(path string) (*GatewayConfig, error)
 - `gateway.SessionRouter` 提供兩個方法：
   - `EnsureSession(channel, target string) (sessionID string, error)`：查表拿到 session ID；查表 miss（第一次跟這個 agent 對話）→ 產生新 ID、寫回對應表。**不讀 session 檔**——只需要 ID 的呼叫端（例如組 agent）不用白讀一次磁碟。
   - `Lookup(channel, target string) (sessionID string, ok bool)`：純查表，查不到就回傳 `ok=false`，**不會**順便建立新 entry；給 7.2 節的 `resolveTarget` 判斷「這個綁定是否還有效」用。
-- 這一層完全獨立於 `agent.Store` 既有的 `LAST`（那個是給 CLI 的 `-c` 用的全域指標，跟 gateway 的「每個 channel+chat 各自一個指標」是不同機制，兩者互不影響、各自運作）。
+- 這一層完全獨立於 `session.Store`（`plugins/session`）既有的 `LAST`（那個是給 CLI 的 `-c` 用的全域指標，跟 gateway 的「每個 channel+chat 各自一個指標」是不同機制，兩者互不影響、各自運作）。
 
 ### 5.2 `/session` 指令
 

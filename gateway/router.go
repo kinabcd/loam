@@ -13,6 +13,7 @@ import (
 
 	agentpkg "github.com/kinabcd/loam/agent"
 	"github.com/kinabcd/loam/channels"
+	"github.com/kinabcd/loam/plugins/session"
 )
 
 // Router dispatches InboundMessages to whichever agents are bound to the
@@ -128,7 +129,7 @@ func (r *Router) handleSessionCommand(ctx context.Context, ga *Agent, ch channel
 	case arg == "":
 		reply = r.sessionStatusAndList(ga, channelName, target)
 	case arg == "new":
-		sessionID := agentpkg.NewSessionID()
+		sessionID := session.NewSessionID()
 		if err := ga.Sessions.SetSession(channelName, target, sessionID); err != nil {
 			reply = "error: " + err.Error()
 			break

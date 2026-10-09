@@ -22,6 +22,7 @@ func New(cfg AgentConfig) (*Agent, error)
 | `ContextWindow` | model 的 context window；`<= 0` 時套用 `DefaultContextWindow`（64000） |
 | `Plugins` | plugin 清單，依序執行（見下） |
 | `MaxSteps` | 單回合最多 generation step 數；`<= 0` 時套用 `DefaultMaxSteps`（100） |
+| `SkipPersist` | `true` 時 state-persisting plugin（如 `SessionPlugin`）不落盤（不存檔、不產生 Summary、不壓縮）；`MemoryPlugin` 的 flush sub-agent 會帶入 |
 
 ### 預設值
 
@@ -31,6 +32,11 @@ func New(cfg AgentConfig) (*Agent, error)
 ### 範例
 
 ```go
+store, err := session.NewStore(filepath.Join(loamPath, "sessions"))
+if err != nil {
+    // ...
+}
+
 a, err := agent.New(agent.AgentConfig{
     Name:          "loam",
     Workspace:     workspace,   // 已解析的絕對路徑
@@ -45,7 +51,7 @@ a, err := agent.New(agent.AgentConfig{
         agent.NewSkillsPlugin(workspace, loamPath),
         agent.NewExecPlugin(workspace),
         agent.NewFsPlugin(workspace),
-        agent.NewSessionPlugin(loamPath, sessionID, 100000, model), // triggerSize = contextWindow/2
+        store.NewPlugin(sessionID, 100000, model), // triggerSize = contextWindow/2
     },
 })
 if err != nil {
@@ -67,8 +73,10 @@ fmt.Println(result.Text)
 
 `Plugins` 依 slice 順序執行所有 hook（`Prompt`／`Tools`／`BuildMessages`／`BeforeChat`／`AfterChat` 等）。慣例上：
 
-1. 不依賴 agent 的 plugin（`AgentsMd`／`Soul`／`Skills`／`Exec`／`Fs`／`Session`）直接放進 `AgentConfig.Plugins`。
+1. 不依賴 agent 的 plugin（`AgentsMd`／`Soul`／`Skills`／`Exec`／`Fs`）直接放進 `AgentConfig.Plugins`。
 2. 需要 `*Agent` 參數的 plugin（`NewMemoryPlugin`）必須在 `New` 回傳後 `append` 到 `a.Plugins`。
+
+> 註：`SessionPlugin`（session 持久化＋壓縮）不在本套件，而在 `plugins/session` 套件，透過 `session.NewStore(filepath.Join(loamPath, "sessions"))` 取得 `*Store` 後呼叫 `store.NewPlugin(sessionID, triggerSize, model)` 建立，回傳的 `*agent.Plugin` 一樣直接放進 `AgentConfig.Plugins`。
 
 ### 執行一個回合
 

@@ -7,13 +7,13 @@ import (
 	"path/filepath"
 	"sync"
 
-	"github.com/kinabcd/loam/agent"
+	"github.com/kinabcd/loam/plugins/session"
 )
 
 // SessionRouter maps (channel, target) pairs to session IDs, persisted at
 // <loamPath>/channel_sessions.json (see specs/gateway.md 5.1). It is
-// completely independent of agent.Store's own LAST pointer (that one is for
-// the CLI's -c flag).
+// completely independent of session.Store's own LAST pointer (that one is
+// for the CLI's -c flag).
 type SessionRouter struct {
 	path string
 
@@ -66,7 +66,7 @@ func (sr *SessionRouter) EnsureSession(channel, target string) (string, error) {
 	k := sessionRouterKey(channel, target)
 	id, ok := sr.byKey[k]
 	if !ok {
-		id = agent.NewSessionID()
+		id = session.NewSessionID()
 		sr.byKey[k] = id
 		if err := sr.persist(); err != nil {
 			return "", err

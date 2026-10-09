@@ -1,15 +1,16 @@
 package gateway
 
 import (
+	"path/filepath"
 	"testing"
 
-	"github.com/kinabcd/loam/agent"
+	"github.com/kinabcd/loam/plugins/session"
 )
 
-func newTestStore(t *testing.T) (*agent.Store, string) {
+func newTestStore(t *testing.T) (*session.Store, string) {
 	t.Helper()
 	dir := t.TempDir()
-	store, err := agent.NewStore(dir)
+	store, err := session.NewStore(filepath.Join(dir, "sessions"))
 	if err != nil {
 		t.Fatalf("NewStore: %v", err)
 	}
@@ -65,7 +66,7 @@ func TestSessionRouterSetSessionOverrides(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	other := &agent.Session{ID: agent.NewSessionID()}
+	other := &session.Session{ID: session.NewSessionID()}
 	if err := store.Save(other); err != nil {
 		t.Fatal(err)
 	}

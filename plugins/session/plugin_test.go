@@ -1,9 +1,11 @@
-package agent
+package session
 
 import (
 	"context"
+	"path/filepath"
 	"testing"
 
+	"github.com/kinabcd/loam/agent"
 	"github.com/zendev-sh/goai"
 	"github.com/zendev-sh/goai/provider"
 )
@@ -27,7 +29,7 @@ func (m *recordingModel) DoStream(ctx context.Context, params provider.GenerateP
 }
 
 // TestSessionPluginPersistsAndReloads is a regression test for
-// plugin_session.go: HookAfterChat must save this turn's (compacted,
+// plugin.go: HookAfterChat must save this turn's (compacted,
 // summarized) session to disk, and a *separate* Agent+SessionPlugin pointed
 // at the same store/session ID - starting from a bare &Session{ID: ...},
 // exactly like gateway/gateway.go's per-dispatch newAgent - must see turn
@@ -38,23 +40,28 @@ func TestSessionPluginPersistsAndReloads(t *testing.T) {
 	loamPath := t.TempDir()
 	sessionID := NewSessionID()
 
+	store, err := NewStore(filepath.Join(loamPath, "sessions"))
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+
 	model1 := &recordingModel{reply: "Hi there!"}
-	a1, err := New(AgentConfig{Name: "test", LoamPath: loamPath, Model: model1})
+	a1, err := agent.New(agent.AgentConfig{Name: "test", LoamPath: loamPath, Model: model1})
 	if err != nil {
 		t.Fatalf("New (agent 1): %v", err)
 	}
-	a1.Plugins = Plugins{NewSessionPlugin(loamPath, sessionID, a1.ContextWindow/2, a1.Model)}
+	a1.Plugins = agent.Plugins{store.NewPlugin(sessionID, a1.ContextWindow/2, a1.Model)}
 
 	if _, err := a1.Process(context.Background(), "hello"); err != nil {
 		t.Fatalf("Process (turn 1): %v", err)
 	}
 
 	model2 := &recordingModel{reply: "Second reply"}
-	a2, err := New(AgentConfig{Name: "test", LoamPath: loamPath, Model: model2})
+	a2, err := agent.New(agent.AgentConfig{Name: "test", LoamPath: loamPath, Model: model2})
 	if err != nil {
 		t.Fatalf("New (agent 2): %v", err)
 	}
-	a2.Plugins = Plugins{NewSessionPlugin(loamPath, sessionID, a2.ContextWindow/2, a2.Model)}
+	a2.Plugins = agent.Plugins{store.NewPlugin(sessionID, a2.ContextWindow/2, a2.Model)}
 
 	if _, err := a2.Process(context.Background(), "second message"); err != nil {
 		t.Fatalf("Process (turn 2): %v", err)
@@ -80,22 +87,22 @@ func TestSessionPluginSkipsPersistWhenSkipPersistIsSet(t *testing.T) {
 	loamPath := t.TempDir()
 	sessionID := NewSessionID()
 
+	store, err := NewStore(filepath.Join(loamPath, "sessions"))
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+
 	model := &recordingModel{reply: "Hi there!"}
-	a, err := New(AgentConfig{Name: "test", LoamPath: loamPath, Model: model})
+	a, err := agent.New(agent.AgentConfig{Name: "test", LoamPath: loamPath, Model: model, SkipPersist: true})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
-	a.Plugins = Plugins{NewSessionPlugin(loamPath, sessionID, a.ContextWindow/2, a.Model)}
-	a.skipPersist = true
+	a.Plugins = agent.Plugins{store.NewPlugin(sessionID, a.ContextWindow/2, a.Model)}
 
 	if _, err := a.Process(context.Background(), "hello"); err != nil {
 		t.Fatalf("Process: %v", err)
 	}
 
-	store, err := NewStore(loamPath)
-	if err != nil {
-		t.Fatalf("NewStore: %v", err)
-	}
 	reloaded, err := store.Load(sessionID)
 	if err != nil {
 		t.Fatalf("Load: %v", err)
@@ -106,7 +113,7 @@ func TestSessionPluginSkipsPersistWhenSkipPersistIsSet(t *testing.T) {
 }
 
 func TestStripToTextKeepsPlainText(t *testing.T) {
-	msgs := Messages{
+	msgs := agent.Messages{
 		goai.UserMessage("hello"),
 		goai.AssistantMessage("hi there"),
 	}
@@ -120,7 +127,7 @@ func TestStripToTextKeepsPlainText(t *testing.T) {
 }
 
 func TestStripToTextDropsAttachmentsAndToolResults(t *testing.T) {
-	msgs := Messages{
+	msgs := agent.Messages{
 		goai.UserMessage("look at this"),
 		{Role: provider.RoleUser, Content: []provider.Part{{Type: provider.PartImage, URL: "data:image/png;base64,xx"}}},
 		{Role: provider.RoleAssistant, Content: []provider.Part{{Type: provider.PartToolCall, ToolName: "exec", ToolCallID: "1"}}},
@@ -149,7 +156,7 @@ func TestStripToTextDropsAttachmentsAndToolResults(t *testing.T) {
 func TestStripToTextMergesAdjacentSameRoleMessages(t *testing.T) {
 	// Regression test: dropping a tool-result message must not leave two
 	// consecutive assistant messages, which most chat APIs reject.
-	msgs := Messages{
+	msgs := agent.Messages{
 		goai.UserMessage("run ls"),
 		{Role: provider.RoleAssistant, Content: []provider.Part{{Type: provider.PartToolCall, ToolName: "exec", ToolCallID: "1"}}},
 		{Role: provider.RoleTool, Content: []provider.Part{{Type: provider.PartToolResult, ToolCallID: "1", ToolOutput: "file1\nfile2"}}},

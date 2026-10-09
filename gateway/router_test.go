@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/kinabcd/loam/agent"
 	"github.com/kinabcd/loam/channels"
+	"github.com/kinabcd/loam/plugins/session"
 	"github.com/zendev-sh/goai/provider"
 )
 
@@ -53,7 +53,7 @@ func newTestGatewayAgent(t *testing.T, model *fakeModel) *Agent {
 	workspace := t.TempDir()
 	loamPath := filepath.Join(workspace, ".loam")
 
-	store, err := agent.NewStore(loamPath)
+	store, err := session.NewStore(filepath.Join(loamPath, "sessions"))
 	if err != nil {
 		t.Fatalf("NewStore: %v", err)
 	}

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/kinabcd/loam/agent"
+	"github.com/kinabcd/loam/plugins/session"
 	"github.com/zendev-sh/goai"
 	"github.com/zendev-sh/goai/provider"
 )
@@ -43,7 +44,7 @@ func Run(ctx context.Context, opts Options) error {
 		loamPath = filepath.Join(workspace, ".loam")
 	}
 
-	store, err := agent.NewStore(loamPath)
+	store, err := session.NewStore(filepath.Join(loamPath, "sessions"))
 	if err != nil {
 		return fmt.Errorf("cannot open session store: %w", err)
 	}
@@ -82,7 +83,7 @@ func Run(ctx context.Context, opts Options) error {
 	case opts.Session != "":
 		sessionID = opts.Session
 	default:
-		sessionID = agent.NewSessionID()
+		sessionID = session.NewSessionID()
 	}
 
 	userInput, attachments, err := agent.ParseArgs(opts.Args)
@@ -104,7 +105,7 @@ func Run(ctx context.Context, opts Options) error {
 			agent.NewSkillsPlugin(workspace, loamPath),
 			agent.NewExecPlugin(workspace),
 			agent.NewFsPlugin(workspace),
-			agent.NewSessionPlugin(loamPath, sessionID, modelCfg.ContextWindow/2, model),
+			store.NewPlugin(sessionID, modelCfg.ContextWindow/2, model),
 		},
 	})
 	if err != nil {
@@ -284,7 +285,7 @@ type sessionMetaJSON struct {
 	MessageCount int    `json:"message_count"`
 }
 
-func printSessions(metas []agent.SessionMeta, mode string) {
+func printSessions(metas []session.SessionMeta, mode string) {
 	if mode == "json" {
 		out := make([]sessionMetaJSON, 0, len(metas))
 		for _, m := range metas {

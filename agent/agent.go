@@ -12,8 +12,8 @@ import (
 	"github.com/zendev-sh/goai/provider"
 )
 
-// DefaultContextWindow is used for Session compaction (see 4.2) when a
-// model's ContextWindow is not configured.
+// DefaultContextWindow is applied to Agent.ContextWindow when the caller
+// does not set it; it feeds MemoryPlugin's flush threshold (see spec 5).
 const DefaultContextWindow = 64000
 
 // DefaultMaxSteps is used for Agent.MaxSteps when the caller does not set it.
@@ -21,9 +21,9 @@ const DefaultMaxSteps = 100
 
 // Agent ties a model and a set of plugins together into a single
 // conversational turn (Process). It holds no session/persistence state of
-// its own - that is entirely SessionPlugin's job (plugin_session.go); Process
-// only ever works with a Session it creates and discards locally for the
-// duration of one call. See spec 4.
+// its own - that is entirely SessionPlugin's job; Process only ever works
+// with a Messages slice it creates and discards locally for the duration of
+// one call. See spec 4.
 type Agent struct {
 	Name          string
 	Workspace     string
@@ -34,13 +34,6 @@ type Agent struct {
 	Plugins       Plugins
 	MaxSteps      int
 
-	// skipPersist, when true, is passed to every HookAfterChat plugin so
-	// state-persisting ones (e.g. SessionPlugin, plugin_session.go) skip
-	// saving to disk, Session Summary and compaction. Set by MemoryPlugin's
-	// flush sub-agent (see plugin_memory.go), which seeds its own Process
-	// call with a snapshot of the real turn's messages for context but must
-	// never write that back anywhere - it has no SessionPlugin of its own,
-	// and skipPersist is a second, explicit guard against ever adding one.
 	skipPersist bool
 }
 
@@ -57,6 +50,14 @@ type AgentConfig struct {
 	ContextWindow int
 	Plugins       Plugins
 	MaxSteps      int
+	// SkipPersist, when true, is passed to every HookAfterChat plugin so
+	// state-persisting ones (e.g. SessionPlugin) skip saving to disk,
+	// Session Summary and compaction. Used by MemoryPlugin's flush sub-agent
+	// (see plugin_memory.go), which seeds its own Process call with a
+	// snapshot of the real turn's messages for context but must never write
+	// that back anywhere - it has no SessionPlugin of its own, and
+	// SkipPersist is a second, explicit guard against ever adding one.
+	SkipPersist bool
 }
 
 // New assembles an Agent from cfg, applying defaults for MaxSteps and
@@ -80,6 +81,7 @@ func New(cfg AgentConfig) (*Agent, error) {
 		ContextWindow: contextWindow,
 		Plugins:       cfg.Plugins,
 		MaxSteps:      maxSteps,
+		skipPersist:   cfg.SkipPersist,
 	}, nil
 }
 
@@ -102,15 +104,15 @@ type StreamEvent struct {
 // set from all Plugins, appends the user's message (with any attachments),
 // calls the model (directly, or via the stream sink path), appends the
 // response, and runs AfterChat hooks - passing a.skipPersist through so a
-// plugin that persists state (e.g. SessionPlugin, plugin_session.go) can
-// skip doing so for a flush sub-agent. See spec 4.
+// plugin that persists state (e.g. SessionPlugin) can skip doing so for a
+// flush sub-agent. See spec 4.
 func (a *Agent) Process(ctx context.Context, userInput string, attachments ...Attachment) (*goai.TextResult, error) {
 
 	// messages exists only for the duration of this call - it's a plain
 	// carrier for AppendUser/AppendResult's message-building logic, not
 	// persisted state. Whatever history matters (e.g. from disk) has to
 	// come in through a plugin's HookBuildMessages; SessionPlugin is the one
-	// that does that (see plugin_session.go).
+	// that does that.
 	var messages Messages
 	messages = a.Plugins.BuildMessages(ctx, messages)
 

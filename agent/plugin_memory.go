@@ -93,6 +93,9 @@ func (mp *MemoryPlugin) AfterChat(ctx context.Context, messages Messages, result
 	}
 
 	subName := mp.agent.Name + "-flush"
+	// SkipPersist keeps this sub-agent's own turn from being persisted (see
+	// Agent.skipPersist); it has no SessionPlugin of its own either, so
+	// there's nothing to persist even without this flag.
 	sub, err := New(AgentConfig{
 		Name:          subName,
 		Workspace:     mp.workspace,
@@ -101,17 +104,15 @@ func (mp *MemoryPlugin) AfterChat(ctx context.Context, messages Messages, result
 		ExtraOptions:  mp.agent.ExtraOptions,
 		ContextWindow: mp.agent.ContextWindow,
 		MaxSteps:      20,
+		SkipPersist:   true,
 	})
 	if err != nil {
 		slog.Warn("memory flush: failed to create sub-agent", "agent", subName, "error", err)
 		return
 	}
-	// skipPersist keeps this sub-agent's own turn from being persisted (see
-	// Agent.skipPersist); it has no SessionPlugin of its own either, so
-	// there's nothing to persist even without this flag. snapshot seeds its
-	// context with this turn's messages via HookBuildMessages - a fresh
-	// slice so the sub-agent can never alias/mutate the real turn's data.
-	sub.skipPersist = true
+	// snapshot seeds the sub-agent's context with this turn's messages via
+	// HookBuildMessages - a fresh slice so the sub-agent can never
+	// alias/mutate the real turn's data.
 	snapshot := append(Messages(nil), messages...)
 	sub.Plugins = Plugins{
 		{HookBuildMessages: func(ctx context.Context, _ Messages) Messages { return snapshot }},

@@ -13,6 +13,7 @@ import (
 	agentpkg "github.com/kinabcd/loam/agent"
 	"github.com/kinabcd/loam/channels"
 	"github.com/kinabcd/loam/oneshot"
+	"github.com/kinabcd/loam/plugins/session"
 )
 
 // defaultCronInterval is how often each Agent's Scheduler checks for due
@@ -31,7 +32,7 @@ type Agent struct {
 	ExtraOptions  []goai.Option
 	ContextWindow int
 
-	Store     *agentpkg.Store
+	Store     *session.Store
 	Sessions  *SessionRouter
 	Cron      *CronStore
 	Scheduler *Scheduler
@@ -56,7 +57,7 @@ func (a *Agent) newAgent(sessionID string) (*agentpkg.Agent, error) {
 			agentpkg.NewExecPlugin(a.Workspace),
 			agentpkg.NewFsPlugin(a.Workspace),
 			NewCronPlugin(a.Cron),
-			agentpkg.NewSessionPlugin(a.LoamPath, sessionID, a.ContextWindow/2, a.Model),
+			a.Store.NewPlugin(sessionID, a.ContextWindow/2, a.Model),
 		},
 	})
 	if err != nil {
@@ -149,7 +150,7 @@ func newGatewayAgent(name string, ac GatewayAgentConfig, providers map[string]on
 		loamPath = filepath.Join(ac.Workspace, ".loam")
 	}
 
-	store, err := agentpkg.NewStore(loamPath)
+	store, err := session.NewStore(filepath.Join(loamPath, "sessions"))
 	if err != nil {
 		return nil, err
 	}

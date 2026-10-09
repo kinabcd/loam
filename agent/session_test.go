@@ -21,7 +21,7 @@ func TestStoreLoadSaveRoundTrip(t *testing.T) {
 		t.Fatal("expected a non-empty UUIDv7 ID")
 	}
 
-	if err := sess.AppendUser("hello"); err != nil {
+	if err := sess.Messages.AppendUser("hello"); err != nil {
 		t.Fatalf("AppendUser: %v", err)
 	}
 	if err := store.Save(sess); err != nil {
@@ -77,13 +77,13 @@ func TestStoreListOrdersByUpdatedAtDescending(t *testing.T) {
 	}
 
 	first := &Session{ID: NewSessionID()}
-	first.AppendUser("first")
+	first.Messages.AppendUser("first")
 	if err := store.Save(first); err != nil {
 		t.Fatal(err)
 	}
 
 	second := &Session{ID: NewSessionID()}
-	second.AppendUser("second")
+	second.Messages.AppendUser("second")
 	second.UpdatedAt = first.UpdatedAt.Add(1)
 	if err := store.Save(second); err != nil {
 		t.Fatal(err)
@@ -105,7 +105,7 @@ func TestSessionMetaFallsBackToFirstUserMessage(t *testing.T) {
 	dir := t.TempDir()
 	store, _ := NewStore(dir)
 	sess := &Session{ID: NewSessionID()}
-	sess.AppendUser("what is the weather like today")
+	sess.Messages.AppendUser("what is the weather like today")
 	sess.Messages = append(sess.Messages, goai.AssistantMessage("sunny"))
 	if err := store.Save(sess); err != nil {
 		t.Fatal(err)

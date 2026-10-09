@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/zendev-sh/goai"
-	"github.com/zendev-sh/goai/provider"
 )
 
 // MemoryPlugin gives the agent persistent memory (see spec 5):
@@ -77,11 +76,14 @@ func (mp *MemoryPlugin) Prompt() string {
 	return b.String()
 }
 
-func (mp *MemoryPlugin) AfterChat(ctx context.Context, messages []provider.Message, result *goai.TextResult, skipPersist bool) {
+func (mp *MemoryPlugin) AfterChat(ctx context.Context, messages Messages, result *goai.TextResult, skipPersist bool) {
 	if skipPersist {
 		return
 	}
 	if len(messages) == 0 {
+		return
+	}
+	if len(result.Steps) == 0 {
 		return
 	}
 	last := result.Steps[len(result.Steps)-1]
@@ -110,9 +112,9 @@ func (mp *MemoryPlugin) AfterChat(ctx context.Context, messages []provider.Messa
 	// context with this turn's messages via HookBuildMessages - a fresh
 	// slice so the sub-agent can never alias/mutate the real turn's data.
 	sub.skipPersist = true
-	snapshot := append([]provider.Message(nil), messages...)
+	snapshot := append(Messages(nil), messages...)
 	sub.Plugins = Plugins{
-		{HookBuildMessages: func(ctx context.Context, _ []provider.Message) []provider.Message { return snapshot }},
+		{HookBuildMessages: func(ctx context.Context, _ Messages) Messages { return snapshot }},
 		NewAgentsMdPlugin(mp.workspace),
 		NewSkillsPlugin(mp.workspace, mp.loamPath),
 		NewExecPlugin(mp.workspace),

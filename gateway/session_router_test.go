@@ -17,8 +17,8 @@ func newTestStore(t *testing.T) (*agent.Store, string) {
 }
 
 func TestSessionRouterLookupMissThenEnsureCreates(t *testing.T) {
-	store, dir := newTestStore(t)
-	sr, err := NewSessionRouter(dir, store)
+	_, dir := newTestStore(t)
+	sr, err := NewSessionRouter(dir)
 	if err != nil {
 		t.Fatalf("NewSessionRouter: %v", err)
 	}
@@ -27,20 +27,20 @@ func TestSessionRouterLookupMissThenEnsureCreates(t *testing.T) {
 		t.Fatal("expected no mapping before EnsureSession")
 	}
 
-	sess, err := sr.EnsureSession("telegram-main", "123")
+	id, err := sr.EnsureSession("telegram-main", "123")
 	if err != nil {
 		t.Fatalf("EnsureSession: %v", err)
 	}
 
-	id, ok := sr.Lookup("telegram-main", "123")
-	if !ok || id != sess.ID {
-		t.Fatalf("Lookup after EnsureSession = (%q, %v), want (%q, true)", id, ok, sess.ID)
+	lookupID, ok := sr.Lookup("telegram-main", "123")
+	if !ok || lookupID != id {
+		t.Fatalf("Lookup after EnsureSession = (%q, %v), want (%q, true)", lookupID, ok, id)
 	}
 }
 
 func TestSessionRouterEnsureSessionIsStable(t *testing.T) {
-	store, dir := newTestStore(t)
-	sr, err := NewSessionRouter(dir, store)
+	_, dir := newTestStore(t)
+	sr, err := NewSessionRouter(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -53,14 +53,14 @@ func TestSessionRouterEnsureSessionIsStable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if first.ID != second.ID {
-		t.Fatalf("EnsureSession returned different sessions for the same key: %s vs %s", first.ID, second.ID)
+	if first != second {
+		t.Fatalf("EnsureSession returned different sessions for the same key: %s vs %s", first, second)
 	}
 }
 
 func TestSessionRouterSetSessionOverrides(t *testing.T) {
 	store, dir := newTestStore(t)
-	sr, err := NewSessionRouter(dir, store)
+	sr, err := NewSessionRouter(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -80,22 +80,22 @@ func TestSessionRouterSetSessionOverrides(t *testing.T) {
 }
 
 func TestSessionRouterPersistsAcrossInstances(t *testing.T) {
-	store, dir := newTestStore(t)
-	sr, err := NewSessionRouter(dir, store)
+	_, dir := newTestStore(t)
+	sr, err := NewSessionRouter(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	sess, err := sr.EnsureSession("c", "t")
+	id, err := sr.EnsureSession("c", "t")
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	sr2, err := NewSessionRouter(dir, store)
+	sr2, err := NewSessionRouter(dir)
 	if err != nil {
 		t.Fatalf("NewSessionRouter (reload): %v", err)
 	}
-	id, ok := sr2.Lookup("c", "t")
-	if !ok || id != sess.ID {
-		t.Fatalf("reloaded Lookup = (%q, %v), want (%q, true)", id, ok, sess.ID)
+	lookupID, ok := sr2.Lookup("c", "t")
+	if !ok || lookupID != id {
+		t.Fatalf("reloaded Lookup = (%q, %v), want (%q, true)", lookupID, ok, id)
 	}
 }

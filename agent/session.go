@@ -10,7 +10,6 @@ import (
 	"time"
 	"uuid"
 
-	"github.com/zendev-sh/goai"
 	"github.com/zendev-sh/goai/provider"
 )
 
@@ -20,11 +19,11 @@ var ErrNoLastSession = errors.New("agent: no last session recorded")
 
 // Session holds a single conversation's persisted state.
 type Session struct {
-	ID        string             `json:"id"`
-	CreatedAt time.Time          `json:"created_at"`
-	UpdatedAt time.Time          `json:"updated_at"`
-	Summary   string             `json:"summary"`
-	Messages  []provider.Message `json:"messages"`
+	ID        string    `json:"id"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
+	Summary   string    `json:"summary"`
+	Messages  Messages  `json:"messages"`
 }
 
 // NewSessionID returns a fresh UUIDv7 session ID. It does not touch disk or
@@ -34,31 +33,6 @@ type Session struct {
 // for whatever ID actually gets used.
 func NewSessionID() string {
 	return uuid.NewV7().String()
-}
-
-// AppendUser builds a user message from text and attachments and appends it
-// to the session history. text may be empty when the round only carries
-// attachments. See spec 4 step 5 / 7.6.
-func (s *Session) AppendUser(text string, attachments ...Attachment) error {
-	var parts []provider.Part
-	if text != "" {
-		parts = append(parts, provider.Part{Type: provider.PartText, Text: text})
-	}
-	for _, a := range attachments {
-		part, err := a.toPart()
-		if err != nil {
-			return err
-		}
-		parts = append(parts, part)
-	}
-	s.Messages = append(s.Messages, provider.Message{Role: provider.RoleUser, Content: parts})
-	return nil
-}
-
-// AppendResult appends the assistant/tool messages produced by a generation
-// round to the session history.
-func (s *Session) AppendResult(result *goai.TextResult) {
-	s.Messages = append(s.Messages, result.ResponseMessages...)
 }
 
 // firstUserText returns the text of the first PartText found in the first

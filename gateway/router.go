@@ -82,13 +82,13 @@ func (r *Router) dispatch(ctx context.Context, ga *Agent, ch channels.Channel, m
 		return
 	}
 
-	session, err := ga.Sessions.EnsureSession(msg.ChannelName, msg.Target)
+	sessionID, err := ga.Sessions.EnsureSession(msg.ChannelName, msg.Target)
 	if err != nil {
 		slog.Warn("gateway: failed to load session", "agent", ga.Name, "error", err)
 		return
 	}
 
-	a, err := ga.newAgent(session)
+	a, err := ga.newAgent(sessionID)
 	if err != nil {
 		slog.Warn("gateway: failed to build agent", "agent", ga.Name, "error", err)
 		return

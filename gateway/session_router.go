@@ -15,19 +15,17 @@ import (
 // completely independent of agent.Store's own LAST pointer (that one is for
 // the CLI's -c flag).
 type SessionRouter struct {
-	path  string
-	store *agent.Store
+	path string
 
 	mu    sync.Mutex
 	byKey map[string]string // "<channel>:<target>" -> session ID
 }
 
 // NewSessionRouter loads (or lazily initializes) the mapping file rooted at
-// loamPath, using store to load/create the sessions it points at.
-func NewSessionRouter(loamPath string, store *agent.Store) (*SessionRouter, error) {
+// loamPath.
+func NewSessionRouter(loamPath string) (*SessionRouter, error) {
 	sr := &SessionRouter{
 		path:  filepath.Join(loamPath, "channel_sessions.json"),
-		store: store,
 		byKey: map[string]string{},
 	}
 	data, err := os.ReadFile(sr.path)
@@ -58,9 +56,10 @@ func (sr *SessionRouter) Lookup(channel, target string) (sessionID string, ok bo
 	return sessionID, ok
 }
 
-// EnsureSession returns the session for (channel, target), creating and
-// persisting a brand-new one (and the mapping entry) on first contact.
-func (sr *SessionRouter) EnsureSession(channel, target string) (*agent.Session, error) {
+// EnsureSession returns the session ID for (channel, target), creating and
+// persisting a brand-new one (and the mapping entry) on first contact. It
+// never touches the session files themselves.
+func (sr *SessionRouter) EnsureSession(channel, target string) (string, error) {
 	sr.mu.Lock()
 	defer sr.mu.Unlock()
 
@@ -70,10 +69,10 @@ func (sr *SessionRouter) EnsureSession(channel, target string) (*agent.Session, 
 		id = agent.NewSessionID()
 		sr.byKey[k] = id
 		if err := sr.persist(); err != nil {
-			return nil, err
+			return "", err
 		}
 	}
-	return sr.store.Load(id)
+	return id, nil
 }
 
 // SetSession explicitly points (channel, target) at sessionID, overwriting

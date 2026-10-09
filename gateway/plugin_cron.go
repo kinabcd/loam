@@ -33,8 +33,8 @@ func channelContextFrom(ctx context.Context) (channelContext, bool) {
 }
 
 // NewCronPlugin exposes cron_add/cron_delete/cron_list tools backed by
-// store, scoped to the whole agent (not per channel/chat) except for
-// cron_add's default binding behavior (see specs/gateway.md 7.3).
+// store, scoped to the whole agent (not per channel/chat); cron_add always
+// binds to the current chat (see specs/gateway.md 7.3).
 func NewCronPlugin(store *CronStore) *agent.Plugin {
 	return &agent.Plugin{
 		Tools: func() []goai.Tool {
@@ -44,21 +44,18 @@ func NewCronPlugin(store *CronStore) *agent.Plugin {
 }
 
 type cronAddInput struct {
-	Schedule  string `json:"schedule" jsonschema:"description=Standard 5-field cron expression (minute hour day month weekday)"`
-	Prompt    string `json:"prompt" jsonschema:"description=What to tell the agent to do when this job fires"`
-	Broadcast bool   `json:"broadcast,omitempty" jsonschema:"description=If true, do not bind to the current chat - notify every chat this agent can reach instead"`
+	Schedule string `json:"schedule" jsonschema:"description=Standard 5-field cron expression (minute hour day month weekday)"`
+	Prompt   string `json:"prompt" jsonschema:"description=What to tell the agent to do when this job fires"`
 }
 
 func newCronAddTool(store *CronStore) goai.Tool {
-	return goai.NewTool("cron_add", "Schedule a recurring reminder or task. By default it is bound to the current chat and only replies there; set broadcast=true to notify every chat this agent can reach instead.",
+	return goai.NewTool("cron_add", "Schedule a recurring reminder or task. It is bound to the current chat and only replies there.",
 		func(ctx context.Context, in cronAddInput) (string, error) {
-			var channel, target string
-			if !in.Broadcast {
-				if cc, ok := channelContextFrom(ctx); ok {
-					channel, target = cc.Channel, cc.Target
-				}
+			cc, ok := channelContextFrom(ctx)
+			if !ok {
+				return "", fmt.Errorf("cron_add: no channel context available")
 			}
-			job, err := store.Add(in.Schedule, in.Prompt, channel, target)
+			job, err := store.Add(in.Schedule, in.Prompt, cc.Channel, cc.Target)
 			if err != nil {
 				return "", err
 			}
@@ -89,12 +86,8 @@ func newCronListTool(store *CronStore) goai.Tool {
 			}
 			var b strings.Builder
 			for _, j := range jobs {
-				target := "broadcast"
-				if j.Bound() {
-					target = j.Channel + ":" + j.Target
-				}
-				fmt.Fprintf(&b, "%s | schedule=%q | next_run_at=%s | last_run_at=%s | target=%s | prompt=%q\n",
-					j.ID, j.Schedule, j.NextRunAt.Format(time.RFC3339), formatOptionalTime(j.LastRunAt), target, j.Prompt)
+				fmt.Fprintf(&b, "%s | schedule=%q | next_run_at=%s | last_run_at=%s | target=%s:%s | prompt=%q\n",
+					j.ID, j.Schedule, j.NextRunAt.Format(time.RFC3339), formatOptionalTime(j.LastRunAt), j.Channel, j.Target, j.Prompt)
 			}
 			return b.String(), nil
 		})

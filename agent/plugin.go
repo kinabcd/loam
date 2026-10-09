@@ -5,7 +5,6 @@ import (
 	"strings"
 
 	"github.com/zendev-sh/goai"
-	"github.com/zendev-sh/goai/provider"
 )
 
 // Plugin extends an agent's behavior via optional hooks. Any field may be
@@ -19,13 +18,13 @@ type Plugin struct {
 
 	// HookBuildMessages runs before a chat request is sent, letting the plugin
 	// transform or augment the outgoing message list.
-	HookBuildMessages func(ctx context.Context, messages []provider.Message) []provider.Message
+	HookBuildMessages func(ctx context.Context, messages Messages) Messages
 
 	// HookBeforeChat runs before a chat request is sent. If it returns skip=true,
 	// the returned string is used as the response and the chat call is
 	// skipped. If skip=false, the string is ignored and the chat request
 	// proceeds.
-	HookBeforeChat func(ctx context.Context, messages []provider.Message) (response string, skip bool)
+	HookBeforeChat func(ctx context.Context, messages Messages) (response string, skip bool)
 
 	// HookStreamEvent runs for each StreamEvent emitted while a chat request
 	// is in flight. Setting this on any plugin makes Process drive the model
@@ -67,7 +66,7 @@ type Plugin struct {
 	// own flush sub-agent. Plugins that spawn their own sub-agent calls (as
 	// MemoryPlugin does) should check skipPersist and return early to avoid
 	// recursing into another flush.
-	HookAfterChat func(ctx context.Context, messages []provider.Message, result *goai.TextResult, skipPersist bool)
+	HookAfterChat func(ctx context.Context, messages Messages, result *goai.TextResult, skipPersist bool)
 }
 
 // Plugins is the ordered set of plugins an Agent runs. All methods iterate in
@@ -138,7 +137,7 @@ func (ps Plugins) StepFinish(ctx context.Context, step goai.StepResult) {
 
 // BuildMessages runs every plugin's HookBuildMessages in order, threading the
 // message list through each one.
-func (ps Plugins) BuildMessages(ctx context.Context, messages []provider.Message) []provider.Message {
+func (ps Plugins) BuildMessages(ctx context.Context, messages Messages) Messages {
 	for _, p := range ps {
 		if p.HookBuildMessages != nil {
 			messages = p.HookBuildMessages(ctx, messages)
@@ -150,7 +149,7 @@ func (ps Plugins) BuildMessages(ctx context.Context, messages []provider.Message
 // BeforeChat runs every plugin's HookBeforeChat in order. The first plugin
 // that returns skip=true wins: its response is returned and the remaining
 // plugins are not consulted.
-func (ps Plugins) BeforeChat(ctx context.Context, messages []provider.Message) (response string, skip bool) {
+func (ps Plugins) BeforeChat(ctx context.Context, messages Messages) (response string, skip bool) {
 	for _, p := range ps {
 		if p.HookBeforeChat == nil {
 			continue
@@ -173,7 +172,7 @@ func (ps Plugins) Answer(ctx context.Context, result *goai.TextResult) {
 
 // AfterChat runs every plugin's HookAfterChat in order, passing skipPersist
 // through unchanged.
-func (ps Plugins) AfterChat(ctx context.Context, messages []provider.Message, result *goai.TextResult, skipPersist bool) {
+func (ps Plugins) AfterChat(ctx context.Context, messages Messages, result *goai.TextResult, skipPersist bool) {
 	for _, p := range ps {
 		if p.HookAfterChat != nil {
 			p.HookAfterChat(ctx, messages, result, skipPersist)

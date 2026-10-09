@@ -22,8 +22,7 @@
 | cron 增刪查範圍 | `cron_list`／`cron_delete` 是整個 agent 的範圍，不分頻道／不分聊天視窗，互相可見、可刪除 |
 | `allowed_chat_ids` | 留空／不填＝**拒絕所有人**（fail-closed） |
 | 正在輸入／串流輸出 | 用 `SendChatAction`（`"typing"`）當處理中的提示；用 Telegram Bot API 的 `sendMessageDraft` 把 LLM 的文字輸出即時串流給使用者看（見第 6.1 節） |
-| cron 觸發目標 | 一般訊息：從哪個 (channel, target) 進來就回到那個 (channel, target)。cron 工作**預設在建立時綁定**建立當下所在的 (channel, target)；也可以建立時選擇不綁定，改為廣播給這個 agent 綁定的所有 channel、每個 channel 底下的每個 `allowed_chat_ids`。綁定若之後在 `channel_sessions.json` 對應表（見 5.1）裡已經找不到，觸發時當作未綁定，改走廣播（見第 7 節）|
-| 廣播時的 session 續接 | 廣播型 cron 工作跑完後，除了寫入自己的共用 cron session，也把這輪的 prompt＋回覆複製進**每一個收件目標自己的** (channel, target) session（不重新呼叫 LLM），讓使用者事後在自己的聊天視窗追問時能接上內容（見 7.2） |
+| cron 觸發目標 | 一般訊息：從哪個 (channel, target) 進來就回到那個 (channel, target)。cron 工作**一律在建立時綁定**建立當下所在的 (channel, target)，觸發時也只回到那一個 (channel, target)；不做廣播。綁定若之後在 `channel_sessions.json` 對應表（見 5.1）裡已經找不到，觸發時跳過該 job 並記一筆 warning（見第 7 節）|
 
 ## 2. 套件與檔案配置
 
@@ -50,7 +49,7 @@ cmd/loam/
   main.go             // 在最開頭偵測 os.Args[1] == "--gateway"，分流到 gateway.go；其餘現有 CLI 行為不變
 ```
 
-`gateway/` 會 import `agent/`（沿用 `agent.Agent`／`agent.AgentConfig`／`agent.Plugin`／`agent.ProviderConfig`／`agent.ModelConfig`／`agent.BuildModel`／`agent.BuildExtraOptions`）與（重寫後的）`channels/`；`agent/` 不會 import `gateway/`，不會有循環依賴。
+`gateway/` 會 import `agent/`（沿用 `agent.Agent`／`agent.AgentConfig`／`agent.Plugin`）、`oneshot/`（沿用 `oneshot.ProviderConfig`／`oneshot.ModelConfig`／`oneshot.BuildModel`／`oneshot.BuildExtraOptions`）與（重寫後的）`channels/`；`agent/` 與 `oneshot/` 都不會 import `gateway/`，不會有循環依賴。
 
 ## 3. `channels/` 重新設計
 
@@ -131,7 +130,7 @@ type DraftSender interface {
 }
 ```
 
-- `providers`：**直接重用** `agent.ProviderConfig`／`agent.ModelConfig`（跟 `config.json` 的 `providers` 完全同一種 Go 型別／JSON 形狀），所有 agent 共用這個 provider/model 池。
+- `providers`：**直接重用** `oneshot.ProviderConfig`／`oneshot.ModelConfig`（跟 `config.json` 的 `providers` 完全同一種 Go 型別／JSON 形狀），所有 agent 共用這個 provider/model 池。
 - `channels`：實作 `"type": "telegram"` 與 `"type": "console"`（**實作修正**：console 是原草案沒有的 mock channel，見第 3 節）；`allowed_chat_ids` 空陣列／不填＝拒絕所有人（fail-closed，見第 9 節），必須明確列出至少一個 chat ID 才會處理任何訊息，兩種 channel type 都適用同一條規則。之後要加其他管道（Slack 等）就在這裡加新的 `type`。
 - 建立 channel 實例時（`gateway.New` 驗證階段），若某個 channel 的 `allowed_chat_ids` 是空的，印一行 `slog.Warn`（例如 `"channel has no allowed_chat_ids, will reject all messages"`，帶上 channel 名稱）提醒——這通常是設定漏填，不是有意要拒絕所有人；印完 warning 後照樣繼續啟動（不是 fail-fast 的錯誤，只是提醒），這個 channel 會照第 9 節的規則拒絕所有訊息。
 - `agents.<name>.channels`：這個 agent 綁定哪些 channel 實例名稱（1 對多，見第 1 節）。
@@ -142,7 +141,7 @@ type DraftSender interface {
 ```go
 // gateway/config.go
 type GatewayConfig struct {
-    Providers map[string]agent.ProviderConfig `json:"providers"`
+    Providers map[string]oneshot.ProviderConfig `json:"providers"`
     Channels  map[string]ChannelConfig        `json:"channels"`
     Agents    map[string]GatewayAgentConfig   `json:"agents"`
 }
@@ -180,8 +179,8 @@ func LoadConfig(path string) (*GatewayConfig, error)
 
 - key 格式：`<channelName>:<Target>`（用 `InboundMessage.ChannelName` + `InboundMessage.Target`，同一個群組/同一個私訊對話視為同一個 key）。
 - `gateway.SessionRouter` 提供兩個方法：
-  - `EnsureSession(channel, target string) (*agent.Session, error)`：查表拿到 session ID → `agent.Store.Load(id)`；查表 miss（第一次跟這個 agent 對話）→ `Store.New()` 建立新 session、寫回對應表。一般訊息（本節）跟廣播型 cron 的續接複製（7.2 節）都用這個方法。
-  - `Lookup(channel, target string) (sessionID string, ok bool)`：純查表，查不到就回傳 `ok=false`，**不會**順便建立新 entry；給 7.2 節的 `isStillBound` 判斷「這個綁定是否還有效」用。
+  - `EnsureSession(channel, target string) (sessionID string, error)`：查表拿到 session ID；查表 miss（第一次跟這個 agent 對話）→ 產生新 ID、寫回對應表。**不讀 session 檔**——只需要 ID 的呼叫端（例如組 agent）不用白讀一次磁碟。
+  - `Lookup(channel, target string) (sessionID string, ok bool)`：純查表，查不到就回傳 `ok=false`，**不會**順便建立新 entry；給 7.2 節的 `resolveTarget` 判斷「這個綁定是否還有效」用。
 - 這一層完全獨立於 `agent.Store` 既有的 `LAST`（那個是給 CLI 的 `-c` 用的全域指標，跟 gateway 的「每個 channel+chat 各自一個指標」是不同機制，兩者互不影響、各自運作）。
 
 ### 5.2 `/session` 指令
@@ -279,17 +278,15 @@ func replyTo(ctx context.Context, ag *agent.Agent, ch channels.Channel, target, 
 - 節流間隔（範例用 700ms）、typing 提示間隔（範例用 4 秒，配合 Telegram typing 提示本身約 5 秒會過期）都是暫定數字，實作後可依實際使用體感調整。
 - 串流目前只送 `text_delta`（最終答案文字），不送 `thinking_delta`（模型的 reasoning）；之後如果想讓 thinking 也串流出去，只要在 sink 裡多處理 `thinking_delta` 這個 case 即可。
 - **實作修正（新增，原草案沒有討論這個情境）**：`goai`（`v0.9.4`）的 `StreamText` 路徑本身有個既有行為——`TextResult.Text` 會夾帶 reasoning 文字（`GenerateText` 沒有這個問題），實測時在 Telegram 上直接看到回覆開頭多了一段模型自己的推理文字。這個問題已經在 `agent/agent.go` 的 `processStream` 修掉（改用 `Steps[i].Text` 重建 `Text`，見 `specs/agent-harness.md` 第 4、10 節），所以這裡 `result.Text` 拿到的已經是乾淨文字，`replyTo` 不需要自己再處理一次。
-- cron 廣播（見第 7 節）會對「每一個目標」各自呼叫一次 `replyTo`（各自獨立的 draft／typing），不是共用同一個 draft；`fireBroadcast`（7.2）本身是先呼叫一次 `a.Process` 拿到結果後才逐一 `ch.Send`，**沒有**套用這裡的 `WithAnswerHook` 提前送出——broadcast 情境下沒有「單一等待中的使用者」，提前送出的實益較小，目前維持原樣，之後有需要再一併套用。
 
 ## 7. Cron 功能
 
-cron 工作建立時**預設綁定**呼叫 `cron_add` 當下所在的 (channel, target)，到點只回那裡；也可以建立時選擇不綁定（廣播）。綁定的 (channel, target) 到了觸發那一刻，若已經不在 `channel_sessions.json`（5.1 節那個 (channel, target)→session 對應表）裡，視為未綁定，改走廣播；廣播時除了共用的 cron session，也要把這輪對話複製寫進每個收件目標自己的 session（見 7.2）。`cron_list`／`cron_delete` 是**整個 agent**範圍，不分建立來源。
+cron 工作建立時**一律綁定**呼叫 `cron_add` 當下所在的 (channel, target)，到點只回那裡；不做廣播。綁定的 (channel, target) 到了觸發那一刻，若已經不在 `channel_sessions.json`（5.1 節那個 (channel, target)→session 對應表）裡，該次觸發直接跳過並記一筆 warning（見 7.2）。`cron_list`／`cron_delete` 是**整個 agent**範圍，不分建立來源。
 
 ### 7.1 `<loam_path>/cron.json`
 
 ```json
 {
-  "session_id": "0195f...-cron-session",
   "jobs": [
     {
       "id": "0195f...",
@@ -307,10 +304,9 @@ cron 工作建立時**預設綁定**呼叫 `cron_add` 當下所在的 (channel, 
 
 - `schedule`：標準 5 欄位 cron 表達式，用 `github.com/adhocore/gronx` 驗證格式（`gronx.IsValid`）、算下一次要跑的時間（`gronx.NextTickAfter`）。
 - `prompt`：時間到了要告訴 agent 做什麼。
-- `channel`／`target`：`omitempty`；建立時綁定當下所在的 (channel, target)，選擇廣播的話兩者都留空。
+- `channel`／`target`：必填；建立時綁定當下所在的 (channel, target)，觸發時也只回到那一個 (channel, target)。`CronStore.Add` 會拒絕兩者留空的 job。
 - `next_run_at`：這個 job 下一次應該觸發的時間點，Scheduler 拿它跟 `now` 比較來決定要不要觸發（見 7.2），不是每次 tick 都重新用 `schedule` 算「現在算不算到期」。`cron_add` 建立時、以及每次觸發完之後都會重新計算並寫回這個欄位。
 - `last_run_at`：Scheduler 每次成功觸發後更新，純粹給 `cron_list`／除錯用，不參與觸發判斷。
-- `session_id`：**只有廣播型**（未綁定，或綁定失效退回廣播）的 job 觸發時才會用到的共用 session，實際拿去呼叫 `agent.Process`；第一次真的用到時才 `Store.New()` 建立並寫回這個欄位，之前留空。有明確綁定 (channel, target) 的 job，觸發時直接沿用 5.1 節那個 (channel, target) 原本對應的一般聊天 session（把排程訊息當成「這個聊天自己發的一則訊息」）去呼叫 `agent.Process`，不會用到這個欄位。
 
 ### 7.2 Scheduler（`gateway/cron.go`）
 
@@ -318,20 +314,19 @@ cron 工作建立時**預設綁定**呼叫 `cron_add` 當下所在的 (channel, 
 - **啟動時**：對這個 agent 底下的每一個 job，用 `gronx.NextTickAfter(job.Schedule, time.Now(), false)` 算出 `next_run_at` 並寫回 `cron.json`（不管 job 原本有沒有 `next_run_at`，一律以啟動當下重新算一次）。這樣 gateway 停機期間錯過的觸發時機不會累積成一堆補跑，重新啟動後永遠是從「現在之後最近一次」開始算。
 - **固定間隔**（例如每 20～30 秒）tick 一次，對每個 job **直接比較 `job.NextRunAt` 跟 `now`**（`!job.NextRunAt.After(now)` 就算到期）——不在每次 tick 呼叫 `gronx.IsDue`。
 - 觸發後：用 `gronx.NextTickAfter(job.Schedule, now, false)` 重新算下一次的 `next_run_at`，連同 `last_run_at = now` 一起寫回 `cron.json`。
-- 觸發時先決定送去哪裡（`resolveTargets`）：
+- 觸發時先確認綁定還有效（`resolveTarget`）：
   ```go
-  func (s *Scheduler) resolveTargets(job Job) []Target {
-      if job.Channel != "" && job.Target != "" && s.isStillBound(job.Channel, job.Target) {
-          return []Target{{job.Channel, job.Target}}
+  func (s *Scheduler) resolveTarget(job Job) (channel, target string, ok bool) {
+      if _, mapped := s.agent.Sessions.Lookup(job.Channel, job.Target); mapped {
+          return job.Channel, job.Target, true
       }
-      return s.allTargets() // 這個 agent 綁定的每個 channel × 每個 allowed_chat_ids
+      return "", "", false
   }
   ```
-  `isStillBound(channel, target)` 查 `channel_sessions.json`（5.1 節的對應表，用 `SessionRouter.Lookup(channel, target) (sessionID string, ok bool)`）：有找到 entry 才算仍綁定，找不到就當作未綁定——這裡判斷用的是 session 對應表，不是 `allowed_chat_ids`。
-- **決定用哪個 session 實際呼叫 `agent.Process`**：`resolveTargets` 回傳單一個仍綁定的 target → 用 5.1 節那個 (channel, target) 對應的一般 session；回傳的是廣播清單 → 用 7.1 節的共用 cron session（沒有就先 `Store.New()` 建立）。用 `job.Prompt` 當作使用者輸入呼叫**一次** `agent.Process`，把結果存回這個「主要 session」（`agent.Process` 內部已經會自己 append／存檔，不用額外處理）。
-- **廣播時額外把這輪對話複製進每個收件人自己的 session**（只有 `resolveTargets` 回傳廣播清單時才需要這步；單一綁定 target 的情況已經是同一個 session，不用複製）：對每個目標 `(ch, tg)`，透過 `SessionRouter.EnsureSession(ch, tg)`（跟一般訊息流程 5.1 節用的是同一個「查表沒有就 `Store.New()`」方法）拿到／建立它自己的 session，呼叫 `sess.AppendUser(job.Prompt)`／`sess.AppendResult(result)`（沿用 `agent-harness.md` 3.3 節既有的 `Session` 方法，**不重新呼叫 LLM**，只是把已經算好的 `result` 複製進去）再 `Store.Save(sess)`。這樣任何一個收到廣播的使用者事後追問，都能在自己的聊天視窗接續同一段內容。
-- 完成後對 `resolveTargets` 回傳的**每一個** (channel, target) 各自呼叫一次 `router.replyTo`（見 6.1）——同一輪 `Process` 只跑一次，但可能對到多個目標各自送一次訊息（各自獨立的 typing／draft 串流）。
-- 呼叫失敗只記 log、更新 `last_run_at`（避免同一個壞掉的 job 每 20～30 秒狂重試），不讓整個 Scheduler 掛掉；廣播時單一 channel／target 送失敗（或複製 session 失敗）也只記 log，不影響其他目標收到訊息。
+  查 `channel_sessions.json`（5.1 節的對應表，用 `SessionRouter.Lookup(channel, target) (sessionID string, ok bool)`）：有找到 entry 才算仍綁定，找不到就**跳過這次觸發並記一筆 warning**（沒有廣播 fallback）——這裡判斷用的是 session 對應表，不是 `allowed_chat_ids`。
+- **決定用哪個 session 實際呼叫 `agent.Process`**：用 5.1 節那個 (channel, target) 對應的一般 session（把排程訊息當成「這個聊天自己發的一則訊息」）。用 `job.Prompt` 當作使用者輸入呼叫**一次** `agent.Process`，把結果存回這個 session（`agent.Process` 內部已經會自己 append／存檔，不用額外處理）。
+- 完成後對那一個 (channel, target) 呼叫一次 `router.replyTo`（見 6.1）——跟一般入站訊息走完全相同的路徑，所以 typing／draft 串流等處理都照樣適用。
+- 呼叫失敗只記 log、更新 `last_run_at`（避免同一個壞掉的 job 每 20～30 秒狂重試），不讓整個 Scheduler 掛掉。
 
 ### 7.3 `gateway/plugin_cron.go`：agent 工具
 
@@ -341,9 +336,9 @@ func NewCronPlugin(store *CronStore) *agent.Plugin
 
 暴露三個 `goai.Tool`（用 `goai.NewTool`）：
 
-- `cron_add(schedule string, prompt string, broadcast bool)`：驗證 `schedule`（`gronx.IsValid`），用 `gronx.NextTickAfter(schedule, time.Now(), false)` 算出初始的 `next_run_at`。`broadcast` 預設 `false`：從 `ctx` 讀出目前的 (channel, target)（見第 6 節 `gateway.WithChannelContext`）寫進 job 的 `channel`／`target`；`broadcast=true`（或 `ctx` 裡沒有頻道身份，理論上不會發生）則兩者都留空，之後一律走廣播。寫入 `cron.json`，回傳新 job 的 `id`。
+- `cron_add(schedule string, prompt string)`：驗證 `schedule`（`gronx.IsValid`），用 `gronx.NextTickAfter(schedule, time.Now(), false)` 算出初始的 `next_run_at`。從 `ctx` 讀出目前的 (channel, target)（見第 6 節 `gateway.WithChannelContext`）寫進 job 的 `channel`／`target`；`ctx` 裡沒有頻道身份就回傳錯誤（理論上不會發生）。寫入 `cron.json`，回傳新 job 的 `id`。
 - `cron_delete(id string)`：刪除指定 job（這個 agent 底下的任何 job 都能刪，不分建立來源）。
-- `cron_list()`：列出這個 agent 底下**所有** job，回傳 `schedule`／`prompt`／`id`／`next_run_at`／`last_run_at`，並標明每個 job 是綁定到哪個 (channel, target)、還是廣播。
+- `cron_list()`：列出這個 agent 底下**所有** job，回傳 `schedule`／`prompt`／`id`／`next_run_at`／`last_run_at`，並標明每個 job 綁定到哪個 (channel, target)。
 
 ## 8. `cmd/loam/gateway.go`：CLI 進入點
 
@@ -368,8 +363,8 @@ if len(os.Args) > 1 && os.Args[1] == "--gateway" {
 ## 9. 安全性與已知取捨
 
 - `allowed_chat_ids` 留空＝拒絕所有人（fail-closed）；必須明確設定至少一個 chat ID，這個 channel 才會處理任何訊息。這跟現有 `TelegramChannel` 目前寫死「只認一個 chatId」是同一個保守方向，只是允許清單擴充成多個。啟動時會對這種情況印 `slog.Warn`（見第 4 節），避免使用者忘了填、卻沒發現這個 channel 其實完全沒在運作。
-- cron 工具目前沒有上限（同一個 agent 可以無限新增 job），可能被誤用（例如使用者不小心設了大量重複排程，廣播型的話還會對每個 `allowed_chat_ids` 各送一次，訊息量更容易失控）——暫不做數量上限，先接受這個風險，之後有需要再加。
-- Scheduler 觸發時呼叫 `agent.Process`：綁定型 job 跟一般訊息共用**同一個 session**、廣播型 job 用共用的 cron session（另外複製進每個收件人自己的 session，見 7.2）——不論哪種情況都會一起被 `agent-harness.md` 4.1／4.2 節的 Session Summary／Compaction 機制影響，這是預期行為（排程訊息本質上就是那個 session 對話串的一部分）。
+- cron 工具目前沒有上限（同一個 agent 可以無限新增 job），可能被誤用（例如使用者不小心設了大量重複排程）——暫不做數量上限，先接受這個風險，之後有需要再加。
+- Scheduler 觸發時呼叫 `agent.Process`：job 跟一般訊息共用**同一個 session**（5.1 節那個 (channel, target) 對應的 session）——會一起被 `agent-harness.md` 4.1／4.2 節的 Session Summary／Compaction 機制影響，這是預期行為（排程訊息本質上就是那個 session 對話串的一部分）。
 - 一個 channel 實例被多個 agent 同時綁定時，若同一則訊息被多個 agent 各自回覆，使用者會收到多則回應——不做限制、不做去重，由使用者自己決定要不要這樣設定。
 
 ## 10. 實作紀錄
@@ -379,8 +374,8 @@ if len(os.Args) > 1 && os.Args[1] == "--gateway" {
 **驗證方式**：
 
 - `go build ./...`／`go test ./... -race` 全部通過。
-- `gateway/*_test.go` 覆蓋：`GatewayConfig.Validate` 的成功／各種失敗路徑、`SessionRouter` 的查表／建立／覆寫／跨實例重新載入、`CronStore` 的新增（含無效 schedule 拒絕）／刪除／查詢／更新／`RecomputeAll`／共用 broadcast session 的穩定性、`Scheduler.resolveTargets` 的三種情境（未綁定＝廣播、綁定且仍有效、綁定但對應表已找不到＝退回廣播）、`cron_add` 工具本身（含 `broadcast` flag 是否正確讀取／忽略 channel context）、`Router.Handle`／`dispatch` 透過 mock 的 `fakeModel` + `ConsoleChannel` 驗證訊息回覆、`/session` 狀態顯示與 `new`／`<id>` 切換、不同聊天各自獨立的 session。
-- 額外用 `channels.ConsoleChannel`（第 3 節）對真實 `openai-compat` 端點（`https://loquat.lospot.tw/v1`）跑過手動端到端驗證：一般訊息的 typing／draft 串流與最終回覆、`/session` 指令、cron 工作透過 `cron_add` 工具建立後在下一個到期的分鐘邊界確實觸發（bound 情境；同一顆 (channel, target) 前後兩次觸發都正確送達並延續同一個 session）。Broadcast 情境的送達邏輯（`fireBroadcast` 對每個目標複製對話進各自 session）僅單元測試覆蓋，未在手動驗證中對多個真實目標實測——`ConsoleChannel` 目前只有單一固定身份，要看到「一次觸發、多個聊天視窗各收到一份」需要擴充 mock channel 支援多身份，目前沒有這個需求就沒有做。
+- `gateway/*_test.go` 覆蓋：`GatewayConfig.Validate` 的成功／各種失敗路徑、`SessionRouter` 的查表／建立／覆寫／跨實例重新載入、`CronStore` 的新增（含無效 schedule 拒絕、缺 channel/target 拒絕）／刪除／查詢／更新／`RecomputeAll`、`Scheduler.resolveTarget` 的兩種情境（綁定且仍有效、綁定但對應表已找不到＝跳過）、`cron_add` 工具本身（含沒有 channel context 時回傳錯誤）、`Router.Handle`／`dispatch` 透過 mock 的 `fakeModel` + `ConsoleChannel` 驗證訊息回覆、`/session` 狀態顯示與 `new`／`<id>` 切換、不同聊天各自獨立的 session。
+- 額外用 `channels.ConsoleChannel`（第 3 節）對真實 `openai-compat` 端點（`https://loquat.lospot.tw/v1`）跑過手動端到端驗證：一般訊息的 typing／draft 串流與最終回覆、`/session` 指令、cron 工作透過 `cron_add` 工具建立後在下一個到期的分鐘邊界確實觸發（同一顆 (channel, target) 前後兩次觸發都正確送達並延續同一個 session）。
 - 之後也接上真實 Telegram bot（`buildChannel` 的 `"type": "telegram"`，token／chat_id 由使用者提供）跑過手動端到端驗證，過程中抓到並修正第 6.1 節說明的兩個真實 bug（見下方）；修完後在同一個 bot 上重新驗證：回覆不再夾帶 thinking 文字，且回覆送達時間不再被 `MemoryPlugin` 的 flush sub-agent（log 顯示單次跑 10~20 秒）拖住。
 
 **實測時發現並修正的 4 個真實 bug**：

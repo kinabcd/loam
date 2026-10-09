@@ -12,6 +12,7 @@ import (
 
 	agentpkg "github.com/kinabcd/loam/agent"
 	"github.com/kinabcd/loam/channels"
+	"github.com/kinabcd/loam/oneshot"
 )
 
 // defaultCronInterval is how often each Agent's Scheduler checks for due
@@ -36,10 +37,10 @@ type Agent struct {
 	Scheduler *Scheduler
 }
 
-// newAgent builds a fresh *agent.Agent bound to session, wiring up the same
-// plugin set cmd/loam/main.go uses for the CLI, plus the cron tools (see
+// newAgent builds a fresh *agent.Agent bound to sessionID, wiring up the
+// same plugin set oneshot.Run uses for the CLI, plus the cron tools (see
 // specs/gateway.md 6 step 3).
-func (a *Agent) newAgent(session *agentpkg.Session) (*agentpkg.Agent, error) {
+func (a *Agent) newAgent(sessionID string) (*agentpkg.Agent, error) {
 	ag, err := agentpkg.New(agentpkg.AgentConfig{
 		Name:          a.Name,
 		Workspace:     a.Workspace,
@@ -55,13 +56,13 @@ func (a *Agent) newAgent(session *agentpkg.Session) (*agentpkg.Agent, error) {
 			agentpkg.NewExecPlugin(a.Workspace),
 			agentpkg.NewFsPlugin(a.Workspace),
 			NewCronPlugin(a.Cron),
+			agentpkg.NewSessionPlugin(a.LoamPath, sessionID, a.ContextWindow/2, a.Model),
 		},
 	})
 	if err != nil {
 		return nil, err
 	}
 	ag.Plugins = append(ag.Plugins,
-		agentpkg.NewSessionPlugin(ag, a.LoamPath, session.ID),
 		agentpkg.NewMemoryPlugin(ag, a.Workspace, a.LoamPath),
 	)
 	return ag, nil
@@ -100,11 +101,7 @@ func New(cfg *GatewayConfig) (*Gateway, error) {
 			return nil, fmt.Errorf("gateway: agent %q: %w", name, err)
 		}
 
-		allowed := make(map[string][]string, len(ac.Channels))
-		for _, chName := range ac.Channels {
-			allowed[chName] = cfg.Channels[chName].AllowedChatIDs
-		}
-		ga.Scheduler = NewScheduler(ga, channelsByName, ac.Channels, allowed, defaultCronInterval)
+		ga.Scheduler = NewScheduler(ga, channelsByName, defaultCronInterval)
 
 		agents = append(agents, ga)
 		for _, chName := range ac.Channels {
@@ -136,13 +133,13 @@ func buildChannel(name string, cc ChannelConfig) (channels.Channel, error) {
 	}
 }
 
-func newGatewayAgent(name string, ac GatewayAgentConfig, providers map[string]agentpkg.ProviderConfig) (*Agent, error) {
-	providerCfg := agentpkg.Config{Providers: providers}
+func newGatewayAgent(name string, ac GatewayAgentConfig, providers map[string]oneshot.ProviderConfig) (*Agent, error) {
+	providerCfg := oneshot.Config{Providers: providers}
 	p, m, err := providerCfg.Resolve(ac.Model)
 	if err != nil {
 		return nil, err
 	}
-	model, err := agentpkg.BuildModel(p, m.ID)
+	model, err := oneshot.BuildModel(p, m.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -156,11 +153,11 @@ func newGatewayAgent(name string, ac GatewayAgentConfig, providers map[string]ag
 	if err != nil {
 		return nil, err
 	}
-	sessions, err := NewSessionRouter(loamPath, store)
+	sessions, err := NewSessionRouter(loamPath)
 	if err != nil {
 		return nil, err
 	}
-	cronStore, err := NewCronStore(loamPath, store)
+	cronStore, err := NewCronStore(loamPath)
 	if err != nil {
 		return nil, err
 	}
@@ -171,7 +168,7 @@ func newGatewayAgent(name string, ac GatewayAgentConfig, providers map[string]ag
 		Workspace:     ac.Workspace,
 		LoamPath:      loamPath,
 		Model:         model,
-		ExtraOptions:  agentpkg.BuildExtraOptions(m),
+		ExtraOptions:  oneshot.BuildExtraOptions(m),
 		ContextWindow: m.ContextWindow,
 		Store:         store,
 		Sessions:      sessions,

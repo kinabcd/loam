@@ -1,4 +1,4 @@
-package agent
+package oneshot
 
 import (
 	"encoding/json"
@@ -13,13 +13,6 @@ import (
 	"github.com/zendev-sh/goai/provider/google"
 	"github.com/zendev-sh/goai/provider/openai"
 )
-
-// DefaultContextWindow is used for Session compaction (see 4.2) when a
-// model's ContextWindow is not configured.
-const DefaultContextWindow = 64000
-
-// DefaultMaxSteps is used for Agent.MaxSteps when Config.MaxSteps is not set.
-const DefaultMaxSteps = 100
 
 // Config is the top-level shape of <config_dir>/config.json (see spec 6.2).
 type Config struct {
@@ -56,11 +49,11 @@ type ThinkingConfig struct {
 func LoadConfig(path string) (*Config, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return nil, fmt.Errorf("agent: reading config %s: %w", path, err)
+		return nil, fmt.Errorf("oneshot: reading config %s: %w", path, err)
 	}
 	var cfg Config
 	if err := json.Unmarshal(data, &cfg); err != nil {
-		return nil, fmt.Errorf("agent: parsing config %s: %w", path, err)
+		return nil, fmt.Errorf("oneshot: parsing config %s: %w", path, err)
 	}
 	return &cfg, nil
 }
@@ -74,19 +67,19 @@ func (c *Config) Resolve(modelOverride string) (ProviderConfig, ModelConfig, err
 		sel = modelOverride
 	}
 	if sel == "" {
-		return ProviderConfig{}, ModelConfig{}, fmt.Errorf(`agent: no model selected: set "model" in config.json or pass -model`)
+		return ProviderConfig{}, ModelConfig{}, fmt.Errorf(`oneshot: no model selected: set "model" in config.json or pass -model`)
 	}
 	providerKey, modelKey, ok := strings.Cut(sel, "/")
 	if !ok {
-		return ProviderConfig{}, ModelConfig{}, fmt.Errorf("agent: invalid model selector %q: expected <provider>/<model>", sel)
+		return ProviderConfig{}, ModelConfig{}, fmt.Errorf("oneshot: invalid model selector %q: expected <provider>/<model>", sel)
 	}
 	p, ok := c.Providers[providerKey]
 	if !ok {
-		return ProviderConfig{}, ModelConfig{}, fmt.Errorf("agent: unknown provider %q", providerKey)
+		return ProviderConfig{}, ModelConfig{}, fmt.Errorf("oneshot: unknown provider %q", providerKey)
 	}
 	m, ok := p.Models[modelKey]
 	if !ok {
-		return ProviderConfig{}, ModelConfig{}, fmt.Errorf("agent: unknown model %q for provider %q", modelKey, providerKey)
+		return ProviderConfig{}, ModelConfig{}, fmt.Errorf("oneshot: unknown model %q for provider %q", modelKey, providerKey)
 	}
 	return p, m, nil
 }
@@ -103,11 +96,11 @@ func BuildModel(p ProviderConfig, modelID string) (provider.LanguageModel, error
 		return google.Chat(modelID, googleOpts(p)...), nil
 	case "openai-compat":
 		if p.BaseURL == "" {
-			return nil, fmt.Errorf("agent: provider type %q requires base_url", p.Type)
+			return nil, fmt.Errorf("oneshot: provider type %q requires base_url", p.Type)
 		}
 		return compat.Chat(modelID, compatOpts(p)...), nil
 	default:
-		return nil, fmt.Errorf("agent: unknown provider type %q", p.Type)
+		return nil, fmt.Errorf("oneshot: unknown provider type %q", p.Type)
 	}
 }
 

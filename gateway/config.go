@@ -5,13 +5,13 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/kinabcd/loam/agent"
+	"github.com/kinabcd/loam/oneshot"
 )
 
 // GatewayConfig is the shape of <config_dir>/gateway.json (see
 // specs/gateway.md 4).
 type GatewayConfig struct {
-	Providers map[string]agent.ProviderConfig `json:"providers"`
+	Providers map[string]oneshot.ProviderConfig `json:"providers"`
 	Channels  map[string]ChannelConfig        `json:"channels"`
 	Agents    map[string]GatewayAgentConfig   `json:"agents"`
 }
@@ -50,7 +50,7 @@ func LoadConfig(path string) (*GatewayConfig, error) {
 // on the first problem found (see specs/gateway.md 4: "任何一項失敗就直接
 // fail-fast 退出，不嘗試部分啟動").
 func (c *GatewayConfig) Validate() error {
-	providerCfg := agent.Config{Providers: c.Providers}
+	providerCfg := oneshot.Config{Providers: c.Providers}
 	for name, ag := range c.Agents {
 		if _, _, err := providerCfg.Resolve(ag.Model); err != nil {
 			return fmt.Errorf("gateway: agent %q: %w", name, err)

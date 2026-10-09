@@ -43,7 +43,7 @@ func TestSessionPluginPersistsAndReloads(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New (agent 1): %v", err)
 	}
-	a1.Plugins = Plugins{NewSessionPlugin(a1, loamPath, sessionID)}
+	a1.Plugins = Plugins{NewSessionPlugin(loamPath, sessionID, a1.ContextWindow/2, a1.Model)}
 
 	if _, err := a1.Process(context.Background(), "hello"); err != nil {
 		t.Fatalf("Process (turn 1): %v", err)
@@ -54,7 +54,7 @@ func TestSessionPluginPersistsAndReloads(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New (agent 2): %v", err)
 	}
-	a2.Plugins = Plugins{NewSessionPlugin(a2, loamPath, sessionID)}
+	a2.Plugins = Plugins{NewSessionPlugin(loamPath, sessionID, a2.ContextWindow/2, a2.Model)}
 
 	if _, err := a2.Process(context.Background(), "second message"); err != nil {
 		t.Fatalf("Process (turn 2): %v", err)
@@ -85,7 +85,7 @@ func TestSessionPluginSkipsPersistWhenSkipPersistIsSet(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
-	a.Plugins = Plugins{NewSessionPlugin(a, loamPath, sessionID)}
+	a.Plugins = Plugins{NewSessionPlugin(loamPath, sessionID, a.ContextWindow/2, a.Model)}
 	a.skipPersist = true
 
 	if _, err := a.Process(context.Background(), "hello"); err != nil {
@@ -106,7 +106,7 @@ func TestSessionPluginSkipsPersistWhenSkipPersistIsSet(t *testing.T) {
 }
 
 func TestStripToTextKeepsPlainText(t *testing.T) {
-	msgs := []provider.Message{
+	msgs := Messages{
 		goai.UserMessage("hello"),
 		goai.AssistantMessage("hi there"),
 	}
@@ -120,7 +120,7 @@ func TestStripToTextKeepsPlainText(t *testing.T) {
 }
 
 func TestStripToTextDropsAttachmentsAndToolResults(t *testing.T) {
-	msgs := []provider.Message{
+	msgs := Messages{
 		goai.UserMessage("look at this"),
 		{Role: provider.RoleUser, Content: []provider.Part{{Type: provider.PartImage, URL: "data:image/png;base64,xx"}}},
 		{Role: provider.RoleAssistant, Content: []provider.Part{{Type: provider.PartToolCall, ToolName: "exec", ToolCallID: "1"}}},
@@ -149,7 +149,7 @@ func TestStripToTextDropsAttachmentsAndToolResults(t *testing.T) {
 func TestStripToTextMergesAdjacentSameRoleMessages(t *testing.T) {
 	// Regression test: dropping a tool-result message must not leave two
 	// consecutive assistant messages, which most chat APIs reject.
-	msgs := []provider.Message{
+	msgs := Messages{
 		goai.UserMessage("run ls"),
 		{Role: provider.RoleAssistant, Content: []provider.Part{{Type: provider.PartToolCall, ToolName: "exec", ToolCallID: "1"}}},
 		{Role: provider.RoleTool, Content: []provider.Part{{Type: provider.PartToolResult, ToolCallID: "1", ToolOutput: "file1\nfile2"}}},
@@ -176,16 +176,15 @@ func TestStripToTextEmptyInput(t *testing.T) {
 	}
 }
 
-// Both cases below return before maybeCompact would ever call sp.agent.Model,
+// Both cases below return before maybeCompact would ever call sp.model,
 // so a nil Model is fine - these only test the threshold/no-steps short
 // circuits, not the actual compaction LLM call (exercised end-to-end
 // manually against a real provider; see spec 4.2 for the documented design).
 
 func TestMaybeCompact_BelowThresholdDoesNothing(t *testing.T) {
-	a := &Agent{ContextWindow: 1000}
 	sess := &Session{ID: "s1"}
-	sess.AppendUser("hello")
-	sp := &SessionPlugin{agent: a, session: sess}
+	sess.Messages.AppendUser("hello")
+	sp := &SessionPlugin{triggerSize: 1000, session: sess}
 
 	result := &goai.TextResult{
 		Steps: []goai.StepResult{{Usage: provider.Usage{InputTokens: 100, OutputTokens: 50}}},
@@ -198,10 +197,9 @@ func TestMaybeCompact_BelowThresholdDoesNothing(t *testing.T) {
 }
 
 func TestMaybeCompact_NoStepsIsNoop(t *testing.T) {
-	a := &Agent{ContextWindow: 100}
 	sess := &Session{ID: "s1"}
-	sess.AppendUser("hello")
-	sp := &SessionPlugin{agent: a, session: sess}
+	sess.Messages.AppendUser("hello")
+	sp := &SessionPlugin{triggerSize: 100, session: sess}
 
 	result := &goai.TextResult{}
 	before := len(sp.session.Messages)

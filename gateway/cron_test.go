@@ -11,8 +11,8 @@ import (
 
 func newTestCronStore(t *testing.T) *CronStore {
 	t.Helper()
-	store, dir := newTestStore(t)
-	cs, err := NewCronStore(dir, store)
+	_, dir := newTestStore(t)
+	cs, err := NewCronStore(dir)
 	if err != nil {
 		t.Fatalf("NewCronStore: %v", err)
 	}
@@ -21,39 +21,38 @@ func newTestCronStore(t *testing.T) *CronStore {
 
 func TestCronStoreAddRejectsInvalidSchedule(t *testing.T) {
 	cs := newTestCronStore(t)
-	if _, err := cs.Add("not a schedule", "p", "", ""); err == nil {
+	if _, err := cs.Add("not a schedule", "p", "c", "t"); err == nil {
 		t.Fatal("expected error for invalid schedule")
+	}
+}
+
+func TestCronStoreAddRequiresChannelAndTarget(t *testing.T) {
+	cs := newTestCronStore(t)
+	if _, err := cs.Add("* * * * *", "p", "", ""); err == nil {
+		t.Fatal("expected error when channel/target are empty")
+	}
+	if _, err := cs.Add("* * * * *", "p", "c", ""); err == nil {
+		t.Fatal("expected error when target is empty")
 	}
 }
 
 func TestCronStoreAddSetsNextRunAt(t *testing.T) {
 	cs := newTestCronStore(t)
-	job, err := cs.Add("* * * * *", "p", "", "")
+	job, err := cs.Add("* * * * *", "p", "telegram-main", "123")
 	if err != nil {
 		t.Fatalf("Add: %v", err)
 	}
 	if job.NextRunAt.IsZero() {
 		t.Fatal("expected NextRunAt to be set")
 	}
-	if job.Bound() {
-		t.Fatal("expected an unbound job when channel/target are empty")
-	}
-}
-
-func TestCronStoreAddBoundJob(t *testing.T) {
-	cs := newTestCronStore(t)
-	job, err := cs.Add("* * * * *", "p", "telegram-main", "123")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !job.Bound() {
-		t.Fatal("expected a bound job when channel/target are set")
+	if job.Channel != "telegram-main" || job.Target != "123" {
+		t.Fatalf("expected job bound to telegram-main/123, got %+v", job)
 	}
 }
 
 func TestCronStoreDeleteAndList(t *testing.T) {
 	cs := newTestCronStore(t)
-	job, err := cs.Add("* * * * *", "p", "", "")
+	job, err := cs.Add("* * * * *", "p", "c", "t")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,7 +72,7 @@ func TestCronStoreDeleteAndList(t *testing.T) {
 
 func TestCronStoreUpdate(t *testing.T) {
 	cs := newTestCronStore(t)
-	job, err := cs.Add("* * * * *", "p", "", "")
+	job, err := cs.Add("* * * * *", "p", "c", "t")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,11 +88,9 @@ func TestCronStoreUpdate(t *testing.T) {
 
 func TestCronStoreRecomputeAll(t *testing.T) {
 	cs := newTestCronStore(t)
-	job, err := cs.Add("* * * * *", "p", "", "")
-	if err != nil {
+	if _, err := cs.Add("* * * * *", "p", "c", "t"); err != nil {
 		t.Fatal(err)
 	}
-	original := job.NextRunAt
 
 	time.Sleep(2 * time.Millisecond)
 	if err := cs.RecomputeAll(); err != nil {
@@ -106,45 +103,11 @@ func TestCronStoreRecomputeAll(t *testing.T) {
 	if got.NextRunAt.IsZero() {
 		t.Fatal("expected NextRunAt to remain set after recompute")
 	}
-	_ = original
 }
 
-func TestCronStoreEnsureSharedSessionIsStable(t *testing.T) {
-	cs := newTestCronStore(t)
-	first, err := cs.EnsureSharedSession()
-	if err != nil {
-		t.Fatal(err)
-	}
-	second, err := cs.EnsureSharedSession()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if first.ID != second.ID {
-		t.Fatalf("EnsureSharedSession returned different sessions: %s vs %s", first.ID, second.ID)
-	}
-}
-
-func TestSchedulerResolveTargetsUnboundIsBroadcast(t *testing.T) {
-	store, dir := newTestStore(t)
-	sessions, err := NewSessionRouter(dir, store)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ga := &Agent{Sessions: sessions}
-	s := NewScheduler(ga, map[string]channels.Channel{}, []string{"c"}, map[string][]string{"c": {"a", "b"}}, time.Second)
-
-	targets, bound := s.resolveTargets(Job{ID: "j"})
-	if bound {
-		t.Fatal("expected unbound job to broadcast")
-	}
-	if len(targets) != 2 {
-		t.Fatalf("expected 2 broadcast targets, got %d: %+v", len(targets), targets)
-	}
-}
-
-func TestSchedulerResolveTargetsBoundAndValid(t *testing.T) {
-	store, dir := newTestStore(t)
-	sessions, err := NewSessionRouter(dir, store)
+func TestSchedulerResolveTargetBoundAndValid(t *testing.T) {
+	_, dir := newTestStore(t)
+	sessions, err := NewSessionRouter(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -152,38 +115,34 @@ func TestSchedulerResolveTargetsBoundAndValid(t *testing.T) {
 		t.Fatal(err)
 	}
 	ga := &Agent{Sessions: sessions}
-	s := NewScheduler(ga, map[string]channels.Channel{}, []string{"c"}, map[string][]string{"c": {"a", "b"}}, time.Second)
+	s := NewScheduler(ga, map[string]channels.Channel{}, time.Second)
 
-	targets, bound := s.resolveTargets(Job{ID: "j", Channel: "c", Target: "a"})
-	if !bound {
-		t.Fatal("expected job with a live session mapping to stay bound")
+	channel, target, ok := s.resolveTarget(Job{ID: "j", Channel: "c", Target: "a"})
+	if !ok {
+		t.Fatal("expected job with a live session mapping to resolve")
 	}
-	if len(targets) != 1 || targets[0].Channel != "c" || targets[0].ID != "a" {
-		t.Fatalf("unexpected targets: %+v", targets)
+	if channel != "c" || target != "a" {
+		t.Fatalf("unexpected target: %s/%s", channel, target)
 	}
 }
 
-func TestSchedulerResolveTargetsBoundButStaleFallsBackToBroadcast(t *testing.T) {
-	store, dir := newTestStore(t)
-	sessions, err := NewSessionRouter(dir, store)
+func TestSchedulerResolveTargetStaleIsSkipped(t *testing.T) {
+	_, dir := newTestStore(t)
+	sessions, err := NewSessionRouter(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
 	// Note: no EnsureSession call for ("c", "a") - the mapping table has no
 	// entry, simulating a binding that's no longer in the record.
 	ga := &Agent{Sessions: sessions}
-	s := NewScheduler(ga, map[string]channels.Channel{}, []string{"c"}, map[string][]string{"c": {"a", "b"}}, time.Second)
+	s := NewScheduler(ga, map[string]channels.Channel{}, time.Second)
 
-	targets, bound := s.resolveTargets(Job{ID: "j", Channel: "c", Target: "a"})
-	if bound {
-		t.Fatal("expected a stale binding to fall back to broadcast")
-	}
-	if len(targets) != 2 {
-		t.Fatalf("expected 2 broadcast targets, got %d", len(targets))
+	if _, _, ok := s.resolveTarget(Job{ID: "j", Channel: "c", Target: "a"}); ok {
+		t.Fatal("expected a stale binding to be skipped")
 	}
 }
 
-func TestNewCronAddToolBroadcastFlag(t *testing.T) {
+func TestNewCronAddTool(t *testing.T) {
 	// Exercises the actual goai.Tool wiring (schema + Execute), not just
 	// CronStore directly, so a regression in the tool's JSON shape would
 	// show up here too.
@@ -202,15 +161,8 @@ func TestNewCronAddToolBroadcastFlag(t *testing.T) {
 		t.Fatalf("expected job bound to telegram-main/42, got %+v", jobs)
 	}
 
-	out, err = tool.Execute(WithChannelContext(context.Background(), "telegram-main", "42"), []byte(`{"schedule":"* * * * *","prompt":"hi","broadcast":true}`))
-	if err != nil {
-		t.Fatalf("Execute: %v", err)
-	}
-	if !strings.Contains(out, "Created cron job") {
-		t.Fatalf("unexpected output: %q", out)
-	}
-	jobs = cs.List()
-	if len(jobs) != 2 || jobs[1].Bound() {
-		t.Fatalf("expected second job to be unbound (broadcast), got %+v", jobs)
+	// Without a channel context there is no "current chat" to bind to.
+	if _, err := tool.Execute(context.Background(), []byte(`{"schedule":"* * * * *","prompt":"hi"}`)); err == nil {
+		t.Fatal("expected error when no channel context is available")
 	}
 }

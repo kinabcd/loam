@@ -15,29 +15,30 @@ import (
 // from disk at the start of every turn, and HookAfterChat runs compaction
 // (spec 4.2) and Session Summary (spec 4.1) before writing the result back.
 type SessionPlugin struct {
-	agent   *Agent
-	store   *Store
-	session *Session
+	triggerSize int
+	model       provider.LanguageModel
+	store       *Store
+	session     *Session
 }
 
 // NewSessionPlugin returns the session persistence Plugin for the session
 // identified by sessionID (a fresh, unsaved ID is fine - see Store.Load).
-// Like MemoryPlugin, it also needs the *Agent it's attached to, to reach
-// Model/ContextWindow for compaction and summary generation. It must NOT be
-// added to a flush sub-agent's Plugins (see plugin_memory.go) - that Agent
-// has no session of its own to load or save.
+// triggerSize is the token count at which compaction triggers (the caller
+// should pass contextWindow/2). model is used for compaction and summary
+// generation. It must NOT be added to a flush sub-agent's Plugins (see
+// plugin_memory.go) - that Agent has no session of its own to load or save.
 //
 // NewStore(loamPath) failing here would mean <loamPath>/sessions can't even
 // be created, which should never happen in practice (same assumption
 // NewMemoryPlugin already makes about its own memory directory) - so that
 // error panics rather than threading a new error return through every
 // Plugin constructor in this package.
-func NewSessionPlugin(agent *Agent, loamPath, sessionID string) *Plugin {
+func NewSessionPlugin(loamPath, sessionID string, triggerSize int, model provider.LanguageModel) *Plugin {
 	store, err := NewStore(loamPath)
 	if err != nil {
 		panic(err)
 	}
-	sp := &SessionPlugin{agent: agent, store: store, session: &Session{ID: sessionID}}
+	sp := &SessionPlugin{triggerSize: triggerSize, model: model, store: store, session: &Session{ID: sessionID}}
 	return &Plugin{
 		HookBuildMessages: sp.BuildMessages,
 		HookAfterChat:     sp.AfterChat,
@@ -48,7 +49,7 @@ func NewSessionPlugin(agent *Agent, loamPath, sessionID string) *Plugin {
 // never saved just loads back empty - see Store.Load) before this turn's
 // user message is appended. A reload failure is non-fatal: whatever's
 // already in sp.session is used as-is.
-func (sp *SessionPlugin) BuildMessages(ctx context.Context, messages []provider.Message) []provider.Message {
+func (sp *SessionPlugin) BuildMessages(ctx context.Context, messages Messages) Messages {
 	sess, err := sp.store.Load(sp.session.ID)
 	if err != nil {
 		slog.Warn("session reload failed, continuing with in-memory history", "session", sp.session.ID, "error", err)
@@ -62,7 +63,7 @@ func (sp *SessionPlugin) BuildMessages(ctx context.Context, messages []provider.
 // runs compaction and Session Summary generation, then persists it -
 // unless skipPersist is true, meaning this Process call ran entirely
 // in-memory (see Agent.skipPersist), so nothing here should touch disk.
-func (sp *SessionPlugin) AfterChat(ctx context.Context, messages []provider.Message, result *goai.TextResult, skipPersist bool) {
+func (sp *SessionPlugin) AfterChat(ctx context.Context, messages Messages, result *goai.TextResult, skipPersist bool) {
 	if skipPersist {
 		return
 	}
@@ -90,15 +91,18 @@ var disableThinkingOption = goai.WithProviderOptions(map[string]any{
 // original per-turn history, including full tool call/result detail and any
 // attachment bytes, is discarded in favor of the summary text.
 func (sp *SessionPlugin) maybeCompact(ctx context.Context, result *goai.TextResult) {
+	if sp.triggerSize <= 0 {
+		return // compaction disabled
+	}
 	if len(result.Steps) == 0 {
 		return
 	}
 	last := result.Steps[len(result.Steps)-1]
 	contextTokens := last.Usage.InputTokens + last.Usage.CacheReadTokens + last.Usage.CacheWriteTokens + last.Usage.OutputTokens
-	if contextTokens <= sp.agent.ContextWindow/2 {
+	if contextTokens <= sp.triggerSize {
 		return
 	}
-	slog.Debug("compacting session", "session", sp.session.ID, "context_tokens", contextTokens, "context_window", sp.agent.ContextWindow)
+	slog.Debug("compacting session", "session", sp.session.ID, "context_tokens", contextTokens, "trigger_size", sp.triggerSize)
 
 	// The real history usually ends on an assistant/tool turn. Without a
 	// trailing user message actually requesting the summary, some models
@@ -106,8 +110,8 @@ func (sp *SessionPlugin) maybeCompact(ctx context.Context, result *goai.TextResu
 	// (same issue found in generateSummary) - so a live user turn is
 	// appended here too, built from a fresh slice so it never aliases
 	// sp.session.Messages' backing array.
-	messages := append(append([]provider.Message(nil), sp.session.Messages...), goai.UserMessage(compactionUserPrompt))
-	summary, err := goai.GenerateText(ctx, sp.agent.Model,
+	messages := append(append(Messages(nil), sp.session.Messages...), goai.UserMessage(compactionUserPrompt))
+	summary, err := goai.GenerateText(ctx, sp.model,
 		goai.WithSystem(compactionSystemPrompt),
 		goai.WithMessages(messages...),
 		goai.WithMaxSteps(1),
@@ -118,7 +122,7 @@ func (sp *SessionPlugin) maybeCompact(ctx context.Context, result *goai.TextResu
 		return
 	}
 
-	sp.session.Messages = []provider.Message{
+	sp.session.Messages = Messages{
 		goai.UserMessage("[之前的對話已自動壓縮，以下是摘要]\n" + summary.Text),
 		goai.AssistantMessage("好的，我會依據這份摘要的內容繼續協助。"),
 	}
@@ -137,8 +141,8 @@ func (sp *SessionPlugin) maybeCompact(ctx context.Context, result *goai.TextResu
 // openai-compat endpoint) reject a transcript with repeated consecutive
 // roles, so adjacent same-role messages are merged into one instead of left
 // as separate entries.
-func stripToText(messages []provider.Message) []provider.Message {
-	out := make([]provider.Message, 0, len(messages))
+func stripToText(messages Messages) Messages {
+	out := make(Messages, 0, len(messages))
 	for _, m := range messages {
 		var parts []provider.Part
 		for _, p := range m.Content {
@@ -190,7 +194,7 @@ func (sp *SessionPlugin) generateSummary(ctx context.Context) {
 	// model's own previous long answer. Appending an explicit user request
 	// gives the model a live turn to respond to.
 	messages := append(lightMessages, goai.UserMessage(summaryUserPrompt))
-	result, err := goai.GenerateText(ctx, sp.agent.Model,
+	result, err := goai.GenerateText(ctx, sp.model,
 		goai.WithSystem(summarySystemPrompt),
 		goai.WithMessages(messages...),
 		goai.WithMaxSteps(1),

@@ -25,8 +25,15 @@ func TestMemoryPluginAfterChatSeedsFlushSubAgentWithSnapshot(t *testing.T) {
 	}
 	plugin := NewMemoryPlugin(a, workspace, loamPath)
 
-	messages := []provider.Message{goai.UserMessage("remember this"), goai.AssistantMessage("ok")}
-	plugin.HookAfterChat(context.Background(), messages, &goai.TextResult{Text: "ok"}, false)
+	messages := Messages{goai.UserMessage("remember this"), goai.AssistantMessage("ok")}
+	// The flush only fires once this turn's context usage exceeds
+	// ContextWindow/2 (default 64000/2 = 32000), so report a Step whose
+	// usage clears that bar.
+	result := &goai.TextResult{
+		Text:  "ok",
+		Steps: []goai.StepResult{{Usage: provider.Usage{InputTokens: 40000}}},
+	}
+	plugin.HookAfterChat(context.Background(), messages, result, false)
 
 	if len(model.calls) == 0 {
 		t.Fatalf("expected the flush sub-agent to call the model at least once")
@@ -57,7 +64,7 @@ func TestMemoryPluginAfterChatSkipsWhenSkipPersistIsSet(t *testing.T) {
 	}
 	plugin := NewMemoryPlugin(a, workspace, loamPath)
 
-	messages := []provider.Message{goai.UserMessage("remember this"), goai.AssistantMessage("ok")}
+	messages := Messages{goai.UserMessage("remember this"), goai.AssistantMessage("ok")}
 	plugin.HookAfterChat(context.Background(), messages, &goai.TextResult{Text: "ok"}, true)
 
 	if len(model.calls) != 0 {

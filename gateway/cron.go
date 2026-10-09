@@ -13,48 +13,40 @@ import (
 
 	"github.com/adhocore/gronx"
 
-	"github.com/kinabcd/loam/agent"
 	"github.com/kinabcd/loam/channels"
 )
 
-// Job is a single scheduled cron task (see specs/gateway.md 7.1).
+// Job is a single scheduled cron task (see specs/gateway.md 7.1). Every job
+// is bound to exactly one (Channel, Target).
 type Job struct {
 	ID        string    `json:"id"`
 	Schedule  string    `json:"schedule"`
 	Prompt    string    `json:"prompt"`
-	Channel   string    `json:"channel,omitempty"` // empty = broadcast (unbound)
-	Target    string    `json:"target,omitempty"`
+	Channel   string    `json:"channel"`
+	Target    string    `json:"target"`
 	CreatedAt time.Time `json:"created_at"`
 	NextRunAt time.Time `json:"next_run_at"`
 	LastRunAt time.Time `json:"last_run_at,omitempty"`
 }
 
-// Bound reports whether this job is tied to a specific (Channel, Target).
-func (j Job) Bound() bool {
-	return j.Channel != "" && j.Target != ""
-}
-
 type cronFile struct {
-	SessionID string `json:"session_id,omitempty"`
-	Jobs      []Job  `json:"jobs"`
+	Jobs []Job `json:"jobs"`
 }
 
-// CronStore manages <loamPath>/cron.json: the job list plus the single
-// shared session used by broadcast-type jobs (see specs/gateway.md 7.1).
+// CronStore manages <loamPath>/cron.json: the job list (see
+// specs/gateway.md 7.1).
 type CronStore struct {
-	path  string
-	store *agent.Store
+	path string
 
 	mu   sync.Mutex
 	data cronFile
 }
 
 // NewCronStore loads (or lazily initializes) the cron file rooted at
-// loamPath. store is used to create/load the shared broadcast session.
-func NewCronStore(loamPath string, store *agent.Store) (*CronStore, error) {
+// loamPath.
+func NewCronStore(loamPath string) (*CronStore, error) {
 	cs := &CronStore{
-		path:  filepath.Join(loamPath, "cron.json"),
-		store: store,
+		path: filepath.Join(loamPath, "cron.json"),
 	}
 	data, err := os.ReadFile(cs.path)
 	if err != nil {
@@ -77,9 +69,13 @@ func (cs *CronStore) persist() error {
 	return os.WriteFile(cs.path, data, 0o644)
 }
 
-// Add validates schedule, computes its initial NextRunAt, and appends a new
-// job. channel/target empty means the job is unbound (broadcast).
+// Add validates schedule and channel/target, computes the initial
+// NextRunAt, and appends a new job. Every job must be bound to exactly one
+// (channel, target).
 func (cs *CronStore) Add(schedule, prompt, channel, target string) (Job, error) {
+	if channel == "" || target == "" {
+		return Job{}, fmt.Errorf("gateway: cron job must be bound to a channel and target")
+	}
 	if !gronx.IsValid(schedule) {
 		return Job{}, fmt.Errorf("gateway: invalid cron schedule %q", schedule)
 	}
@@ -169,49 +165,20 @@ func (cs *CronStore) RecomputeAll() error {
 	return cs.persist()
 }
 
-// EnsureSharedSession returns the single session used by broadcast-type jobs,
-// creating and persisting it on first use.
-func (cs *CronStore) EnsureSharedSession() (*agent.Session, error) {
-	cs.mu.Lock()
-	id := cs.data.SessionID
-	if id == "" {
-		id = agent.NewSessionID()
-		cs.data.SessionID = id
-		if err := cs.persist(); err != nil {
-			cs.mu.Unlock()
-			return nil, err
-		}
-	}
-	cs.mu.Unlock()
-
-	return cs.store.Load(id)
-}
-
-// cronTarget is a single (channel, chat) a fired job's result should reach.
-type cronTarget struct {
-	Channel string
-	ID      string
-}
-
 // Scheduler periodically fires an Agent's due cron jobs (see specs/gateway.md
 // 7.2). Each Agent owns exactly one Scheduler.
 type Scheduler struct {
 	agent          *Agent
 	channelsByName map[string]channels.Channel
-	boundChannels  []string
-	allowedChatIDs map[string][]string // channel name -> allowed_chat_ids
 	interval       time.Duration
 }
 
 // NewScheduler builds a Scheduler for ga. channelsByName is the gateway's
-// full channel registry; boundChannels/allowedChatIDs restrict broadcasts to
-// just the channels this agent is actually bound to.
-func NewScheduler(ga *Agent, channelsByName map[string]channels.Channel, boundChannels []string, allowedChatIDs map[string][]string, interval time.Duration) *Scheduler {
+// full channel registry.
+func NewScheduler(ga *Agent, channelsByName map[string]channels.Channel, interval time.Duration) *Scheduler {
 	return &Scheduler{
 		agent:          ga,
 		channelsByName: channelsByName,
-		boundChannels:  boundChannels,
-		allowedChatIDs: allowedChatIDs,
 		interval:       interval,
 	}
 }
@@ -246,38 +213,22 @@ func (s *Scheduler) tick(ctx context.Context) {
 	}
 }
 
-// resolveTargets decides where a job's result should go: its recorded
-// binding, if it still has one (checked against the session map, not
-// allowed_chat_ids - see specs/gateway.md 7.2), or the full broadcast set
-// otherwise.
-func (s *Scheduler) resolveTargets(job Job) (targets []cronTarget, bound bool) {
-	if job.Bound() {
-		if _, ok := s.agent.Sessions.Lookup(job.Channel, job.Target); ok {
-			return []cronTarget{{Channel: job.Channel, ID: job.Target}}, true
-		}
+// resolveTarget reports the job's bound (channel, target) if it still has a
+// live session mapping (checked against the session map, not
+// allowed_chat_ids - see specs/gateway.md 7.2).
+func (s *Scheduler) resolveTarget(job Job) (channel, target string, ok bool) {
+	if _, mapped := s.agent.Sessions.Lookup(job.Channel, job.Target); mapped {
+		return job.Channel, job.Target, true
 	}
-	return s.allTargets(), false
-}
-
-func (s *Scheduler) allTargets() []cronTarget {
-	var targets []cronTarget
-	for _, chName := range s.boundChannels {
-		for _, id := range s.allowedChatIDs[chName] {
-			targets = append(targets, cronTarget{Channel: chName, ID: id})
-		}
-	}
-	return targets
+	return "", "", false
 }
 
 func (s *Scheduler) fire(ctx context.Context, job Job) {
-	targets, bound := s.resolveTargets(job)
-	switch {
-	case len(targets) == 0:
-		slog.Warn("gateway: cron job has no reachable targets", "agent", s.agent.Name, "job", job.ID)
-	case bound:
-		s.fireBound(ctx, job, targets[0])
-	default:
-		s.fireBroadcast(ctx, job, targets)
+	channel, target, ok := s.resolveTarget(job)
+	if !ok {
+		slog.Warn("gateway: cron job's binding is no longer in the session map, skipping", "agent", s.agent.Name, "job", job.ID, "channel", job.Channel, "target", job.Target)
+	} else {
+		s.fireBound(ctx, job, channel, target)
 	}
 
 	job.LastRunAt = time.Now()
@@ -295,68 +246,21 @@ func (s *Scheduler) fire(ctx context.Context, job Job) {
 // target), via the same replyTo path normal inbound messages use - a single
 // target means Process only ever runs once, so the full typing/draft
 // streaming treatment applies cleanly.
-func (s *Scheduler) fireBound(ctx context.Context, job Job, target cronTarget) {
-	ch, ok := s.channelsByName[target.Channel]
+func (s *Scheduler) fireBound(ctx context.Context, job Job, channel, target string) {
+	ch, ok := s.channelsByName[channel]
 	if !ok {
-		slog.Warn("gateway: cron target channel not found", "channel", target.Channel)
+		slog.Warn("gateway: cron target channel not found", "channel", channel)
 		return
 	}
-	session, err := s.agent.Sessions.EnsureSession(target.Channel, target.ID)
+	sessionID, err := s.agent.Sessions.EnsureSession(channel, target)
 	if err != nil {
 		slog.Warn("gateway: cron failed to load session", "job", job.ID, "error", err)
 		return
 	}
-	a, err := s.agent.newAgent(session)
+	a, err := s.agent.newAgent(sessionID)
 	if err != nil {
 		slog.Warn("gateway: cron failed to build agent", "job", job.ID, "error", err)
 		return
 	}
-	replyTo(ctx, a, ch, target.ID, job.Prompt, nil)
-}
-
-// fireBroadcast runs Process exactly once against the shared cron session,
-// then fans the same result out to every target: a plain Send per target
-// (no typing/draft streaming - there is no single live viewer to stream to),
-// plus a copy of the exchange into each target's own per-chat session so a
-// follow-up from any of them has context (see specs/gateway.md 7.2).
-func (s *Scheduler) fireBroadcast(ctx context.Context, job Job, targets []cronTarget) {
-	session, err := s.agent.Cron.EnsureSharedSession()
-	if err != nil {
-		slog.Warn("gateway: cron failed to load shared session", "job", job.ID, "error", err)
-		return
-	}
-	a, err := s.agent.newAgent(session)
-	if err != nil {
-		slog.Warn("gateway: cron failed to build agent", "job", job.ID, "error", err)
-		return
-	}
-	result, err := a.Process(ctx, job.Prompt)
-	if err != nil {
-		slog.Warn("gateway: cron job failed", "job", job.ID, "error", err)
-		return
-	}
-
-	for _, t := range targets {
-		recipient, err := s.agent.Sessions.EnsureSession(t.Channel, t.ID)
-		if err != nil {
-			slog.Warn("gateway: cron failed to prep recipient session", "channel", t.Channel, "target", t.ID, "error", err)
-			continue
-		}
-		if err := recipient.AppendUser(job.Prompt); err != nil {
-			slog.Warn("gateway: cron failed to copy into recipient session", "channel", t.Channel, "target", t.ID, "error", err)
-			continue
-		}
-		recipient.AppendResult(result)
-		if err := s.agent.Store.Save(recipient); err != nil {
-			slog.Warn("gateway: cron failed to save recipient session", "channel", t.Channel, "target", t.ID, "error", err)
-		}
-
-		ch, ok := s.channelsByName[t.Channel]
-		if !ok {
-			continue
-		}
-		if err := ch.Send(ctx, t.ID, channels.OutboundMessage{Content: result.Text}); err != nil {
-			slog.Warn("gateway: cron failed to send broadcast", "channel", t.Channel, "target", t.ID, "error", err)
-		}
-	}
+	replyTo(ctx, a, ch, target, job.Prompt, nil)
 }

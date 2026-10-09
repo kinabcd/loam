@@ -90,7 +90,7 @@ func TestProcessAnswerHookFiresBeforeAfterChat(t *testing.T) {
 		HookAnswer: func(ctx context.Context, result *goai.TextResult) {
 			order = append(order, "answer_hook:"+result.Text)
 		},
-		HookAfterChat: func(ctx context.Context, messages []provider.Message, result *goai.TextResult, skipPersist bool) {
+		HookAfterChat: func(ctx context.Context, messages Messages, result *goai.TextResult, skipPersist bool) {
 			order = append(order, "after_chat")
 		},
 	}}

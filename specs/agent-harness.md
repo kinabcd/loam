@@ -37,15 +37,14 @@
 
 ## 2. 套件與檔案配置
 
-不新增 repo 根目錄套件（避免與 module path `github.com/kinabcd/loam` 混淆的自我 import 問題），核心邏輯統一放在 `package agent`（`agent/` 目錄）。`cmd/loam/main.go` 只負責 flag 解析、組裝 `agent.Agent` 並呼叫。**不 import `channels/`。**
+核心邏輯統一放在 `package agent`（`agent/` 目錄）；provider/model 設定與 oneshot 執行邏輯放在 `package oneshot`（`oneshot/` 目錄，import path `github.com/kinabcd/loam/oneshot`）。`cmd/loam/` 只負責 flag 解析、slog 設定，並呼叫 `oneshot.Run`。**不 import `channels/`。**
 
 文中的 `<loam_path>` 代表 loam 的狀態目錄（sessions／MEMORY.md／memory/／SOUL.md／`.loam/skills` 都在此之下），**預設為 `<workspace>/.loam`**，可用 `-loam-path` flag 覆寫成任意路徑（見 6.3）；`<workspace>/.agents/skills` 則固定相對於 workspace，不受 `-loam-path` 影響。
 
 ```
 agent/
-  agent.go             // Agent、New()、Process()
+  agent.go             // Agent、New()、Process()、DefaultContextWindow／DefaultMaxSteps
   session.go           // Session、Store（sessions 目錄管理）、UUIDv7 ID
-  config.go            // Config 檔讀取、多 provider/多 model 解析、goai model 建構
   plugin.go            // Plugin 型別定義（Prompt/Tools/BuildMessages/BeforeChat/AfterChat）
   plugin_exec.go        // ExecTool（沿用現有邏輯）
   plugin_fs.go          // ReadTool／WriteTool／EditTool
@@ -58,8 +57,14 @@ agent/
   compaction.go         // Session 壓縮：context 大小檢查、觸發壓縮呼叫、改寫 Session.Messages（見 4.2）
   *_test.go
 
+oneshot/
+  config.go            // Config 檔讀取、多 provider/多 model 解析、goai model 建構
+  run.go               // Run(ctx, Options)：store/config/model/agent 組裝、三種輸出模式、JSON 輸出形狀
+  *_test.go
+
 cmd/loam/
-  main.go              // flag 解析、-mode text|json|stream-jsonl、--session/-c/-r、輸出格式化
+  main.go              // --gateway 分流、fatal／printVersion
+  oneshot.go           // flag 解析、slog 設定、參數驗證，呼叫 oneshot.Run
 ```
 
 `agent.Agent.Process()` 的輸入介面設計上不會與任何 channel 概念耦合（單純 `context.Context` + 使用者輸入字串），未來若要接其他管道（含 `channels/`）可在該套件自行轉呼叫，但**不是本計劃的實作範圍**。
@@ -82,28 +87,29 @@ cmd/loam/
 type Plugin struct {
     Prompt       func() string
     Tools        func() []goai.Tool
-    BuildMessages func(ctx context.Context, messages []provider.Message) []provider.Message
-    BeforeChat   func(ctx context.Context, messages []provider.Message) (response string, skip bool)
-    AfterChat    func(ctx context.Context, result *goai.TextResult)
+    BuildMessages func(ctx context.Context, messages Messages) Messages
+    BeforeChat   func(ctx context.Context, messages Messages) (response string, skip bool)
+    AfterChat    func(ctx context.Context, messages Messages, result *goai.TextResult, skipPersist bool)
 }
 ```
 
 與現有 `agent/plugin.go` 幾乎一致，差異：`AfterChat` 改為接收本輪 `*goai.TextResult`，讓 `MemoryPlugin` 等可以根據本輪實際輸出（例如 token 用量、是否有錯誤）決定是否要 flush，而不必回頭掏 `agent.session.GetHistory()`。另新增 `HookToolCall func(ctx context.Context, info goai.ToolCallStartInfo)`：每個工具執行前觸發（串流／非串流皆然），供 channel plugin（如 gateway 的 Telegram reply plugin）顯示「正在執行某工具」給使用者，見第 4 節第 6 步；以及 `HookStepFinish func(ctx context.Context, step goai.StepResult)`：每個 generation step 完成後觸發（串流／非串流皆然），`step` 含 step 編號、該 step 的文字／reasoning、要求的 tool calls、finish reason 與 usage（注意 goai 的 `OnStepFinish` 在該 step 的工具執行前觸發，所以 `step.ToolResults` 恆為空）。
 
-### 3.3 `agent.Session`
+### 3.3 `agent.Messages` / `agent.Session`
 
 ```go
+type Messages []provider.Message // 對話歷史（含 tool_use/tool_result）
+
+func (m *Messages) AppendUser(text string, attachments ...Attachment) error // 組 PartText+PartImage/PartFile 併入歷史（見 4、7.6）；讀附件失敗時回傳 error
+func (m *Messages) AppendResult(result *goai.TextResult)                    // 併入 result.ResponseMessages
+
 type Session struct {
-    ID        string             // UUIDv7
+    ID        string    // UUIDv7
     CreatedAt time.Time
     UpdatedAt time.Time
-    Summary   string             // 一句話簡短摘要，每輪 Process() 結束後自動生成（見 4.1）
-    Messages  []provider.Message // 完整對話歷史（含 tool_use/tool_result）
+    Summary   string    // 一句話簡短摘要，每輪 Process() 結束後自動生成（見 4.1）
+    Messages  Messages  // 完整對話歷史
 }
-
-func (s *Session) AppendUser(text string, attachments ...Attachment) error // 組 PartText+PartImage/PartFile 併入歷史（見 4、7.6）；讀附件失敗時回傳 error
-func (s *Session) AppendResult(result *goai.TextResult) // 併入 result.ResponseMessages
-func (s *Session) Clone() *Session                      // 供 MemoryPlugin flush 子任務使用
 ```
 
 **持久化格式**：每個 session 存成一個 JSON 檔 `<loam_path>/sessions/<uuid>.json`：
@@ -237,10 +243,10 @@ func WithAnswerHook(ctx context.Context, hook func(*goai.TextResult)) context.Co
 1. 組 system prompt = 依序串接所有 `Plugin.Prompt()` 的輸出（`AGENTS.md` 內容、`SOUL.md` 內容、Skills 清單、Memory 內容等）。
 2. 蒐集所有 `Plugin.Tools()` 回傳的 `goai.Tool`。
 3. 依序跑 `Plugin.BuildMessages`（可修改要送出的歷史，例如裁切過長歷史）。
-4. 呼叫 `session.AppendUser(userInput, attachments...)`（見 3.3）：組出一則 `provider.Message{Role: provider.RoleUser, Content: [...]}`——先放一個 `PartText{Text: userInput}`（`userInput` 為空字串則不放，例如只夾附件、沒有文字時），再依序為每個 attachment 附加 `PartImage{URL: dataURI}`（`Kind=="image"`）或 `PartFile{MediaType: ..., Filename: ..., URL: dataURI}`（`Kind=="file"`，音檔走這條；轉換細節見 7.6），並直接併入 `Session.Messages`（這樣使用者這輪的輸入──含附件──才會真正寫進歷史，修正舊草稿只靠 `goai.WithPrompt` 卻不持久化使用者訊息的疏漏）。**實作修正**：草案原本把這步排在 `BeforeChat` 之後（第 5 步），但 `BeforeChat` 的用途是讓 plugin 檢視「即將送出的訊息」來決定要不要短路——如果使用者這輪的輸入還沒併入歷史，`BeforeChat` 根本看不到它，等於失去大半用途；因此改成先併入使用者訊息，`BeforeChat` 才能看到完整、含本輪輸入的 `Session.Messages`。
+4. 呼叫 `messages.AppendUser(userInput, attachments...)`（見 3.3）：組出一則 `provider.Message{Role: provider.RoleUser, Content: [...]}`——先放一個 `PartText{Text: userInput}`（`userInput` 為空字串則不放，例如只夾附件、沒有文字時），再依序為每個 attachment 附加 `PartImage{URL: dataURI}`（`Kind=="image"`）或 `PartFile{MediaType: ..., Filename: ..., URL: dataURI}`（`Kind=="file"`，音檔走這條；轉換細節見 7.6），並直接併入本輪的 `Messages`（這樣使用者這輪的輸入──含附件──才會真正寫進歷史，修正舊草稿只靠 `goai.WithPrompt` 卻不持久化使用者訊息的疏漏）。**實作修正**：草案原本把這步排在 `BeforeChat` 之後（第 5 步），但 `BeforeChat` 的用途是讓 plugin 檢視「即將送出的訊息」來決定要不要短路——如果使用者這輪的輸入還沒併入歷史，`BeforeChat` 根本看不到它，等於失去大半用途；因此改成先併入使用者訊息，`BeforeChat` 才能看到完整、含本輪輸入的 `Messages`。
 5. 依序跑 `Plugin.BeforeChat(ctx, a.Session.Messages)`（此時已含本輪使用者訊息）；若任一 plugin 回傳 `skip=true`，組一個合成的 `*goai.TextResult{Text: resp, FinishReason: provider.FinishStop, ResponseMessages: [AssistantMessage(resp)]}`，跳過呼叫 LLM，直接進入第 7 步（後續存檔／摘要／壓縮／AfterChat 仍照常跑，讓這輪的合成回應一樣被寫進歷史）。
 6. 若沒有被跳過：呼叫 `goai.GenerateText(ctx, a.Model, append([]goai.Option{goai.WithSystem(...), goai.WithMessages(session.Messages...), goai.WithTools(tools...), goai.WithMaxSteps(a.MaxSteps)}, a.ExtraOptions...)...)`；`a.ExtraOptions` 是 `New()` 時就依 config／flag 明確指定的生成參數（temperature／top_p／thinking 等）預先組好的 `goai.Option` 清單，未指定的參數完全不會出現在其中，交給 LLM server 端預設值（見 6.5）。若 `ctx` 帶著 stream sink（見上方說明），改走 `goai.StreamText` + hooks 即時轉發事件，串流結束後仍用 `stream.Result()` 組出同一種 `*goai.TextResult`。**實作修正——`HookToolCall`**：`Process` 額外註冊一個 `goai.WithOnToolCallStart`（goai 對同一 hook 是 append 語義，所以跟 `processStream` 內那個、以及原本的 debug log 會一併觸發），把每個工具執行前的 `goai.ToolCallStartInfo`（tool 名稱、原始 JSON input、step、call ID）轉發給所有設了 `Plugin.HookToolCall` 的 plugin。這是「using tool」debug log 的使用者可見版本：gateway 的 Telegram reply plugin 用它來顯示「正在執行某工具」給使用者（見 `specs/gateway.md` 6.1）。串流／非串流兩條路徑都會觸發。同樣地，`Process` 也註冊一個 `goai.WithOnStepFinish`，把每個 step 完成後的 `goai.StepResult` 轉發給所有設了 `Plugin.HookStepFinish` 的 plugin（串流／非串流皆然；`processStream` 另有一個供 stream sink 用，兩者並存）。
-7. 呼叫 `session.AppendResult(result)`（見 3.3），把 `result.ResponseMessages`（assistant／tool 訊息）併入 `Session.Messages`。
+7. 呼叫 `messages.AppendResult(result)`（見 3.3），把 `result.ResponseMessages`（assistant／tool 訊息）併入本輪的 `Messages`。
 8. **若 `a.skipPersist`**（只有 `MemoryPlugin` 的 flush sub-agent會設）：直接跳到第 12 步的 `AfterChat`（用 `withoutStreamSink(ctx)`），跑完就回傳，**完全不**存檔、不做壓縮、不產生 Summary。
 9. 檢查本輪 context 大小是否超過閾值，超過則觸發壓縮（見 4.2），可能整個改寫 `Session.Messages`（壓縮呼叫內部也用 `withoutStreamSink(ctx)`）。
 10. 產生本輪 Session Summary（見 4.1；若上一步壓縮過，這裡是對壓縮後的歷史做摘要），寫入 `Session.Summary`（同樣用 `withoutStreamSink(ctx)`）。
@@ -274,7 +280,7 @@ func WithAnswerHook(ctx context.Context, hook func(*goai.TextResult)) context.Co
 - 與 4.1 的一句話摘要不同，這裡**不**精簡歷史內容——訊息帶入 `Session.Messages` 的完整內容（含 `PartImage`／`PartFile` 附件本體、完整 `PartToolCall`／`PartToolResult`），因為壓縮之後這些原始內容就會從歷史裡永久移除，這是模型最後一次能看到完整細節的機會；System prompt 用固定指令，例如：「你的唯一任務是把使用者提供的對話記錄整理成一份摘要，保留所有可能影響後續回答的事實、決策、程式碼片段、檔案路徑、待辦事項與目前進度；不要省略細節，但不需要逐字重複或繼續對話內容，也不要加多餘的前後綴。」**實作修正（4）**：跟 4.1 一樣，`Session.Messages` 通常以 assistant 結尾，若不額外加一則 user 輪次明確要求輸出摘要，模型容易直接續寫上一輪的回答——修法是額外 append 一則 `goai.UserMessage("以上是完整對話記錄。請依照系統指示的規則，直接輸出這份摘要，不要做其他任何事。")` 再送出（用全新配置的 slice，不與 `a.Session.Messages` 共用底層陣列，避免任何 aliasing 風險）。
 - 呼叫成功後，把 `Session.Messages` **整個取代**成一組固定的合成訊息：
   ```go
-  session.Messages = []provider.Message{
+  session.Messages = Messages{
       goai.UserMessage("[之前的對話已自動壓縮，以下是摘要]\n" + summaryText),
       goai.AssistantMessage("好的，我會依據這份摘要的內容繼續協助。"),
   }
@@ -298,12 +304,12 @@ func WithAnswerHook(ctx context.Context, hook func(*goai.TextResult)) context.Co
 
 **執行安全性**：由於 `loam "..."` 是一次性、非互動式 CLI，**所有工具**（`exec`／`read`／`write`／`edit`／`glob`／`grep`）皆**不經確認、自動執行**，與現有 `ExecTool` 程式碼行為一致。若之後需要權限閘門（allowlist／confirmation），可透過 `goai.WithOnBeforeToolExecute` hook 擴充，屬於未來項目，不在本次範圍。
 
-## 6. Provider／Model 設定（`agent/config.go`）
+## 6. Provider／Model 設定（`oneshot/config.go`）
 
 ### 6.1 設定來源與優先順序
 
 1. CLI flag（最高優先，目前僅 `-model`，格式 `<provider>/<model>`，覆寫 config 頂層 `model` 選擇字串）
-2. `<config_dir>/config.json`（`-config_dir` 預設 `os.UserConfigDir()/loam`，main.go 已有此邏輯）
+2. `<config_dir>/config.json`（`-config_dir` 預設 `os.UserConfigDir()/loam`，`cmd/loam/oneshot.go` 已有此邏輯）
 3. 各 provider 自己的環境變數 fallback（例如 `ANTHROPIC_API_KEY`／`OPENAI_API_KEY`，由 goai provider 套件自行讀取；僅在 config 未填 `api_key` 時才會用到，因為 `compat` 供應商沒有內建環境變數 fallback）
 
 ### 6.2 `config.json` 格式（多 provider／多 model，巢狀結構）
@@ -409,7 +415,7 @@ func BuildModel(p ProviderConfig, modelID string) (provider.LanguageModel, error
 
 ### 6.5 生成參數預設值原則
 
-**預設不在 request 中帶入任何生成參數**（temperature／top_p／max_output_tokens／thinking／...），完全交給 LLM server 端自己的預設值。只有當 `ModelConfig`（6.4）對應欄位非 nil／非空時，才會加入對應的 `goai.Option`：`Temperature`→`goai.WithTemperature`、`TopP`→`goai.WithTopP`、`MaxOutputTokens`→`goai.WithMaxOutputTokens`、`Thinking`→`goai.WithProviderOptions(map[string]any{"thinking": {...}})`。這份轉換在 `agent.New()`／`AgentConfig` 組裝階段就做完一次，結果存進 `Agent.ExtraOptions`（見第 4 節），`Process` 每輪呼叫時直接附加，不必每次重算。
+**預設不在 request 中帶入任何生成參數**（temperature／top_p／max_output_tokens／thinking／...），完全交給 LLM server 端自己的預設值。只有當 `ModelConfig`（6.4）對應欄位非 nil／非空時，才會加入對應的 `goai.Option`：`Temperature`→`goai.WithTemperature`、`TopP`→`goai.WithTopP`、`MaxOutputTokens`→`goai.WithMaxOutputTokens`、`Thinking`→`goai.WithProviderOptions(map[string]any{"thinking": {...}})`。這份轉換在 `oneshot.Run` 組裝 `AgentConfig` 時就做完一次，結果存進 `Agent.ExtraOptions`（見第 4 節），`Process` 每輪呼叫時直接附加，不必每次重算。
 
 `thinking` 是 Anthropic 系（含走 Anthropic 協議的 Bedrock/Azure）專屬的 provider option；若選用的 provider 是 `openai`／`google`／`openai-compat` 卻仍設定了 `thinking`，`goai.WithProviderOptions` 只是把這個 key 放進請求的 provider-specific 選項裡，該 provider 的請求組裝邏輯不會讀取這個未知 key，等同無效果地被忽略，**不會**造成請求失敗；但這代表設錯 provider 時 `thinking` 會靜默失效，不會有任何錯誤或警告——這是已知的行為，不在本次範圍內加驗證。
 
@@ -568,11 +574,11 @@ func BuildModel(p ProviderConfig, modelID string) (provider.LanguageModel, error
 **第三輪內部一致性檢查**（重新檢查全文，修正以下發現的衝突／缺口，非新決策，除標註處外皆為既有決策的必然結果）：
 
 - `NewSoulPlugin`／`NewSkillsPlugin`／`NewMemoryPlugin` 的建構子簽名原本只收 `workspace`，但描述的路徑已改成 `<loam_path>` 底下（可被 `-loam-path` 覆寫成與 `<workspace>/.loam`不同的路徑）——簽名對不上實際需要的參數，已改為明確收 `loamPath`（`NewMemoryPlugin` 兩者都要）——見第 5 節。
-- `agent.New(cfg AgentConfig)` 與 `agent.BuildModel(p ProviderConfig, ...)` 用到的 `AgentConfig`／`ProviderConfig`／`ModelConfig`／`ThinkingConfig` 先前都只是提到名字、沒有給出欄位定義，已補上——見第 4、6.4 節。
+- `agent.New(cfg AgentConfig)` 與 `oneshot.BuildModel(p ProviderConfig, ...)` 用到的 `AgentConfig`／`ProviderConfig`／`ModelConfig`／`ThinkingConfig` 先前都只是提到名字、沒有給出欄位定義，已補上——見第 4、6.4 節。
 - `Agent` struct 原本沒有任何欄位可以攜帶「config／flag 明確指定的生成參數」，但 `Process` 第 6 步需要把這些參數附加到 `goai.GenerateText`／`StreamText`——已新增 `Agent.ExtraOptions []goai.Option`（在 `New()` 時由 `ModelConfig` 轉換一次），`AgentConfig` 同步補上這個欄位——見第 4、6.5 節。
 - 第 4.1 節「Session Summary 生成」原本說是「輕量」呼叫，卻又說要帶入「完整的 `Session.Messages`」——若對話裡有附件（7.6，內含完整 base64）或大量工具輸出，這次呼叫的成本會跟主呼叫一樣重，直接牴觸「輕量」的目的。**這是本次唯一算是動到行為的修正**：改成只送純文字精簡版歷史（保留 `PartText`，捨棄附件本體與完整工具輸出，工具呼叫只留極簡標記）——見第 4.1 節；如果您希望摘要仍看到附件本身（例如摘要要能提到圖片內容），請告知，這裡可以改回帶完整歷史。
 - 補充說明：`thinking` 是 Anthropic 系專屬的 provider option，若設定在 `openai`／`google`／`openai-compat` 的 model 上會被靜默忽略（不報錯、不生效）——先前沒有講清楚跨 provider 設定 `thinking` 會發生什麼事，現已在 6.5 補上說明。
-- `Process` 第 5／7 步原本用自然語言描述「把 userMsg／ResponseMessages 併入 Session.Messages」，跟 3.3 節定義的 `Session.AppendUser`／`AppendResult` 方法是同一件事卻各自重複描述一次；已改成直接呼叫這兩個方法，避免兩處描述之後改了一邊、另一邊沒跟著改。
+- `Process` 第 5／7 步原本用自然語言描述「把 userMsg／ResponseMessages 併入 Session.Messages」，跟 3.3 節定義的 `Messages.AppendUser`／`AppendResult` 方法是同一件事卻各自重複描述一次；已改成直接呼叫這兩個方法，避免兩處描述之後改了一邊、另一邊沒跟著改。
 
 - **新增**：Session 支援自動壓縮——每輪 `Process()` 結束後檢查歷史 token 數（用最後一個 step 的 `Usage` 估算）是否超過 `ModelConfig.ContextWindow` 的一半，超過就額外呼叫一次 LLM 把整段歷史壓縮成摘要，取代 `Session.Messages`；`ContextWindow` 未設定時預設當作 64000（64K）計算，而非跳過檢查——見第 1、2、4.2、6.2、6.4、8 節。這是破壞性操作（壓縮後原始逐輪細節不會保留），已在 4.2 明確記錄為已知取捨。
 
@@ -580,7 +586,7 @@ func BuildModel(p ProviderConfig, modelID string) (provider.LanguageModel, error
 
 ## 10. 實作紀錄
 
-第一版實作已完成，對應檔案與本文件第 2 節列的檔案配置一致（`agent/agent.go`、`session.go`、`config.go`、`plugin.go`、`plugin_exec.go`、`plugin_fs.go`、`plugin_search.go`、`plugin_memory.go`、`plugin_skills.go`、`plugin_agentsmd.go`、`plugin_soul.go`、`attachment.go`、`compaction.go`，加上 `cmd/loam/main.go`）。
+第一版實作已完成，對應檔案與本文件第 2 節列的檔案配置一致（`agent/agent.go`、`session.go`、`plugin.go`、`plugin_exec.go`、`plugin_fs.go`、`plugin_search.go`、`plugin_memory.go`、`plugin_skills.go`、`plugin_agentsmd.go`、`plugin_soul.go`、`attachment.go`、`compaction.go`，加上 `oneshot/config.go`、`oneshot/run.go` 與 `cmd/loam/main.go`、`cmd/loam/oneshot.go`）。
 
 **驗證方式**：
 

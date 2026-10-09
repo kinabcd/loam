@@ -57,11 +57,11 @@ func newTestGatewayAgent(t *testing.T, model *fakeModel) *Agent {
 	if err != nil {
 		t.Fatalf("NewStore: %v", err)
 	}
-	sessions, err := NewSessionRouter(loamPath, store)
+	sessions, err := NewSessionRouter(loamPath)
 	if err != nil {
 		t.Fatalf("NewSessionRouter: %v", err)
 	}
-	cronStore, err := NewCronStore(loamPath, store)
+	cronStore, err := NewCronStore(loamPath)
 	if err != nil {
 		t.Fatalf("NewCronStore: %v", err)
 	}

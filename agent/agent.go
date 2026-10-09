@@ -12,6 +12,13 @@ import (
 	"github.com/zendev-sh/goai/provider"
 )
 
+// DefaultContextWindow is used for Session compaction (see 4.2) when a
+// model's ContextWindow is not configured.
+const DefaultContextWindow = 64000
+
+// DefaultMaxSteps is used for Agent.MaxSteps when the caller does not set it.
+const DefaultMaxSteps = 100
+
 // Agent ties a model and a set of plugins together into a single
 // conversational turn (Process). It holds no session/persistence state of
 // its own - that is entirely SessionPlugin's job (plugin_session.go); Process
@@ -99,21 +106,21 @@ type StreamEvent struct {
 // skip doing so for a flush sub-agent. See spec 4.
 func (a *Agent) Process(ctx context.Context, userInput string, attachments ...Attachment) (*goai.TextResult, error) {
 
-	// session exists only for the duration of this call - it's a plain
+	// messages exists only for the duration of this call - it's a plain
 	// carrier for AppendUser/AppendResult's message-building logic, not
 	// persisted state. Whatever history matters (e.g. from disk) has to
 	// come in through a plugin's HookBuildMessages; SessionPlugin is the one
 	// that does that (see plugin_session.go).
-	session := &Session{}
-	session.Messages = a.Plugins.BuildMessages(ctx, session.Messages)
+	var messages Messages
+	messages = a.Plugins.BuildMessages(ctx, messages)
 
-	if err := session.AppendUser(userInput, attachments...); err != nil {
+	if err := messages.AppendUser(userInput, attachments...); err != nil {
 		return nil, err
 	}
 
 	var result *goai.TextResult
 	var skipped bool
-	if resp, skip := a.Plugins.BeforeChat(ctx, session.Messages); skip {
+	if resp, skip := a.Plugins.BeforeChat(ctx, messages); skip {
 		result = &goai.TextResult{
 			Text:             resp,
 			FinishReason:     provider.FinishStop,
@@ -134,7 +141,7 @@ func (a *Agent) Process(ctx context.Context, userInput string, attachments ...At
 
 		opts := append([]goai.Option{
 			goai.WithSystem(a.Plugins.Prompt()),
-			goai.WithMessages(session.Messages...),
+			goai.WithMessages(messages...),
 			goai.WithTools(a.Plugins.Tools()...),
 			goai.WithSequentialToolExecution(),
 			goai.WithMaxSteps(a.MaxSteps),
@@ -170,10 +177,10 @@ func (a *Agent) Process(ctx context.Context, userInput string, attachments ...At
 		}
 	}
 
-	session.AppendResult(result)
+	messages.AppendResult(result)
 
 	a.Plugins.Answer(ctx, result)
-	a.Plugins.AfterChat(ctx, session.Messages, result, a.skipPersist)
+	a.Plugins.AfterChat(ctx, messages, result, a.skipPersist)
 
 	return result, nil
 }

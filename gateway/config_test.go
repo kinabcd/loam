@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/kinabcd/loam/agent"
+	"github.com/kinabcd/loam/oneshot"
 )
 
 func writeGatewayConfig(t *testing.T, content string) *GatewayConfig {
@@ -82,5 +82,5 @@ func TestGatewayConfigValidateNoChannels(t *testing.T) {
 }
 
 // sanity check that GatewayConfig.Providers really is the same type as
-// agent.Config.Providers (see specs/gateway.md 4: "直接重用").
-var _ map[string]agent.ProviderConfig = GatewayConfig{}.Providers
+// oneshot.Config.Providers (see specs/gateway.md 4: "直接重用").
+var _ map[string]oneshot.ProviderConfig = GatewayConfig{}.Providers

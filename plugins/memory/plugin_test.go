@@ -1,4 +1,4 @@
-package agent
+package memory
 
 import (
 	"context"
@@ -6,6 +6,8 @@ import (
 
 	"github.com/zendev-sh/goai"
 	"github.com/zendev-sh/goai/provider"
+
+	"github.com/kinabcd/loam/agent"
 )
 
 // recordingModel is a non-streaming fake that returns a fixed reply and
@@ -37,13 +39,13 @@ func TestMemoryPluginAfterChatSeedsFlushSubAgentWithSnapshot(t *testing.T) {
 	loamPath := t.TempDir()
 	model := &recordingModel{reply: "done"}
 
-	a, err := New(AgentConfig{Name: "test", Workspace: workspace, LoamPath: loamPath, Model: model})
+	a, err := agent.New(agent.AgentConfig{Name: "test", Workspace: workspace, LoamPath: loamPath, Model: model})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
-	plugin := NewMemoryPlugin(a, workspace, loamPath)
+	plugin := NewPlugin(a, workspace, loamPath)
 
-	messages := Messages{goai.UserMessage("remember this"), goai.AssistantMessage("ok")}
+	messages := agent.Messages{goai.UserMessage("remember this"), goai.AssistantMessage("ok")}
 	// The flush only fires once this turn's context usage exceeds
 	// ContextWindow/2 (default 64000/2 = 32000), so report a Step whose
 	// usage clears that bar.
@@ -76,13 +78,13 @@ func TestMemoryPluginAfterChatSkipsWhenSkipPersistIsSet(t *testing.T) {
 	loamPath := t.TempDir()
 	model := &recordingModel{reply: "done"}
 
-	a, err := New(AgentConfig{Name: "test", Workspace: workspace, LoamPath: loamPath, Model: model})
+	a, err := agent.New(agent.AgentConfig{Name: "test", Workspace: workspace, LoamPath: loamPath, Model: model})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
-	plugin := NewMemoryPlugin(a, workspace, loamPath)
+	plugin := NewPlugin(a, workspace, loamPath)
 
-	messages := Messages{goai.UserMessage("remember this"), goai.AssistantMessage("ok")}
+	messages := agent.Messages{goai.UserMessage("remember this"), goai.AssistantMessage("ok")}
 	plugin.HookAfterChat(context.Background(), messages, &goai.TextResult{Text: "ok"}, true)
 
 	if len(model.calls) != 0 {

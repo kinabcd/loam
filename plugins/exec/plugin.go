@@ -1,4 +1,4 @@
-package agent
+package exec
 
 import (
 	"bytes"
@@ -11,12 +11,14 @@ import (
 	"time"
 
 	"github.com/zendev-sh/goai"
+
+	"github.com/kinabcd/loam/agent"
 )
 
-// NewExecPlugin returns a Plugin exposing the "exec" tool: run an arbitrary
+// NewPlugin returns a Plugin exposing the "exec" tool: run an arbitrary
 // shell command in workingDir, auto-executed with no confirmation.
-func NewExecPlugin(workingDir string) *Plugin {
-	return &Plugin{
+func NewPlugin(workingDir string) *agent.Plugin {
+	return &agent.Plugin{
 		Tools: func() []goai.Tool {
 			return []goai.Tool{newExecTool(workingDir)}
 		},

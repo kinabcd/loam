@@ -81,7 +81,7 @@ func TestSessionPluginPersistsAndReloads(t *testing.T) {
 }
 
 // TestSessionPluginSkipsPersistWhenSkipPersistIsSet guards the flush
-// sub-agent case (see plugin_memory.go): AfterChat must not touch disk when
+// sub-agent case (see plugins/memory): AfterChat must not touch disk when
 // skipPersist is true.
 func TestSessionPluginSkipsPersistWhenSkipPersistIsSet(t *testing.T) {
 	loamPath := t.TempDir()

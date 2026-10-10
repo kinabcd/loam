@@ -13,7 +13,7 @@ import (
 // whenever the channel supports drafts (the console channel does). It
 // also records every call's params, so tests can assert on what was
 // actually sent to the model (e.g. media attachments) - MemoryPlugin's async
-// flush sub-agent (see plugin_memory.go) can share the same fakeModel and
+// flush sub-agent (see plugins/memory) can share the same fakeModel and
 // issue its own call after the main turn, so a single "most recent" slot
 // isn't safe to assert on.
 type fakeModel struct {

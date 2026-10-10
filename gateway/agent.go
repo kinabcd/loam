@@ -13,7 +13,13 @@ import (
 	"github.com/zendev-sh/goai/provider"
 
 	agentpkg "github.com/kinabcd/loam/agent"
+	"github.com/kinabcd/loam/plugins/agentsmd"
+	"github.com/kinabcd/loam/plugins/exec"
+	"github.com/kinabcd/loam/plugins/fs"
+	"github.com/kinabcd/loam/plugins/memory"
 	"github.com/kinabcd/loam/plugins/session"
+	"github.com/kinabcd/loam/plugins/skills"
+	"github.com/kinabcd/loam/plugins/soul"
 )
 
 // Agent is the runtime wrapper around one gateway.json agent entry: its
@@ -59,11 +65,11 @@ func (a *Agent) newAgent(sessionID string) (*agentpkg.Agent, error) {
 		ContextWindow: a.ContextWindow,
 		MaxSteps:      a.Config.MaxSteps,
 		Plugins: []*agentpkg.Plugin{
-			agentpkg.NewAgentsMdPlugin(a.Workspace),
-			agentpkg.NewSoulPlugin(a.LoamPath),
-			agentpkg.NewSkillsPlugin(a.Workspace, a.LoamPath),
-			agentpkg.NewExecPlugin(a.Workspace),
-			agentpkg.NewFsPlugin(a.Workspace),
+			agentsmd.NewPlugin(a.Workspace),
+			soul.NewPlugin(a.LoamPath),
+			skills.NewPlugin(a.Workspace, a.LoamPath),
+			exec.NewPlugin(a.Workspace),
+			fs.NewPlugin(a.Workspace),
 			a.Store.NewPlugin(sessionID, a.ContextWindow/2, a.Model),
 		},
 	})
@@ -71,7 +77,7 @@ func (a *Agent) newAgent(sessionID string) (*agentpkg.Agent, error) {
 		return nil, err
 	}
 	ag.Plugins = append(ag.Plugins,
-		agentpkg.NewMemoryPlugin(ag, a.Workspace, a.LoamPath),
+		memory.NewPlugin(ag, a.Workspace, a.LoamPath),
 	)
 	a.Plugins.HookNewAgent(a, ag)
 	return ag, nil
@@ -184,7 +190,7 @@ func (a *Agent) replyTo(ctx context.Context, ag *agentpkg.Agent, ch Channel, tar
 	// Send the real answer the moment agent.Process has it, via HookAnswer -
 	// Process still has compaction/summary/persistence/AfterChat left to run
 	// (AfterChat can spawn a memory-flush sub-agent that takes several
-	// seconds, see plugin_memory.go), but none of that should delay delivery
+	// seconds, see plugins/memory), but none of that should delay delivery
 	// to the user.
 	sent := false
 	replyPlugin.HookAnswer = func(ctx context.Context, result *goai.TextResult) {

@@ -1,4 +1,4 @@
-package agent
+package fs
 
 import (
 	"bufio"
@@ -13,16 +13,26 @@ import (
 	"strings"
 
 	"github.com/zendev-sh/goai"
+
+	"github.com/kinabcd/loam/agent"
 )
 
-// NewFsPlugin returns a Plugin exposing the "read", "write" and "edit" tools,
+// NewPlugin returns a Plugin exposing the "read", "write" and "edit" tools,
 // all rooted at workingDir and auto-executed with no confirmation.
-func NewFsPlugin(workingDir string) *Plugin {
-	return &Plugin{
+func NewPlugin(workingDir string) *agent.Plugin {
+	return &agent.Plugin{
 		Tools: func() []goai.Tool {
 			return []goai.Tool{newReadTool(), newWriteTool(), newEditTool()}
 		},
 	}
+}
+
+var imageExtensions = map[string]string{
+	".jpg":  "image/jpeg",
+	".jpeg": "image/jpeg",
+	".png":  "image/png",
+	".gif":  "image/gif",
+	".webp": "image/webp",
 }
 
 func isBinaryFile(f *os.File) (bool, error) {

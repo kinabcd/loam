@@ -43,6 +43,8 @@
 | `telegram`（channel） | `plugins/channel-telegram/` | Telegram Bot API（多 chat、白名單） |
 | `cron` | `plugins/cron/` | 定時任務（`/cron` 指令、`cron_add` 等工具） |
 
+gateway 本身不實作 agent plugin；每個 gateway agent 預設掛上的 agent plugin（`agentsmd`／`soul`／`skills`／`exec`／`fs`／`memory`／`session`）見 `agent/README.md` 的「內建 Plugins」。
+
 各 plugin 的實作細節見該資料夾的 `README.md`。
 
 ## 3. `gateway.json` 格式

@@ -10,7 +10,13 @@ import (
 	"time"
 
 	"github.com/kinabcd/loam/agent"
+	"github.com/kinabcd/loam/plugins/agentsmd"
+	"github.com/kinabcd/loam/plugins/exec"
+	"github.com/kinabcd/loam/plugins/fs"
+	"github.com/kinabcd/loam/plugins/memory"
 	"github.com/kinabcd/loam/plugins/session"
+	"github.com/kinabcd/loam/plugins/skills"
+	"github.com/kinabcd/loam/plugins/soul"
 	"github.com/zendev-sh/goai"
 	"github.com/zendev-sh/goai/provider"
 )
@@ -100,11 +106,11 @@ func Run(ctx context.Context, opts Options) error {
 		ContextWindow: modelCfg.ContextWindow,
 		MaxSteps:      cfg.MaxSteps,
 		Plugins: []*agent.Plugin{
-			agent.NewAgentsMdPlugin(workspace),
-			agent.NewSoulPlugin(loamPath),
-			agent.NewSkillsPlugin(workspace, loamPath),
-			agent.NewExecPlugin(workspace),
-			agent.NewFsPlugin(workspace),
+			agentsmd.NewPlugin(workspace),
+			soul.NewPlugin(loamPath),
+			skills.NewPlugin(workspace, loamPath),
+			exec.NewPlugin(workspace),
+			fs.NewPlugin(workspace),
 			store.NewPlugin(sessionID, modelCfg.ContextWindow/2, model),
 		},
 	})
@@ -112,7 +118,7 @@ func Run(ctx context.Context, opts Options) error {
 		return fmt.Errorf("cannot create agent: %w", err)
 	}
 	a.Plugins = append(a.Plugins,
-		agent.NewMemoryPlugin(a, workspace, loamPath),
+		memory.NewPlugin(a, workspace, loamPath),
 	)
 
 	switch opts.Mode {

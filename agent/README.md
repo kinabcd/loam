@@ -46,11 +46,11 @@ a, err := agent.New(agent.AgentConfig{
     ContextWindow: 200000,
     MaxSteps:      100,
     Plugins: []*agent.Plugin{
-        agent.NewAgentsMdPlugin(workspace),
-        agent.NewSoulPlugin(loamPath),
-        agent.NewSkillsPlugin(workspace, loamPath),
-        agent.NewExecPlugin(workspace),
-        agent.NewFsPlugin(workspace),
+        agentsmd.NewPlugin(workspace),
+        soul.NewPlugin(loamPath),
+        skills.NewPlugin(workspace, loamPath),
+        exec.NewPlugin(workspace),
+        fs.NewPlugin(workspace),
         store.NewPlugin(sessionID, 100000, model), // triggerSize = contextWindow/2
     },
 })
@@ -59,7 +59,7 @@ if err != nil {
 }
 // 需要長期記憶時，再補上依賴 agent 本身的 plugin：
 a.Plugins = append(a.Plugins,
-    agent.NewMemoryPlugin(a, workspace, loamPath),
+    memory.NewPlugin(a, workspace, loamPath),
 )
 
 result, err := a.Process(ctx, "幫我看一下這個 repo 的結構")
@@ -73,10 +73,8 @@ fmt.Println(result.Text)
 
 `Plugins` 依 slice 順序執行所有 hook（`Prompt`／`Tools`／`BuildMessages`／`BeforeChat`／`AfterChat` 等）。慣例上：
 
-1. 不依賴 agent 的 plugin（`AgentsMd`／`Soul`／`Skills`／`Exec`／`Fs`）直接放進 `AgentConfig.Plugins`。
-2. 需要 `*Agent` 參數的 plugin（`NewMemoryPlugin`）必須在 `New` 回傳後 `append` 到 `a.Plugins`。
-
-> 註：`SessionPlugin`（session 持久化＋壓縮）不在本套件，而在 `plugins/session` 套件，透過 `session.NewStore(filepath.Join(loamPath, "sessions"))` 取得 `*Store` 後呼叫 `store.NewPlugin(sessionID, triggerSize, model)` 建立，回傳的 `*agent.Plugin` 一樣直接放進 `AgentConfig.Plugins`。
+1. 不依賴 agent 的 plugin（`agentsmd`／`soul`／`skills`／`exec`／`fs`／`session`）直接放進 `AgentConfig.Plugins`。
+2. 需要 `*agent.Agent` 參數的 plugin（`memory`）必須在 `New` 回傳後 `append` 到 `a.Plugins`。
 
 ## `Plugin`
 
@@ -131,17 +129,17 @@ func (a *Agent) Process(ctx context.Context, userInput string, attachments ...At
 
 ## 製作一個新的 Plugin
 
-回傳一個 `*Plugin`，只填需要的 hook（其餘留 nil 即跳過），再放進 `AgentConfig.Plugins`。最簡單的例子——只貢獻 system prompt：
+在 `plugins/` 下建一個獨立套件，提供 `NewPlugin(...) *agent.Plugin`，只填需要的 hook（其餘留 nil 即跳過），再放進 `AgentConfig.Plugins`。最簡單的例子——只貢獻 system prompt：
 
 ```go
-func NewMyPlugin(path string) *Plugin {
-    return &Plugin{
+func NewPlugin(path string) *agent.Plugin {
+    return &agent.Plugin{
         Prompt: func() string {
-            content := readFileOrEmpty(path)
-            if content == "" {
+            data, err := os.ReadFile(path)
+            if err != nil {
                 return ""
             }
-            return "# " + path + "\n" + content
+            return "# " + path + "\n" + string(data)
         },
     }
 }
@@ -150,8 +148,8 @@ func NewMyPlugin(path string) *Plugin {
 提供工具時，用 `goai.NewTool[In](...)` 泛型建構子（自動產生 schema 與 unmarshal）填進 `Tools`：
 
 ```go
-func NewMyToolPlugin(workingDir string) *Plugin {
-    return &Plugin{
+func NewPlugin(workingDir string) *agent.Plugin {
+    return &agent.Plugin{
         Tools: func() []goai.Tool {
             return []goai.Tool{
                 goai.NewTool[MyInput](
@@ -169,13 +167,18 @@ func NewMyToolPlugin(workingDir string) *Plugin {
 
 ## 內建 Plugins
 
-| Plugin | 說明 |
-|---|---|
-| `NewAgentsMdPlugin(workspace)` | 讀 `<workspace>/AGENTS.md`，作為 `Prompt()` 內容 |
-| `NewSoulPlugin(loamPath)` | 讀 `<loam_path>/SOUL.md`，內容作為 `Prompt()` 的一部分（不存在則回傳空字串，不報錯） |
-| `NewSkillsPlugin(workspace, loamPath)` | 掃描 `<loam_path>/skills` 與 `<workspace>/.agents/skills` 兩個目錄取聯集；同名技能（以資料夾名稱判斷）以後者（`.agents/skills`）為主覆蓋前者 |
-| `NewMemoryPlugin(agent, workspace, loamPath)` | 長期記憶＋每日筆記：`<loam_path>/MEMORY.md` 與 `<loam_path>/memory/YYYY-MM/YYYY-MM-DD.md`；`Prompt()` 把長期記憶與今天／昨天的筆記併入 system prompt。`AfterChat` 視需要另開一次性子 Agent 把本輪內容整理寫入記憶檔（子 Agent MaxSteps 固定 20、`SkipPersist=true`，確保不會把自己的內容存回真正的 session 檔） |
-| `NewExecPlugin(workingDir)` | `exec`（shell 執行，預設 5 分鐘 timeout，輸出 XML 包裝並截斷） |
-| `NewFsPlugin(workingDir)` | `read`（offset/limit＋二進位偵測）、`write`（整檔覆寫／建立，含必要目錄建立）、`edit`（`old_string`→`new_string` 局部取代，預設要求唯一匹配，`replace_all` 參數可取代全部匹配） |
+agent plugin 各自是 `plugins/` 下的獨立套件，皆提供 `NewPlugin(...) *agent.Plugin`（`session` 例外，見下）：
+
+| Plugin | 位置 | 說明 |
+|---|---|---|
+| `agentsmd` | `plugins/agentsmd/` | 讀 `<workspace>/AGENTS.md`，作為 `Prompt()` 內容 |
+| `soul` | `plugins/soul/` | 讀 `<loam_path>/SOUL.md`，作為 `Prompt()` 內容 |
+| `skills` | `plugins/skills/` | 掃描 `<loam_path>/skills` 與 `<workspace>/.agents/skills` 的技能清單，作為 `Prompt()` 內容；同名技能以 `.agents/skills` 為準 |
+| `memory` | `plugins/memory/` | 長期記憶＋每日筆記；`Prompt()` 併入 system prompt，`AfterChat` 視需要另開一次性子 Agent 整理寫入記憶檔 |
+| `exec` | `plugins/exec/` | `exec`（shell 執行，預設 5 分鐘 timeout，輸出 XML 包裝並截斷） |
+| `fs` | `plugins/fs/` | `read`／`write`／`edit` 檔案工具 |
+| `session` | `plugins/session/` | session 持久化：載入／存檔、compaction、Session Summary |
+
+`session` 的 plugin 由 `*Store` 建立：`store.NewPlugin(sessionID, triggerSize, model)`（`triggerSize` 傳 `contextWindow/2`）。
 
 **執行安全性**：所有工具（`exec`／`read`／`write`／`edit`）皆**不經確認、自動執行**。若之後需要權限閘門（allowlist／confirmation），可透過 `goai.WithOnBeforeToolExecute` hook 擴充。

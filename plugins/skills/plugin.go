@@ -1,4 +1,4 @@
-package agent
+package skills
 
 import (
 	"bufio"
@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"github.com/kinabcd/loam/agent"
 )
 
 // SkillInfo describes a single discovered skill.
@@ -21,17 +23,17 @@ type skillsPlugin struct {
 	dirs []string
 }
 
-// NewSkillsPlugin scans <loamPath>/skills and <workspace>/.agents/skills for
+// NewPlugin scans <loamPath>/skills and <workspace>/.agents/skills for
 // SKILL.md-described skills. The result is the union of both directories; on
 // name collisions, the workspace version wins.
-func NewSkillsPlugin(workspace, loamPath string) *Plugin {
+func NewPlugin(workspace, loamPath string) *agent.Plugin {
 	sp := &skillsPlugin{
 		dirs: []string{
 			filepath.Join(loamPath, "skills"),
 			filepath.Join(workspace, ".agents", "skills"),
 		},
 	}
-	return &Plugin{Prompt: sp.Prompt}
+	return &agent.Plugin{Prompt: sp.Prompt}
 }
 
 func (sl *skillsPlugin) Prompt() string {

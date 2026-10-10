@@ -1,4 +1,4 @@
-package agent
+package memory
 
 import (
 	"context"
@@ -10,6 +10,12 @@ import (
 	"time"
 
 	"github.com/zendev-sh/goai"
+
+	"github.com/kinabcd/loam/agent"
+	"github.com/kinabcd/loam/plugins/agentsmd"
+	"github.com/kinabcd/loam/plugins/exec"
+	"github.com/kinabcd/loam/plugins/fs"
+	"github.com/kinabcd/loam/plugins/skills"
 )
 
 // MemoryPlugin gives the agent persistent memory:
@@ -19,13 +25,13 @@ type MemoryPlugin struct {
 	workspace string
 	loamPath  string
 	memoryDir string
-	agent     *Agent
+	agent     *agent.Agent
 }
 
-// NewMemoryPlugin returns the memory Plugin. AfterChat spawns a one-off
+// NewPlugin returns the memory Plugin. AfterChat spawns a one-off
 // sub-agent that writes any lasting notes to the memory files, unless
 // skipPersist is true (this call is itself inside that flush sub-agent).
-func NewMemoryPlugin(agent *Agent, workspace, loamPath string) *Plugin {
+func NewPlugin(ag *agent.Agent, workspace, loamPath string) *agent.Plugin {
 	memoryDir := filepath.Join(loamPath, "memory")
 	os.MkdirAll(memoryDir, 0o755)
 
@@ -33,9 +39,9 @@ func NewMemoryPlugin(agent *Agent, workspace, loamPath string) *Plugin {
 		workspace: workspace,
 		loamPath:  loamPath,
 		memoryDir: memoryDir,
-		agent:     agent,
+		agent:     ag,
 	}
-	return &Plugin{
+	return &agent.Plugin{
 		Prompt:        mp.Prompt,
 		HookAfterChat: mp.AfterChat,
 	}
@@ -74,7 +80,7 @@ func (mp *MemoryPlugin) Prompt() string {
 	return b.String()
 }
 
-func (mp *MemoryPlugin) AfterChat(ctx context.Context, messages Messages, result *goai.TextResult, skipPersist bool) {
+func (mp *MemoryPlugin) AfterChat(ctx context.Context, messages agent.Messages, result *goai.TextResult, skipPersist bool) {
 	if skipPersist {
 		return
 	}
@@ -94,7 +100,7 @@ func (mp *MemoryPlugin) AfterChat(ctx context.Context, messages Messages, result
 	// SkipPersist keeps this sub-agent's own turn from being persisted (see
 	// Agent.skipPersist); it has no SessionPlugin of its own either, so
 	// there's nothing to persist even without this flag.
-	sub, err := New(AgentConfig{
+	sub, err := agent.New(agent.AgentConfig{
 		Name:          subName,
 		Workspace:     mp.workspace,
 		LoamPath:      mp.loamPath,
@@ -111,14 +117,14 @@ func (mp *MemoryPlugin) AfterChat(ctx context.Context, messages Messages, result
 	// snapshot seeds the sub-agent's context with this turn's messages via
 	// HookBuildMessages - a fresh slice so the sub-agent can never
 	// alias/mutate the real turn's data.
-	snapshot := append(Messages(nil), messages...)
-	sub.Plugins = Plugins{
-		{HookBuildMessages: func(ctx context.Context, _ Messages) Messages { return snapshot }},
-		NewAgentsMdPlugin(mp.workspace),
-		NewSkillsPlugin(mp.workspace, mp.loamPath),
-		NewExecPlugin(mp.workspace),
-		NewFsPlugin(mp.workspace),
-		NewMemoryPlugin(sub, mp.workspace, mp.loamPath),
+	snapshot := append(agent.Messages(nil), messages...)
+	sub.Plugins = agent.Plugins{
+		{HookBuildMessages: func(ctx context.Context, _ agent.Messages) agent.Messages { return snapshot }},
+		agentsmd.NewPlugin(mp.workspace),
+		skills.NewPlugin(mp.workspace, mp.loamPath),
+		exec.NewPlugin(mp.workspace),
+		fs.NewPlugin(mp.workspace),
+		NewPlugin(sub, mp.workspace, mp.loamPath),
 	}
 
 	prompt := strings.Join([]string{

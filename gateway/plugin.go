@@ -34,8 +34,9 @@ type Plugin struct {
 	HookAgentStart func(ctx context.Context, ga *Agent)
 
 	// HookInboundMessage runs for every inbound message, in Agent.Dispatch,
-	// after the conversation lock is taken and before any /session handling.
-	// A plugin may mutate *msg in place and return skip=true to short-circuit.
+	// after the conversation lock is taken and before the message reaches the
+	// agent. A plugin may mutate *msg in place and return skip=true to
+	// short-circuit (e.g. the session-command plugin answers /session here).
 	HookInboundMessage func(ctx context.Context, ga *Agent, msg *InboundMessage) (outMessage string, skip bool)
 
 	// HookNewAgent runs every time a fresh *agent.Agent is built for a

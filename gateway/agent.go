@@ -6,7 +6,6 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
-	"time"
 	"uuid"
 
 	"github.com/zendev-sh/goai"
@@ -111,10 +110,6 @@ func (a *Agent) Dispatch(ctx context.Context, msg InboundMessage) {
 		if err := ch.Send(ctx, msg.Target, OutboundMessage{Content: out}); err != nil {
 			slog.Warn("gateway: failed to send plugin reply", "agent", a.Name, "error", err)
 		}
-		return
-	}
-
-	if a.handleSessionCommand(ctx, ch, msg.ChannelName, msg.Target, msg.Content) {
 		return
 	}
 
@@ -248,80 +243,4 @@ func mediaToAttachments(media []string) []agentpkg.Attachment {
 		out = append(out, agentpkg.AttachmentFromDataURI(m, mediaType))
 	}
 	return out
-}
-
-// handleSessionCommand implements /session, /session new and /session <id>.
-// It reports whether content was a /session command at all - if not, the
-// caller proceeds to normal message handling.
-func (a *Agent) handleSessionCommand(ctx context.Context, ch Channel, channelName, target, content string) bool {
-	trimmed := strings.TrimSpace(content)
-	if trimmed != "/session" && !strings.HasPrefix(trimmed, "/session ") {
-		return false
-	}
-	arg := strings.TrimSpace(strings.TrimPrefix(trimmed, "/session"))
-
-	var reply string
-	switch {
-	case arg == "":
-		reply = a.sessionStatusAndList(channelName, target)
-	case arg == "new":
-		sessionID := session.NewSessionID()
-		if err := a.Sessions.SetSession(channelName, target, sessionID); err != nil {
-			reply = "error: " + err.Error()
-			break
-		}
-		reply = "Switched to new session " + sessionID
-	default:
-		sess, err := a.Store.Load(arg)
-		if err != nil {
-			reply = "error: " + err.Error()
-			break
-		}
-		if err := a.Sessions.SetSession(channelName, target, sess.ID); err != nil {
-			reply = "error: " + err.Error()
-			break
-		}
-		reply = "Switched to session " + sess.ID
-	}
-
-	if err := ch.Send(ctx, target, OutboundMessage{Content: reply}); err != nil {
-		slog.Warn("gateway: failed to send /session reply", "error", err)
-	}
-	return true
-}
-
-func (a *Agent) sessionStatusAndList(channelName, target string) string {
-	var b strings.Builder
-
-	if id, ok := a.Sessions.Lookup(channelName, target); ok {
-		if sess, err := a.Store.Load(id); err == nil {
-			fmt.Fprintf(&b, "Current session: %s — %s\n", sess.ID, firstNonEmpty(sess.Summary, "(no summary yet)"))
-		} else {
-			fmt.Fprintf(&b, "Current session: %s\n", id)
-		}
-	} else {
-		b.WriteString("No session yet for this chat.\n")
-	}
-
-	metas, err := a.Store.List()
-	if err != nil {
-		fmt.Fprintf(&b, "(failed to list sessions: %v)", err)
-		return b.String()
-	}
-	if len(metas) == 0 {
-		b.WriteString("No sessions yet.")
-		return b.String()
-	}
-	b.WriteString("\nAll sessions:\n")
-	for _, m := range metas {
-		fmt.Fprintf(&b, "%s\t%s\t%s\n", m.ID, m.UpdatedAt.Format(time.RFC3339), firstNonEmpty(m.Summary, "(no summary)"))
-	}
-	return b.String()
-}
-
-func firstNonEmpty(s, fallback string) string {
-	if s == "" {
-		return fallback
-	}
-	return s
 }

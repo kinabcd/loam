@@ -41,6 +41,7 @@
 |---|---|---|
 | `console`（channel） | `plugins/channel-console/` | stdin/stdout 的 CLI 交互 channel |
 | `telegram`（channel） | `plugins/channel-telegram/` | Telegram Bot API（多 chat、白名單） |
+| `session-command` | `plugins/session-command/` | `/session` 指令（查看／新建／切換 session） |
 | `cron` | `plugins/cron/` | 定時任務（`/cron` 指令、`cron_add` 等工具） |
 
 gateway 本身不實作 agent plugin；每個 gateway agent 預設掛上的 agent plugin（`agentsmd`／`soul`／`skills`／`exec`／`fs`／`memory`／`session`）見 `agent/README.md` 的「內建 Plugins」。
@@ -91,17 +92,7 @@ gateway 本身不實作 agent plugin；每個 gateway agent 預設掛上的 agen
 | `agents.<name>.loam_path` | 留空則預設 `<workspace>/.loam` |
 | `agents.<name>.max_steps` | 0／不填則用預設值（100） |
 
-## 4. Session 對應與 `/session`
-
-每個 (channel, chat) 組合各自對應一個獨立 session。
-
-| 指令 | 行為 |
-|---|---|
-| `/session` | 顯示目前 session ID 與 summary，並列出完整 session 列表 |
-| `/session new` | 建立新 session |
-| `/session <id>` | 切換到指定 session |
-
-## 5. 安全性與已知取捨
+## 4. 安全性與已知取捨
 
 - `allowed_chat_ids` 留空＝拒絕所有人（fail-closed）；必須明確設定至少一個 chat ID，這個 channel 才會處理任何訊息。
 - 一個 channel 實例被多個 agent 同時綁定時，同一則訊息會被每個 agent 各自回覆——不做限制、不做去重。

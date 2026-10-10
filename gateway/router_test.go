@@ -90,48 +90,6 @@ func TestRouterHandleRepliesThroughChannel(t *testing.T) {
 	waitFor(t, 2*time.Second, func() bool { return strings.Contains(out.String(), "hello there") })
 }
 
-func TestRouterSessionCommandStatusAndSwitch(t *testing.T) {
-	ga := newTestGatewayAgent(t, &fakeModel{reply: "ack"})
-	out := &syncBuffer{}
-	ch := newFakeConsoleChannel("test", "tester", strings.NewReader(""), out)
-	ga.channelsByName = map[string]Channel{"test": ch}
-	router := NewRouter(map[string]Channel{"test": ch}, map[string][]*Agent{"test": {ga}})
-	if err := ch.Listen(context.Background(), func(msg InboundMessage) { router.Handle(context.Background(), msg) }); err != nil {
-		t.Fatal(err)
-	}
-
-	// No session yet for this chat.
-	ch.Inject(InboundMessage{ChannelName: "test", Sender: "u", Target: "u", Content: "/session"})
-	waitFor(t, 2*time.Second, func() bool { return strings.Contains(out.String(), "No session yet") })
-
-	// A real message establishes one.
-	ch.Inject(InboundMessage{ChannelName: "test", Sender: "u", Target: "u", Content: "hello"})
-	waitFor(t, 2*time.Second, func() bool { return strings.Contains(out.String(), "ack") })
-
-	firstID, ok := ga.Sessions.Lookup("test", "u")
-	if !ok {
-		t.Fatal("expected a session mapping after the first message")
-	}
-
-	// /session new switches to a different session.
-	ch.Inject(InboundMessage{ChannelName: "test", Sender: "u", Target: "u", Content: "/session new"})
-	waitFor(t, 2*time.Second, func() bool { return strings.Contains(out.String(), "Switched to new session") })
-
-	secondID, ok := ga.Sessions.Lookup("test", "u")
-	if !ok || secondID == firstID {
-		t.Fatalf("expected /session new to switch to a different session, got %q (was %q)", secondID, firstID)
-	}
-
-	// /session <id> switches back.
-	ch.Inject(InboundMessage{ChannelName: "test", Sender: "u", Target: "u", Content: "/session " + firstID})
-	waitFor(t, 2*time.Second, func() bool { return strings.Contains(out.String(), "Switched to session "+firstID) })
-
-	gotID, ok := ga.Sessions.Lookup("test", "u")
-	if !ok || gotID != firstID {
-		t.Fatalf("expected to switch back to %q, got %q", firstID, gotID)
-	}
-}
-
 func TestRouterForwardsMediaToAgent(t *testing.T) {
 	model := &fakeModel{reply: "nice photo"}
 	ga := newTestGatewayAgent(t, model)

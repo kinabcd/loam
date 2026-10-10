@@ -2,7 +2,6 @@ package agent
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -75,21 +74,6 @@ func New(cfg AgentConfig) (*Agent, error) {
 		MaxSteps:      maxSteps,
 		skipPersist:   cfg.SkipPersist,
 	}, nil
-}
-
-// StreamEvent is a single delta emitted while a Process call is running with
-// a plugin's HookStreamEvent set.
-type StreamEvent struct {
-	Type         string
-	Step         int
-	Delta        string // text_delta / thinking_delta
-	ToolCallID   string // tool_call / tool_result
-	ToolName     string
-	Input        json.RawMessage // tool_call
-	Output       string          // tool_result
-	IsError      bool            // tool_result
-	FinishReason string          // step_finish
-	Usage        provider.Usage  // step_finish
 }
 
 // Process runs one conversational turn: builds the prompt and tool set from
@@ -237,13 +221,13 @@ func isImageDataURI(s string) bool {
 func (a *Agent) processStream(ctx context.Context, opts []goai.Option, sink func(StreamEvent)) (*goai.TextResult, error) {
 	opts = append(opts,
 		goai.WithOnToolCallStart(func(info goai.ToolCallStartInfo) {
-			sink(StreamEvent{Type: "tool_call", Step: info.Step, ToolCallID: info.ToolCallID, ToolName: info.ToolName, Input: info.Input})
+			sink(StreamToolCallEvent{Step: info.Step, ToolCallID: info.ToolCallID, ToolName: info.ToolName, Input: info.Input})
 		}),
 		goai.WithOnToolCall(func(info goai.ToolCallInfo) {
-			sink(StreamEvent{Type: "tool_result", Step: info.Step, ToolCallID: info.ToolCallID, ToolName: info.ToolName, Output: info.Output, IsError: info.Error != nil})
+			sink(StreamToolResultEvent{Step: info.Step, ToolCallID: info.ToolCallID, ToolName: info.ToolName, Output: info.Output, IsError: info.Error != nil})
 		}),
 		goai.WithOnStepFinish(func(step goai.StepResult) {
-			sink(StreamEvent{Type: "step_finish", Step: step.Number, FinishReason: string(step.FinishReason), Usage: step.Usage})
+			sink(StreamStepFinishEvent{Step: step.Number, FinishReason: string(step.FinishReason), Usage: step.Usage})
 		}),
 	)
 
@@ -257,11 +241,11 @@ func (a *Agent) processStream(ctx context.Context, opts []goai.Option, sink func
 		switch chunk.Type {
 		case provider.ChunkText:
 			if chunk.Text != "" {
-				sink(StreamEvent{Type: "text_delta", Step: currentStep, Delta: chunk.Text})
+				sink(StreamTextDeltaEvent{Step: currentStep, Delta: chunk.Text})
 			}
 		case provider.ChunkReasoning:
 			if chunk.Text != "" {
-				sink(StreamEvent{Type: "thinking_delta", Step: currentStep, Delta: chunk.Text})
+				sink(StreamThinkingDeltaEvent{Step: currentStep, Delta: chunk.Text})
 			}
 		case provider.ChunkStepFinish:
 			if src, _ := chunk.Metadata["stepSource"].(string); src == "goai" {

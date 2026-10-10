@@ -167,10 +167,11 @@ func (a *Agent) replyTo(ctx context.Context, ag *agentpkg.Agent, ch Channel, tar
 		// draft API is a channel-specific concern (e.g. Telegram rate-limits
 		// its own draft sends internally), not the agent's.
 		replyPlugin.HookStreamEvent = func(ctx context.Context, ev agentpkg.StreamEvent) {
-			if ev.Type != "text_delta" {
+			delta, ok := ev.(agentpkg.StreamTextDeltaEvent)
+			if !ok {
 				return // only stream the final answer text; thinking_delta is not shown
 			}
-			unfinishedStepText.WriteString(ev.Delta)
+			unfinishedStepText.WriteString(delta.Delta)
 			if err := ds.SendDraft(ctx, target, draftID, renderSteps()); err != nil {
 				slog.Debug("gateway: draft update failed", "error", err)
 			}

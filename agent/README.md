@@ -108,6 +108,18 @@ type Plugin struct {
 | `HookAnswer` | 模型答案併入歷史後、`HookAfterChat` 之前觸發 |
 | `HookAfterChat` | 接收本輪完整 `Messages` 與 `*goai.TextResult`，供持久化／記憶類 plugin 使用；`skipPersist` 為 true 時代表這輪完全在記憶體執行，持久化類 plugin 應直接回傳 |
 
+### StreamEvent
+
+`HookStreamEvent` 收到的 `StreamEvent` 是 interface，依事件類型對應不同 struct，以 `ev.(type)` 判斷：
+
+| 類型 | 說明 | 欄位 |
+|---|---|---|
+| `StreamTextDeltaEvent` | 答案文字增量 | `Step`、`Delta` |
+| `StreamThinkingDeltaEvent` | reasoning 增量 | `Step`、`Delta` |
+| `StreamToolCallEvent` | 工具開始執行 | `Step`、`ToolCallID`、`ToolName`、`Input` |
+| `StreamToolResultEvent` | 工具執行結束 | `Step`、`ToolCallID`、`ToolName`、`Output`、`IsError` |
+| `StreamStepFinishEvent` | 一個 generation step 結束 | `Step`、`FinishReason`、`Usage` |
+
 ## `Messages`
 
 ```go

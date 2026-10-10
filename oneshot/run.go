@@ -266,22 +266,21 @@ type streamEventJSONShape struct {
 }
 
 func streamEventJSON(ev agent.StreamEvent) streamEventJSONShape {
-	shape := streamEventJSONShape{
-		Type:         ev.Type,
-		Step:         ev.Step,
-		Delta:        ev.Delta,
-		ToolCallID:   ev.ToolCallID,
-		Name:         ev.ToolName,
-		Input:        ev.Input,
-		Output:       ev.Output,
-		IsError:      ev.IsError,
-		FinishReason: ev.FinishReason,
+	switch e := ev.(type) {
+	case agent.StreamTextDeltaEvent:
+		return streamEventJSONShape{Type: "text_delta", Step: e.Step, Delta: e.Delta}
+	case agent.StreamThinkingDeltaEvent:
+		return streamEventJSONShape{Type: "thinking_delta", Step: e.Step, Delta: e.Delta}
+	case agent.StreamToolCallEvent:
+		return streamEventJSONShape{Type: "tool_call", Step: e.Step, ToolCallID: e.ToolCallID, Name: e.ToolName, Input: e.Input}
+	case agent.StreamToolResultEvent:
+		return streamEventJSONShape{Type: "tool_result", Step: e.Step, ToolCallID: e.ToolCallID, Name: e.ToolName, Output: e.Output, IsError: e.IsError}
+	case agent.StreamStepFinishEvent:
+		u := toUsageJSON(e.Usage)
+		return streamEventJSONShape{Type: "step_finish", Step: e.Step, FinishReason: e.FinishReason, Usage: &u}
+	default: // unreachable: StreamEvent is sealed
+		return streamEventJSONShape{}
 	}
-	if ev.Type == "step_finish" {
-		u := toUsageJSON(ev.Usage)
-		shape.Usage = &u
-	}
-	return shape
 }
 
 type sessionMetaJSON struct {

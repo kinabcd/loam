@@ -23,8 +23,9 @@ type Attachment struct {
 }
 
 // AttachmentFromDataURI builds an Attachment from a data: URI that's already
-// been base64-encoded by the caller (e.g. channels.LocalImageAsBase64 for a
-// Telegram photo, resized before encoding). Unlike ParseAttachment, this
+// been base64-encoded by the caller (e.g. the telegram channel plugin's
+// LocalImageAsBase64 for a Telegram photo, resized before encoding). Unlike
+// ParseAttachment, this
 // skips the file-read step entirely, so it works even if the source file has
 // since been deleted.
 func AttachmentFromDataURI(dataURI, mediaType string) Attachment {

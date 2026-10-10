@@ -12,8 +12,6 @@ import (
 	"uuid"
 
 	"github.com/adhocore/gronx"
-
-	"github.com/kinabcd/loam/channels"
 )
 
 // Job is a single scheduled cron task (see specs/gateway.md 7.1). Every job
@@ -169,13 +167,13 @@ func (cs *CronStore) RecomputeAll() error {
 // 7.2). Each Agent owns exactly one Scheduler.
 type Scheduler struct {
 	agent          *Agent
-	channelsByName map[string]channels.Channel
+	channelsByName map[string]Channel
 	interval       time.Duration
 }
 
 // NewScheduler builds a Scheduler for ga. channelsByName is the gateway's
 // full channel registry.
-func NewScheduler(ga *Agent, channelsByName map[string]channels.Channel, interval time.Duration) *Scheduler {
+func NewScheduler(ga *Agent, channelsByName map[string]Channel, interval time.Duration) *Scheduler {
 	return &Scheduler{
 		agent:          ga,
 		channelsByName: channelsByName,

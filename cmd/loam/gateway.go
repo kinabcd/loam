@@ -10,6 +10,8 @@ import (
 
 	"github.com/kinabcd/loam/gateway"
 	"github.com/kinabcd/loam/internal/slogext"
+	channelconsole "github.com/kinabcd/loam/plugins/channel-console"
+	channeltelegram "github.com/kinabcd/loam/plugins/channel-telegram"
 )
 
 // runGateway is the --gateway entry point (see specs/gateway.md 8). It uses
@@ -40,7 +42,10 @@ func runGateway(ctx context.Context, args []string) {
 		os.Exit(1)
 	}
 
-	gw, err := gateway.New(cfg)
+	gw, err := gateway.New(cfg,
+		channelconsole.NewPlugin(),
+		channeltelegram.NewPlugin(),
+	)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "error:", err)
 		os.Exit(1)

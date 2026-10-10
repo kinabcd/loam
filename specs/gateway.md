@@ -1,7 +1,7 @@
 # Loam Gateway 模式計劃書
 
-狀態：**已實作第一版，並已對真實 Telegram bot 完成端到端驗證**。`gateway/`、`channels/`、`cmd/loam/gateway.go` 已依本文件寫完，通過 `go build ./...`／`go test ./... -race`；先用新增的 `channels.ConsoleChannel`（mock channel，見第 2、3 節）跑過一輪端到端手動驗證（一般訊息回覆、typing／draft 串流、`/session` 狀態與切換、cron 工作建立與到點觸發），之後接上真實 Telegram bot 又跑了一輪，過程中發現並修正兩個真實 bug（thinking 內容外洩、回覆被 memory flush 拖住，見第 6.1、10 節）。與原始設計不同的地方會標註「**實作修正**」；索引見第 10 節。
-範圍：`cmd/loam --gateway`（新檔案 `cmd/loam/gateway.go`）＋ 新套件 `gateway/`；會重寫 `channels/` 套件的介面。原本規劃不修改 `agent/` 現有行為（只新增一個 cron plugin，放在 `gateway/` 底下），但實測 Telegram 時發現的兩個 bug 根源在 `agent/` 這一層（見第 6.1、10 節），因此 `agent/agent.go`／`plugins/session/plugin.go`（當時在 `agent/`，現已移到 `plugins/session/`）也一併修正——詳見 `specs/agent-harness.md` 第 4、10 節。
+狀態：**已實作第一版，並已對真實 Telegram bot 完成端到端驗證**。`gateway/`、`plugins/channel-console/`、`plugins/channel-telegram/`、`cmd/loam/gateway.go` 已依本文件寫完，通過 `go build ./...`／`go test ./... -race`；先用 console channel plugin（mock channel，見第 2、3 節）跑過一輪端到端手動驗證（一般訊息回覆、typing／draft 串流、`/session` 狀態與切換、cron 工作建立與到點觸發），之後接上真實 Telegram bot 又跑了一輪，過程中發現並修正兩個真實 bug（thinking 內容外洩、回覆被 memory flush 拖住，見第 6.1、10 節）。與原始設計不同的地方會標註「**實作修正**」；索引見第 10 節。
+範圍：`cmd/loam --gateway`（新檔案 `cmd/loam/gateway.go`）＋ 新套件 `gateway/`；channel 介面（`Channel` 等）放在 `gateway/` 本身，各 channel 實作做成獨立 plugin 套件（`plugins/channel-console/`、`plugins/channel-telegram/`，見第 3 節）。原本規劃不修改 `agent/` 現有行為（只新增一個 cron plugin，放在 `gateway/` 底下），但實測 Telegram 時發現的兩個 bug 根源在 `agent/` 這一層（見第 6.1、10 節），因此 `agent/agent.go`／`plugins/session/plugin.go`（當時在 `agent/`，現已移到 `plugins/session/`）也一併修正——詳見 `specs/agent-harness.md` 第 4、10 節。
 
 ## 0. 這份文件跟 `specs/agent-harness.md` 的關係
 
@@ -11,7 +11,7 @@
 
 | 項目 | 說明 |
 |---|---|
-| `channels/` | Telegram 邏輯留在 `channels/`（不搬去 `gateway/`），介面重新設計（見第 3 節） |
+| channel 介面與實作 | `Channel` 介面與訊息型別放在 `gateway/`（`gateway/channels.go`）；各 channel 實作（console／telegram）做成獨立 plugin 套件（`plugins/channel-console/`、`plugins/channel-telegram/`），透過 `gateway.ChannelProvider` 掛進 gateway（見第 3 節） |
 | cron 操作介面 | 只做成 agent 工具（`goai.Tool`），讓 LLM 在對話中自己新增／刪除／查詢排程；不做人類直接管理的 CLI 指令。Plugin 放在 `gateway/` 目錄（不是 `agent/`） |
 | agent／channel 綁定關係 | 1 對多：一個 agent 可以同時綁定多個 channel 實例（例如同時服務 Telegram 跟未來的 Slack）；一個 channel 實例也可以同時被多個 agent 綁定，不做限制或去重 |
 | Session 對應策略 | 依 `(channel 實例名稱, chat/sender ID)` 分別開獨立 session；聊天中可用 `/session` 指令切換這個 (channel, chat) 目前對應到哪個 session |
@@ -28,35 +28,43 @@
 
 ```
 gateway/
-  gateway.go          // Gateway 主結構：載入設定、建立 channels/agents、Run(ctx) 阻塞執行
+  gateway.go          // Gateway 主結構：載入設定、依 plugin 的 ChannelProvider 建立 channels、組 agents、Run(ctx) 阻塞執行
   config.go           // GatewayConfig／ChannelConfig／GatewayAgentConfig 型別 + LoadConfig(path)
+  channels.go         // Channel 介面 + InboundMessage／OutboundMessage／TypingIndicator／DraftSender（見第 3 節）
+  plugin.go           // gateway.Plugin（ChannelProviders／HookGatewayStart）+ ChannelProvider 介面 + Plugins 集合
   router.go           // 收到 InboundMessage 後：決定 session、處理 /session 指令、呼叫 agent.Process、送出回覆
                        // 實作修正（新增，原草案沒有）：per-(agent, channel, target) 的 mutex 序列化，見第 6 節
   session_router.go   // (channel, chatID) -> session ID 的對應表，持久化在 <loam_path> 下
   cron.go             // CronStore（讀寫 <loam_path>/cron.json）+ Scheduler（定時檢查、到點觸發）
   plugin_cron.go      // NewCronPlugin(store *CronStore) *agent.Plugin：cron_add/cron_delete/cron_list 工具
-  *_test.go
+  *_test.go           // 含 fake_channel_test.go（in-package 的 fake Channel／ChannelProvider，避免 import cycle）
 
-channels/
-  channels.go         // Channel 介面（重新設計，見第 3 節）
-  telegram.go          // TelegramChannel（重寫以支援多 chat／可設定白名單）
-  media.go             // 沿用現有圖片/檔案下載工具函式，不變
-  console.go           // 實作修正（新增，原草案沒有）：ConsoleChannel，stdin/stdout 的 mock channel，
-                        // 讓 gateway 可以在沒有真實 Telegram token 的情況下端到端驗證（見第 3 節）
+plugins/channel-console/
+  console.go          // ConsoleChannel：stdin/stdout 的 mock channel，讓 gateway 可以在沒有真實
+                      // Telegram token 的情況下端到端驗證（見第 3 節）
+  plugin.go           // Provider（gateway.ChannelProvider，Name()=="console"）+ NewPlugin() *gateway.Plugin
+
+plugins/channel-telegram/
+  telegram.go         // TelegramChannel（重寫以支援多 chat／可設定白名單）
+  media.go            // 圖片/檔案下載工具函式（IsAudioFile／DownloadFile／ResizeMax1024 等）
+  plugin.go           // Provider（gateway.ChannelProvider，Name()=="telegram"）+ NewPlugin() *gateway.Plugin
+  README.md           // Telegram 實作上的坑（draft keep-alive／節流／ClearDraft no-op 等，見第 3 節）
 
 cmd/loam/
-  gateway.go          // --gateway 進入點：解析 gateway 專屬 flag、載入 gateway.json、啟動 gateway.Gateway
+  gateway.go          // --gateway 進入點：解析 gateway 專屬 flag、載入 gateway.json、把 channel plugin 傳進 gateway.New
   main.go             // 在最開頭偵測 os.Args[1] == "--gateway"，分流到 gateway.go；其餘現有 CLI 行為不變
 ```
 
-`gateway/` 會 import `agent/`（沿用 `agent.Agent`／`agent.AgentConfig`／`agent.Plugin`）、`oneshot/`（沿用 `oneshot.ProviderConfig`／`oneshot.ModelConfig`／`oneshot.BuildModel`／`oneshot.BuildExtraOptions`）與（重寫後的）`channels/`；`agent/` 與 `oneshot/` 都不會 import `gateway/`，不會有循環依賴。
+`gateway/` 會 import `agent/`（沿用 `agent.Agent`／`agent.AgentConfig`／`agent.Plugin`）與 `oneshot/`（沿用 `oneshot.ProviderConfig`／`oneshot.ModelConfig`／`oneshot.BuildModel`／`oneshot.BuildExtraOptions`）；`agent/` 與 `oneshot/` 都不會 import `gateway/`。channel plugin 套件（`plugins/channel-*`）會 import `gateway/`（為了實作 `gateway.Channel`／`gateway.ChannelProvider`），但 `gateway/` 本身**不** import 任何 channel plugin——channel 是透過 `gateway.New(cfg, plugins...)` 的參數由呼叫端（`cmd/loam/gateway.go`）注入的，所以不會有循環依賴。
 
-## 3. `channels/` 重新設計
+## 3. Channel 介面與 channel plugin
 
-現有 `TelegramChannel` 把「單一 chat 白名單」與「單一收件目標」寫死在結構裡（`chatId` 單值、`Send` 永遠送給 `c.chatId`），這在 gateway 要服務多個 chat／多個 agent 共用一個 channel 實例時不夠用。重新設計如下：
+`Channel` 介面與訊息型別放在 `gateway/` 本身（`gateway/channels.go`）；各 channel 實作（console／telegram）做成獨立 plugin 套件，透過 `gateway.ChannelProvider` 掛進 gateway。
+
+原來的 `TelegramChannel` 把「單一 chat 白名單」與「單一收件目標」寫死在結構裡（`chatId` 單值、`Send` 永遠送給 `c.chatId`），這在 gateway 要服務多個 chat／多個 agent 共用一個 channel 實例時不夠用。重新設計如下：
 
 ```go
-// channels/channels.go
+// gateway/channels.go
 type Channel interface {
     Name() string
     Listen(ctx context.Context, callback func(InboundMessage)) error
@@ -91,11 +99,36 @@ type DraftSender interface {
 }
 ```
 
+**實作修正（新增，原草案沒有）**：channel 不再由 `gateway` 內部用 `switch cc.Type` 建立，改成由 plugin 提供。`gateway/plugin.go` 定義 `ChannelProvider` 介面與 `gateway.Plugin`：
+
+```go
+// gateway/plugin.go
+// ChannelProvider 建立某一種 type 的 Channel 實例。Provider 的 Name 對應
+// gateway.json 的 "type" 欄位；gateway 用 channel 的 key 加上它的 config
+// 呼叫 New 來建立實例（見第 8 節）。
+type ChannelProvider interface {
+    // Name 回傳這個 provider 處理的 channel type（gateway.json 的 "type"）。
+    Name() string
+    // New 用 cc 建立 Channel。name 是該 channel 在 gateway.json 的 key，
+    // 應成為建立出來的 Channel 的 Name。
+    New(name string, cc ChannelConfig) (Channel, error)
+}
+
+// Plugin 透過可選 hook 延伸 Gateway 的行為；任何欄位都可以留 nil（該 hook 會被跳過）。
+type Plugin struct {
+    // ChannelProviders 回傳這個 plugin 提供的 channel provider。
+    ChannelProviders func() []ChannelProvider
+    // HookGatewayStart 在 Gateway.Run 裡、任何 channel 的 Listen 迴圈啟動前執行一次。
+    HookGatewayStart func(ctx context.Context, g *Gateway)
+}
+```
+
 - `Send` 多一個 `target string` 參數（原本隱含在 `TelegramChannel.chatId`），因為現在一個 channel 實例要服務多個 chat。
 - `TelegramChannel` 的建構子改成：`NewTelegramChannel(name, token string, allowedChatIDs []string) (*TelegramChannel, error)`——`allowedChatIDs` 為空表示拒絕所有人（見第 9 節）；非空則只處理清單內的 chat。內部原本就已經用 `map[string]int64`／`sync.Map` 依 chatID 分開追蹤 placeholder／thinking 狀態，這部分邏輯基本不用大改，只是 `isAllowed` 改成查清單、非空才允許，`Send` 改成吃外部傳入的 target 而不是固定值。
-- `TelegramChannel` 額外實作 `TypingIndicator`（底層呼叫 `bot.SendChatAction(ctx, &bot.SendChatActionParams{ChatID: target, Action: models.ChatActionTyping})`）與 `DraftSender`（`SendDraft` 底層呼叫 `bot.SendMessageDraft(ctx, &bot.SendMessageDraftParams{ChatID: target, DraftID: draftID, Text: text})`）。`SendMessageDraft`／`SendMessageDraftParams` 與官方 `examples/streaming_draft` 範例，在本機快取的 `v1.19.0` 原始碼裡就已確認存在。實作時**不要沿用目前 repo 鎖定或本機快取的舊版本**，要先把 `github.com/go-telegram/bot` 升級到當時的最新版（`go get -u github.com/go-telegram/bot@latest && go mod tidy`），確保拿到最新的 Bot API 支援與修正，再對照那個版本的原始碼／changelog 確認 `SendMessageDraft` 的參數形狀沒有變動。
-- **實作修正**：`ClearDraft` 原草案假設 Telegram Bot API 10.2（2026-07-14 changelog）文件裡「傳空字串 `Text: ""` 清掉 draft」的說法可以直接照做，`TelegramChannel.ClearDraft` 一開始就是呼叫 `SendDraft(ctx, target, draftID, "")`。對真實 Telegram client 手動測試後發現實際行為跟文件不符：送出空字串的 draft 不會清掉，而是顯示一個裸的「...」佔位符，反而讓使用者看到多餘的東西。修法是把 `TelegramChannel.ClearDraft` 改成 no-op（什麼都不做，直接回傳 `nil`）——真正的答案訊息用 `Send` 送出後，在聊天介面上本來就會直接取代掉 draft，不需要另外清除。`DraftSender` 介面本身不變（`ConsoleChannel.ClearDraft` 仍照原邏輯清掉終端機那一行，兩種 channel 的實作各自決定 `ClearDraft` 該做什麼），`replyTo`（6.1）呼叫 `ds.ClearDraft(...)` 的程式碼也不用改。
-- **實作修正（新增，原草案沒有）**：`channels/console.go` 的 `ConsoleChannel`，一個 stdin/stdout 的 mock channel，同時實作 `Channel`／`TypingIndicator`／`DraftSender` 三個介面（typing 只寫 debug log，draft 直接把文字覆寫在同一行、清 draft 時把那一行清空），用來在沒有真實 Telegram token 的情況下端到端驗證整條路徑（typing／draft 串流／`/session`／cron），對應 gateway.json 的 `"type": "console"`。額外提供 `Inject(msg InboundMessage)` 方法，繞過 stdin 直接把一則訊息送進去，方便測試與手動驅動。`Listen` 本身立刻回傳、內部另開一個 goroutine 逐行讀 stdin（`TelegramChannel.Listen` 也是同樣的「立即回傳、內部自行起 goroutine」形狀，靠 `go c.bot.Start(ctx)`）——因此 `gateway.Gateway.Run`（第 8 節）呼叫 `ch.Listen(ctx, ...)` 時**不需要**再包一層 `go`，Listen 的介面約定就是非阻塞。
+- `TelegramChannel` 額外實作 `TypingIndicator`（底層呼叫 `bot.SendChatAction(ctx, &bot.SendChatActionParams{ChatID: target, Action: models.ChatActionTyping})`）與 `DraftSender`（`SendDraft` 底層呼叫 `bot.SendMessageDraft(ctx, &bot.SendMessageDraftParams{ChatID: target, DraftID: draftID, Text: text})`）。Telegram 實作上的坑（`SendMessageDraft` 的 dependency 版本要求、draft 會被自動清掉所以要 keep-alive、更新要節流、typing 提示約 5 秒過期等）見 `plugins/channel-telegram/README.md`。
+- **實作修正**：`TelegramChannel.ClearDraft` 是 no-op（不送空字串 draft 去清除）——Bot API 文件跟真實行為不符，原因與細節見 `plugins/channel-telegram/README.md`。`DraftSender` 介面本身不變（`ConsoleChannel.ClearDraft` 仍照原邏輯清掉終端機那一行，兩種 channel 的實作各自決定 `ClearDraft` 該做什麼），`replyTo`（6.1）呼叫 `ds.ClearDraft(...)` 的程式碼也不用改。
+- **實作修正（新增，原草案沒有）**：`plugins/channel-console/console.go` 的 `ConsoleChannel`，一個 stdin/stdout 的 mock channel，同時實作 `Channel`／`TypingIndicator`／`DraftSender` 三個介面（typing 只寫 debug log，draft 直接把文字覆寫在同一行、清 draft 時把那一行清空），用來在沒有真實 Telegram token 的情況下端到端驗證整條路徑（typing／draft 串流／`/session`／cron），對應 gateway.json 的 `"type": "console"`。額外提供 `Inject(msg InboundMessage)` 方法，繞過 stdin 直接把一則訊息送進去，方便測試與手動驅動。`Listen` 本身立刻回傳、內部另開一個 goroutine 逐行讀 stdin（`TelegramChannel.Listen` 也是同樣的「立即回傳、內部自行起 goroutine」形狀，靠 `go c.bot.Start(ctx)`）——因此 `gateway.Gateway.Run`（第 8 節）呼叫 `ch.Listen(ctx, ...)` 時**不需要**再包一層 `go`，Listen 的介面約定就是非阻塞。
+- **實作修正（新增，原草案沒有）**：每個 channel plugin 套件（`plugins/channel-console/`、`plugins/channel-telegram/`）各有一個 `Provider` 實作 `gateway.ChannelProvider`（`Name()` 回傳 `"console"`／`"telegram"`，`New(name, cc)` 建立對應的 channel），並提供 `NewPlugin() *gateway.Plugin` 把 provider 包成 plugin，讓 `cmd/loam/gateway.go` 可以直接 `gateway.New(cfg, channelconsole.NewPlugin(), channeltelegram.NewPlugin())`。
 
 ## 4. `gateway.json` 格式
 
@@ -131,8 +164,7 @@ type DraftSender interface {
 ```
 
 - `providers`：**直接重用** `oneshot.ProviderConfig`／`oneshot.ModelConfig`（跟 `config.json` 的 `providers` 完全同一種 Go 型別／JSON 形狀），所有 agent 共用這個 provider/model 池。
-- `channels`：實作 `"type": "telegram"` 與 `"type": "console"`（**實作修正**：console 是原草案沒有的 mock channel，見第 3 節）；`allowed_chat_ids` 空陣列／不填＝拒絕所有人（fail-closed，見第 9 節），必須明確列出至少一個 chat ID 才會處理任何訊息，兩種 channel type 都適用同一條規則。之後要加其他管道（Slack 等）就在這裡加新的 `type`。
-- 建立 channel 實例時（`gateway.New` 驗證階段），若某個 channel 的 `allowed_chat_ids` 是空的，印一行 `slog.Warn`（例如 `"channel has no allowed_chat_ids, will reject all messages"`，帶上 channel 名稱）提醒——這通常是設定漏填，不是有意要拒絕所有人；印完 warning 後照樣繼續啟動（不是 fail-fast 的錯誤，只是提醒），這個 channel 會照第 9 節的規則拒絕所有訊息。
+- `channels`：每個 entry 的 `type` 欄位對應一個 `ChannelProvider` 的 `Name()`（見第 3 節）；目前實作 `"type": "telegram"` 與 `"type": "console"`（**實作修正**：console 是原草案沒有的 mock channel，見第 3 節）。`allowed_chat_ids` 空陣列／不填＝拒絕所有人（fail-closed，見第 9 節），必須明確列出至少一個 chat ID 才會處理任何訊息，兩種 channel type 都適用同一條規則。之後要加其他管道（Slack 等）就新增一個 channel plugin 套件、提供對應的 `ChannelProvider`，再在 `cmd/loam/gateway.go` 把它的 `NewPlugin()` 傳進 `gateway.New` 即可，`gateway.json` 直接寫新的 `type`。
 - `agents.<name>.channels`：這個 agent 綁定哪些 channel 實例名稱（1 對多，見第 1 節）。
 - `agents.<name>.model`：`<provider key>/<model key>`，語法跟 `config.json` 的 `model` 欄位一致，用同一個 `Config.Resolve` 邏輯解析。
 - `agents.<name>.workspace`／`loam_path`：`loam_path` 留空則預設 `<workspace>/.loam`（跟 CLI 模式的 `-loam-path` 預設邏輯一致）。
@@ -163,7 +195,7 @@ type GatewayAgentConfig struct {
 func LoadConfig(path string) (*GatewayConfig, error)
 ```
 
-啟動時（`gateway.New`）會驗證：每個 agent 的 `model` 能在 `Providers` 裡解析出來、`channels` 清單裡的每個名字都存在於 `Channels`——任何一項失敗就直接 fail-fast 退出，不嘗試部分啟動。
+啟動時（`gateway.New`）會驗證：plugin 提供的 `ChannelProvider` 之間沒有重複的 `Name()`、每個 agent 的 `model` 能在 `Providers` 裡解析出來、`channels` 清單裡的每個名字都存在於 `Channels`——任何一項失敗就直接 fail-fast 退出，不嘗試部分啟動。
 
 ## 5. Session 對應與 `/session` 指令
 
@@ -209,9 +241,9 @@ func LoadConfig(path string) (*GatewayConfig, error)
 
 ```go
 // gateway/router.go
-func replyTo(ctx context.Context, ag *agent.Agent, ch channels.Channel, target, userInput string) {
+func replyTo(ctx context.Context, ag *agent.Agent, ch Channel, target, userInput string) {
     var stopTyping func()
-    if ti, ok := ch.(channels.TypingIndicator); ok {
+    if ti, ok := ch.(TypingIndicator); ok {
         stopTyping = startTypingLoop(ctx, ti, target, 4*time.Second)
     }
     defer func() {
@@ -220,9 +252,9 @@ func replyTo(ctx context.Context, ag *agent.Agent, ch channels.Channel, target, 
         }
     }()
 
-    var ds channels.DraftSender
+    var ds DraftSender
     var draftID string
-    if d, ok := ch.(channels.DraftSender); ok {
+    if d, ok := ch.(DraftSender); ok {
         ds = d
         draftID = uuid.NewV7().String()
         var textSoFar strings.Builder
@@ -249,7 +281,7 @@ func replyTo(ctx context.Context, ag *agent.Agent, ch channels.Channel, target, 
             stopTyping()
             stopTyping = nil
         }
-        ch.Send(ctx, target, channels.OutboundMessage{Content: result.Text})
+        ch.Send(ctx, target, OutboundMessage{Content: result.Text})
         if ds != nil {
             // 先送出真正的訊息、確認送出後才清 draft，避免「draft 已經清空、真正訊息還沒送到」
             // 中間出現肉眼可見的空白。
@@ -268,14 +300,14 @@ func replyTo(ctx context.Context, ag *agent.Agent, ch channels.Channel, target, 
         return
     }
 
-    ch.Send(ctx, target, channels.OutboundMessage{Content: "發生錯誤：" + err.Error()})
+    ch.Send(ctx, target, OutboundMessage{Content: "發生錯誤：" + err.Error()})
     if ds != nil {
         ds.ClearDraft(context.WithoutCancel(ctx), target, draftID)
     }
 }
 ```
 
-- 節流間隔（範例用 700ms）、typing 提示間隔（範例用 4 秒，配合 Telegram typing 提示本身約 5 秒會過期）都是暫定數字，實作後可依實際使用體感調整。
+- 節流間隔（範例用 700ms）、typing 提示間隔（範例用 4 秒）都是暫定數字，實作後可依實際使用體感調整；數字背後的原因（Telegram 對同一個 draft 的更新頻率有限制、typing 提示約 5 秒過期）見 `plugins/channel-telegram/README.md`。
 - 串流目前只送 `text_delta`（最終答案文字），不送 `thinking_delta`（模型的 reasoning）；之後如果想讓 thinking 也串流出去，只要在 sink 裡多處理 `thinking_delta` 這個 case 即可。
 - **實作修正（新增，原草案沒有討論這個情境）**：`goai`（`v0.9.4`）的 `StreamText` 路徑本身有個既有行為——`TextResult.Text` 會夾帶 reasoning 文字（`GenerateText` 沒有這個問題），實測時在 Telegram 上直接看到回覆開頭多了一段模型自己的推理文字。這個問題已經在 `agent/agent.go` 的 `processStream` 修掉（改用 `Steps[i].Text` 重建 `Text`，見 `specs/agent-harness.md` 第 4、10 節），所以這裡 `result.Text` 拿到的已經是乾淨文字，`replyTo` 不需要自己再處理一次。
 
@@ -358,31 +390,31 @@ if len(os.Args) > 1 && os.Args[1] == "--gateway" {
 | `-config_dir` | `gateway.json` 的所在目錄，預設同 CLI 模式（`os.UserConfigDir()/loam`） |
 | `-debug` | 開 debug log，沿用現有 `slogext` handler |
 
-流程：載入 `<config_dir>/gateway.json` → 驗證並建立所有 `channels.Channel` 實例 → 對每個 agent 建立對應的 `*gateway.Agent`（內部持有 `agent.AgentConfig` 範本、綁定的 channel 名稱、`CronStore`+Scheduler）→ 每個 channel 各自呼叫 `channel.Listen(ctx, router.Handle)`（**實作修正**：不需要外面再包一層 `go`——`Listen` 的介面約定就是立刻回傳、內部自己起 goroutine，見第 3 節 `ConsoleChannel`／`TelegramChannel` 的說明）→ 每個 agent 的 Scheduler 各自 `go scheduler.Run(ctx)` → 用 `signal.NotifyContext(context.Background(), os.Interrupt, os.Signal Terminate)` 等待中斷訊號，收到後 `cancel()` 讓所有 goroutine 優雅結束。
+流程：載入 `<config_dir>/gateway.json` → 把 channel plugin（`channelconsole.NewPlugin()`、`channeltelegram.NewPlugin()`）傳進 `gateway.New` → `gateway.New` 驗證設定、收集所有 plugin 的 `ChannelProvider`、對每個 `channels` entry 依 `type` 找到對應 provider 並呼叫 `provider.New(name, cc)` 建立 `Channel` 實例 → 對每個 agent 建立對應的 `*gateway.Agent`（內部持有 `agent.AgentConfig` 範本、綁定的 channel 名稱、`CronStore`+Scheduler）→ `Run` 先呼叫 `plugins.HookGatewayStart(ctx, g)`，再讓每個 channel 各自呼叫 `channel.Listen(ctx, router.Handle)`（**實作修正**：不需要外面再包一層 `go`——`Listen` 的介面約定就是立刻回傳、內部自己起 goroutine，見第 3 節 `ConsoleChannel`／`TelegramChannel` 的說明）→ 每個 agent 的 Scheduler 各自 `go scheduler.Run(ctx)` → `main` 用 `signal.NotifyContext(context.Background(), os.Interrupt)` 建立 ctx 傳進 `runGateway`，收到中斷訊號後 `cancel()` 讓所有 goroutine 優雅結束。
 
 ## 9. 安全性與已知取捨
 
-- `allowed_chat_ids` 留空＝拒絕所有人（fail-closed）；必須明確設定至少一個 chat ID，這個 channel 才會處理任何訊息。這跟現有 `TelegramChannel` 目前寫死「只認一個 chatId」是同一個保守方向，只是允許清單擴充成多個。啟動時會對這種情況印 `slog.Warn`（見第 4 節），避免使用者忘了填、卻沒發現這個 channel 其實完全沒在運作。
+- `allowed_chat_ids` 留空＝拒絕所有人（fail-closed）；必須明確設定至少一個 chat ID，這個 channel 才會處理任何訊息。這跟現有 `TelegramChannel` 目前寫死「只認一個 chatId」是同一個保守方向，只是允許清單擴充成多個。
 - cron 工具目前沒有上限（同一個 agent 可以無限新增 job），可能被誤用（例如使用者不小心設了大量重複排程）——暫不做數量上限，先接受這個風險，之後有需要再加。
 - Scheduler 觸發時呼叫 `agent.Process`：job 跟一般訊息共用**同一個 session**（5.1 節那個 (channel, target) 對應的 session）——會一起被 `agent-harness.md` 4.1／4.2 節的 Session Summary／Compaction 機制影響，這是預期行為（排程訊息本質上就是那個 session 對話串的一部分）。
 - 一個 channel 實例被多個 agent 同時綁定時，若同一則訊息被多個 agent 各自回覆，使用者會收到多則回應——不做限制、不做去重，由使用者自己決定要不要這樣設定。
 
 ## 10. 實作紀錄
 
-第一版實作已完成，對應檔案與本文件第 2 節列的檔案配置一致（`gateway/gateway.go`、`config.go`、`router.go`、`session_router.go`、`cron.go`、`plugin_cron.go`，加上 `channels/channels.go`、`telegram.go`、`media.go`、`console.go`，以及 `cmd/loam/gateway.go` 與 `cmd/loam/main.go` 的分流邏輯）。
+第一版實作已完成，對應檔案與本文件第 2 節列的檔案配置一致（`gateway/gateway.go`、`config.go`、`channels.go`、`plugin.go`、`router.go`、`session_router.go`、`cron.go`、`plugin_cron.go`，加上 `plugins/channel-console/`（`console.go`、`plugin.go`）、`plugins/channel-telegram/`（`telegram.go`、`media.go`、`plugin.go`），以及 `cmd/loam/gateway.go` 與 `cmd/loam/main.go` 的分流邏輯）。
 
 **驗證方式**：
 
 - `go build ./...`／`go test ./... -race` 全部通過。
-- `gateway/*_test.go` 覆蓋：`GatewayConfig.Validate` 的成功／各種失敗路徑、`SessionRouter` 的查表／建立／覆寫／跨實例重新載入、`CronStore` 的新增（含無效 schedule 拒絕、缺 channel/target 拒絕）／刪除／查詢／更新／`RecomputeAll`、`Scheduler.resolveTarget` 的兩種情境（綁定且仍有效、綁定但對應表已找不到＝跳過）、`cron_add` 工具本身（含沒有 channel context 時回傳錯誤）、`Router.Handle`／`dispatch` 透過 mock 的 `fakeModel` + `ConsoleChannel` 驗證訊息回覆、`/session` 狀態顯示與 `new`／`<id>` 切換、不同聊天各自獨立的 session。
-- 額外用 `channels.ConsoleChannel`（第 3 節）對真實 `openai-compat` 端點（`https://loquat.lospot.tw/v1`）跑過手動端到端驗證：一般訊息的 typing／draft 串流與最終回覆、`/session` 指令、cron 工作透過 `cron_add` 工具建立後在下一個到期的分鐘邊界確實觸發（同一顆 (channel, target) 前後兩次觸發都正確送達並延續同一個 session）。
-- 之後也接上真實 Telegram bot（`buildChannel` 的 `"type": "telegram"`，token／chat_id 由使用者提供）跑過手動端到端驗證，過程中抓到並修正第 6.1 節說明的兩個真實 bug（見下方）；修完後在同一個 bot 上重新驗證：回覆不再夾帶 thinking 文字，且回覆送達時間不再被 `MemoryPlugin` 的 flush sub-agent（log 顯示單次跑 10~20 秒）拖住。
+- `gateway/*_test.go` 覆蓋：`GatewayConfig.Validate` 的成功／各種失敗路徑、`SessionRouter` 的查表／建立／覆寫／跨實例重新載入、`CronStore` 的新增（含無效 schedule 拒絕、缺 channel/target 拒絕）／刪除／查詢／更新／`RecomputeAll`、`Scheduler.resolveTarget` 的兩種情境（綁定且仍有效、綁定但對應表已找不到＝跳過）、`cron_add` 工具本身（含沒有 channel context 時回傳錯誤）、`Router.Handle`／`dispatch` 透過 mock 的 `fakeModel` + `fakeConsoleChannel`（in-package 的 fake Channel，見 `fake_channel_test.go`）驗證訊息回覆、`/session` 狀態顯示與 `new`／`<id>` 切換、不同聊天各自獨立的 session、`gateway.New` 透過 `ChannelProvider` 建立 channel（含 unknown type 報錯、重複 provider `Name` 報錯）與 `HookGatewayStart` 觸發（見 `plugin_test.go`）。
+- 額外用 console channel plugin（`plugins/channel-console`，第 3 節）對真實 `openai-compat` 端點（`https://loquat.lospot.tw/v1`）跑過手動端到端驗證：一般訊息的 typing／draft 串流與最終回覆、`/session` 指令、cron 工作透過 `cron_add` 工具建立後在下一個到期的分鐘邊界確實觸發（同一顆 (channel, target) 前後兩次觸發都正確送達並延續同一個 session）。
+- 之後也接上真實 Telegram bot（`plugins/channel-telegram` 的 `"type": "telegram"`，token／chat_id 由使用者提供）跑過手動端到端驗證，過程中抓到並修正第 6.1 節說明的兩個真實 bug（見下方）；修完後在同一個 bot 上重新驗證：回覆不再夾帶 thinking 文字，且回覆送達時間不再被 `MemoryPlugin` 的 flush sub-agent（log 顯示單次跑 10~20 秒）拖住。
 
 **實測時發現並修正的 4 個真實 bug**：
 
 1. `Router.Handle`（第 6 節）原草案沒有討論「同一個 (agent, channel, target) 收到兩則相近時間的訊息」該怎麼處理——每則訊息各自起一個 `go dispatch(...)`，完全沒有序列化。手動測試時真的撞到：對同一個聊天視窗先發一則會讓模型跑比較久的訊息，15 秒後再發 `/session`，結果 `/session`（同步、幾乎不耗時）先跑完先回覆，先發的那則訊息的真正回覆反而後到——不只是使用者體感上的順序錯亂，更本質的問題是兩個 `dispatch` 若真同時對同一個 session 各自 `EnsureSession`／`Process`／`Store.Save`，屬於 lost-update race，可能悄悄丟失一輪對話歷史。修法是在 `Router` 上加一個 `conversationLock(agentName, channel, target)`（延遲建立、常駐的 `map[string]*sync.Mutex`），`dispatch` 一開始就鎖住整個函式（`defer` 解鎖），確保同一個對話永遠依序處理，不同對話仍完全平行——見第 6 節、`gateway/router.go`。修完後重新跑過同一組手動測試，順序問題消失。
 2. 接上真實 Telegram 後，收到的回覆開頭多了一段模型自己的推理文字（例如「The user is requesting a one-sentence reply. It's simple.」才接真正的答案）——根源是 `agent/agent.go`（`specs/agent-harness.md` 第 4、10 節）：`goai` 的 `StreamText` 路徑回傳的 `TextResult.Text` 會夾帶 reasoning 文字，`replyTo`（6.1）直接把 `result.Text` 當最終訊息送出，因此把 thinking 也一起送給了使用者。修法在 `agent/` 這一層（`processStream` 改用 `Steps[i].Text` 重建 `Text`），gateway 端不需要額外處理，見第 6.1 節與 `agent/agent_test.go` 的 `TestProcessStreamStripsReasoningFromResultText`。
 3. 使用者實測時回報：Telegram 收到最終回覆前會卡一段時間才顯示——原因是 `replyTo` 原本等 `ag.Process` 整個回傳（內部依序跑完 compaction／summary／`Store.Save`／`AfterChat`，`AfterChat` 會觸發 `MemoryPlugin` 的 flush sub-agent，實測一次要 10~20 秒）才呼叫 `ch.Send`。修法是新增 `agent.WithAnswerHook`（`specs/agent-harness.md` 第 4、10 節），讓 `replyTo` 在答案準備好的當下就送出，`Process` 之後的 housekeeping（含 flush）在背景跑完才真正回傳——見第 6.1 節與 `agent/agent_test.go` 的 `TestProcessAnswerHookFiresBeforeAfterChat`。
-4. `TelegramChannel.ClearDraft`（第 3 節）原本照 Bot API 文件送空字串 draft 來清除，使用者實測發現真實行為是顯示一個「...」佔位符，不是清空。修法是改成 no-op，讓真正的答案訊息（`Send`）自然取代 draft——見第 3 節。
+4. `TelegramChannel.ClearDraft`（第 3 節）原本照 Bot API 文件送空字串 draft 來清除，使用者實測發現真實行為是顯示一個「...」佔位符，不是清空。修法是改成 no-op，讓真正的答案訊息（`Send`）自然取代 draft——見 `plugins/channel-telegram/README.md`。
 
 除此之外，實作內容與本文件其他章節描述的行為一致；`ConsoleChannel`（mock channel，原草案沒有）與 `Router.Handle`/`Gateway.Run` 呼叫 `Listen` 不需要額外包一層 `go` 的細節，已直接反映在第 2、3、4、8 節，不在此重複列出。

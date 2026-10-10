@@ -12,14 +12,13 @@ import (
 	"github.com/zendev-sh/goai"
 
 	agentpkg "github.com/kinabcd/loam/agent"
-	"github.com/kinabcd/loam/channels"
 	"github.com/kinabcd/loam/plugins/session"
 )
 
 // Router dispatches InboundMessages to whichever agents are bound to the
 // channel they arrived on, and sends replies back (see specs/gateway.md 6).
 type Router struct {
-	channelsByName  map[string]channels.Channel
+	channelsByName  map[string]Channel
 	agentsByChannel map[string][]*Agent
 
 	locksMu sync.Mutex
@@ -29,7 +28,7 @@ type Router struct {
 // NewRouter builds a Router. channelsByName is the full set of configured
 // channel instances; agentsByChannel maps a channel name to every agent
 // bound to it (see specs/gateway.md 1: 1-to-many in both directions).
-func NewRouter(channelsByName map[string]channels.Channel, agentsByChannel map[string][]*Agent) *Router {
+func NewRouter(channelsByName map[string]Channel, agentsByChannel map[string][]*Agent) *Router {
 	return &Router{
 		channelsByName:  channelsByName,
 		agentsByChannel: agentsByChannel,
@@ -46,7 +45,7 @@ func NewRouter(channelsByName map[string]channels.Channel, agentsByChannel map[s
 // the same session concurrently - that would race on Store.Save (last writer
 // wins, silently dropping the other reply's history) and could deliver
 // replies out of send order.
-func (r *Router) Handle(ctx context.Context, msg channels.InboundMessage) {
+func (r *Router) Handle(ctx context.Context, msg InboundMessage) {
 	ch, ok := r.channelsByName[msg.ChannelName]
 	if !ok {
 		slog.Warn("gateway: message from unregistered channel", "channel", msg.ChannelName)
@@ -74,7 +73,7 @@ func (r *Router) conversationLock(agentName, channel, target string) *sync.Mutex
 	return m
 }
 
-func (r *Router) dispatch(ctx context.Context, ga *Agent, ch channels.Channel, msg channels.InboundMessage) {
+func (r *Router) dispatch(ctx context.Context, ga *Agent, ch Channel, msg InboundMessage) {
 	lock := r.conversationLock(ga.Name, msg.ChannelName, msg.Target)
 	lock.Lock()
 	defer lock.Unlock()
@@ -117,7 +116,7 @@ func mediaToAttachments(media []string) []agentpkg.Attachment {
 // handleSessionCommand implements /session, /session new and /session <id>
 // (see specs/gateway.md 5.2). It reports whether msg.Content was a /session
 // command at all - if not, the caller proceeds to normal message handling.
-func (r *Router) handleSessionCommand(ctx context.Context, ga *Agent, ch channels.Channel, channelName, target, content string) bool {
+func (r *Router) handleSessionCommand(ctx context.Context, ga *Agent, ch Channel, channelName, target, content string) bool {
 	trimmed := strings.TrimSpace(content)
 	if trimmed != "/session" && !strings.HasPrefix(trimmed, "/session ") {
 		return false
@@ -148,7 +147,7 @@ func (r *Router) handleSessionCommand(ctx context.Context, ga *Agent, ch channel
 		reply = "Switched to session " + sess.ID
 	}
 
-	if err := ch.Send(ctx, target, channels.OutboundMessage{Content: reply}); err != nil {
+	if err := ch.Send(ctx, target, OutboundMessage{Content: reply}); err != nil {
 		slog.Warn("gateway: failed to send /session reply", "error", err)
 	}
 	return true
@@ -193,9 +192,9 @@ func firstNonEmpty(s, fallback string) string {
 // replyTo runs one conversational turn and sends the result back through ch,
 // showing a "typing" indicator and streaming the answer incrementally when
 // ch supports those optional capabilities (see specs/gateway.md 6.1).
-func replyTo(ctx context.Context, ag *agentpkg.Agent, ch channels.Channel, target, userInput string, attachments []agentpkg.Attachment) {
+func replyTo(ctx context.Context, ag *agentpkg.Agent, ch Channel, target, userInput string, attachments []agentpkg.Attachment) {
 	var stopTyping func()
-	if ti, ok := ch.(channels.TypingIndicator); ok {
+	if ti, ok := ch.(TypingIndicator); ok {
 		stopTyping = startTypingLoop(ctx, ti, target, 4*time.Second)
 	}
 	defer func() {
@@ -204,9 +203,9 @@ func replyTo(ctx context.Context, ag *agentpkg.Agent, ch channels.Channel, targe
 		}
 	}()
 
-	var ds channels.DraftSender
+	var ds DraftSender
 	var draftID string
-	if d, ok := ch.(channels.DraftSender); ok {
+	if d, ok := ch.(DraftSender); ok {
 		ds = d
 		draftID = uuid.NewV7().String()
 	}
@@ -270,10 +269,10 @@ func replyTo(ctx context.Context, ag *agentpkg.Agent, ch channels.Channel, targe
 			}
 		}
 		if len(steps) > 0 {
-			ch.Send(ctx, target, channels.OutboundMessage{Content: renderSteps()})
+			ch.Send(ctx, target, OutboundMessage{Content: renderSteps()})
 		}
 		step := result.Steps[len(result.Steps)-1]
-		if err := ch.Send(ctx, target, channels.OutboundMessage{Content: step.Text}); err != nil {
+		if err := ch.Send(ctx, target, OutboundMessage{Content: step.Text}); err != nil {
 			slog.Warn("gateway: failed to send reply", "error", err)
 		}
 	}
@@ -296,14 +295,14 @@ func replyTo(ctx context.Context, ag *agentpkg.Agent, ch channels.Channel, targe
 	if ds != nil && draftID != "" {
 		ds.ClearDraft(context.WithoutCancel(ctx), target, draftID)
 	}
-	if sendErr := ch.Send(ctx, target, channels.OutboundMessage{Content: "發生錯誤：" + err.Error()}); sendErr != nil {
+	if sendErr := ch.Send(ctx, target, OutboundMessage{Content: "發生錯誤：" + err.Error()}); sendErr != nil {
 		slog.Warn("gateway: failed to send error reply", "error", sendErr)
 	}
 }
 
 // startTypingLoop sends a typing indicator immediately and then every
 // interval until the returned stop function is called or ctx is done.
-func startTypingLoop(ctx context.Context, ti channels.TypingIndicator, target string, interval time.Duration) (stop func()) {
+func startTypingLoop(ctx context.Context, ti TypingIndicator, target string, interval time.Duration) (stop func()) {
 	stopCh := make(chan struct{})
 	go func() {
 		ti.SendTyping(ctx, target)

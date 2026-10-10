@@ -3,7 +3,6 @@ package gateway
 import (
 	"context"
 	"fmt"
-	"log/slog"
 	"path/filepath"
 	"time"
 
@@ -11,7 +10,6 @@ import (
 	"github.com/zendev-sh/goai/provider"
 
 	agentpkg "github.com/kinabcd/loam/agent"
-	"github.com/kinabcd/loam/channels"
 	"github.com/kinabcd/loam/oneshot"
 	"github.com/kinabcd/loam/plugins/session"
 )
@@ -72,22 +70,36 @@ func (a *Agent) newAgent(sessionID string) (*agentpkg.Agent, error) {
 // Gateway owns every configured channel instance and agent, and runs until
 // its context is cancelled (see specs/gateway.md 8).
 type Gateway struct {
-	channelsByName map[string]channels.Channel
+	channelsByName map[string]Channel
 	agents         []*Agent
 	router         *Router
+	plugins        Plugins
 }
 
 // New builds a Gateway from cfg. It validates the configuration (fail-fast,
-// see specs/gateway.md 4), constructs every channel instance, and assembles
-// one *Agent per configured agent.
-func New(cfg *GatewayConfig) (*Gateway, error) {
+// see specs/gateway.md 4), constructs every channel instance via the
+// plugins' ChannelProviders, and assembles one *Agent per configured agent.
+func New(cfg *GatewayConfig, plugins ...*Plugin) (*Gateway, error) {
+	ps := Plugins(plugins)
+	providers := ps.ChannelProviders()
+	providerByName := make(map[string]ChannelProvider, len(providers))
+	for _, p := range providers {
+		if _, dup := providerByName[p.Name()]; dup {
+			return nil, fmt.Errorf("gateway: duplicate channel provider %q", p.Name())
+		}
+		providerByName[p.Name()] = p
+	}
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
 
-	channelsByName := make(map[string]channels.Channel, len(cfg.Channels))
+	channelsByName := make(map[string]Channel, len(cfg.Channels))
 	for name, cc := range cfg.Channels {
-		ch, err := buildChannel(name, cc)
+		provider, ok := providerByName[cc.Type]
+		if !ok {
+			return nil, fmt.Errorf("gateway: channel %q: unknown channel type %q", name, cc.Type)
+		}
+		ch, err := provider.New(name, cc)
 		if err != nil {
 			return nil, fmt.Errorf("gateway: channel %q: %w", name, err)
 		}
@@ -114,24 +126,8 @@ func New(cfg *GatewayConfig) (*Gateway, error) {
 		channelsByName: channelsByName,
 		agents:         agents,
 		router:         NewRouter(channelsByName, agentsByChannel),
+		plugins:        ps,
 	}, nil
-}
-
-func buildChannel(name string, cc ChannelConfig) (channels.Channel, error) {
-	switch cc.Type {
-	case "telegram":
-		if len(cc.AllowedChatIDs) == 0 {
-			slog.Warn("channel has no allowed_chat_ids, will reject all messages", "channel", name)
-		}
-		return channels.NewTelegramChannel(name, cc.Token, cc.AllowedChatIDs)
-	case "console":
-		if len(cc.AllowedChatIDs) == 0 {
-			slog.Warn("channel has no allowed_chat_ids, will reject all messages", "channel", name)
-		}
-		return channels.NewConsoleChannel(name), nil
-	default:
-		return nil, fmt.Errorf("unknown channel type %q", cc.Type)
-	}
 }
 
 func newGatewayAgent(name string, ac GatewayAgentConfig, providers map[string]oneshot.ProviderConfig) (*Agent, error) {
@@ -180,8 +176,10 @@ func newGatewayAgent(name string, ac GatewayAgentConfig, providers map[string]on
 // Run starts every channel's Listen loop and every agent's cron Scheduler,
 // then blocks until ctx is cancelled.
 func (g *Gateway) Run(ctx context.Context) error {
+	g.plugins.HookGatewayStart(ctx, g)
+
 	for name, ch := range g.channelsByName {
-		if err := ch.Listen(ctx, func(msg channels.InboundMessage) { g.router.Handle(ctx, msg) }); err != nil {
+		if err := ch.Listen(ctx, func(msg InboundMessage) { g.router.Handle(ctx, msg) }); err != nil {
 			return fmt.Errorf("gateway: channel %q: %w", name, err)
 		}
 	}

@@ -5,8 +5,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/kinabcd/loam/channels"
 )
 
 func newTestCronStore(t *testing.T) *CronStore {
@@ -115,7 +113,7 @@ func TestSchedulerResolveTargetBoundAndValid(t *testing.T) {
 		t.Fatal(err)
 	}
 	ga := &Agent{Sessions: sessions}
-	s := NewScheduler(ga, map[string]channels.Channel{}, time.Second)
+	s := NewScheduler(ga, map[string]Channel{}, time.Second)
 
 	channel, target, ok := s.resolveTarget(Job{ID: "j", Channel: "c", Target: "a"})
 	if !ok {
@@ -135,7 +133,7 @@ func TestSchedulerResolveTargetStaleIsSkipped(t *testing.T) {
 	// Note: no EnsureSession call for ("c", "a") - the mapping table has no
 	// entry, simulating a binding that's no longer in the record.
 	ga := &Agent{Sessions: sessions}
-	s := NewScheduler(ga, map[string]channels.Channel{}, time.Second)
+	s := NewScheduler(ga, map[string]Channel{}, time.Second)
 
 	if _, _, ok := s.resolveTarget(Job{ID: "j", Channel: "c", Target: "a"}); ok {
 		t.Fatal("expected a stale binding to be skipped")

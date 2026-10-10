@@ -1,4 +1,4 @@
-package channels
+package channelconsole
 
 import (
 	"bufio"
@@ -6,9 +6,10 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"os"
 	"strings"
 	"sync"
+
+	"github.com/kinabcd/loam/gateway"
 )
 
 // ConsoleChannel is a simple stdin/stdout-backed Channel. It exists so a
@@ -24,20 +25,7 @@ type ConsoleChannel struct {
 	out    io.Writer
 
 	mu       sync.Mutex
-	callback func(InboundMessage)
-}
-
-// NewConsoleChannel creates a ConsoleChannel reading from os.Stdin and
-// writing to os.Stdout, with a fixed sender/target identity of "console".
-func NewConsoleChannel(name string) *ConsoleChannel {
-	return NewConsoleChannelIO(name, "console", os.Stdin, os.Stdout)
-}
-
-// NewConsoleChannelIO creates a ConsoleChannel over arbitrary reader/writer,
-// primarily for tests that want to feed input and capture output without a
-// real terminal.
-func NewConsoleChannelIO(name, sender string, in io.Reader, out io.Writer) *ConsoleChannel {
-	return &ConsoleChannel{name: name, sender: sender, in: in, out: out}
+	callback func(gateway.InboundMessage)
 }
 
 func (c *ConsoleChannel) Name() string { return c.name }
@@ -45,7 +33,7 @@ func (c *ConsoleChannel) Name() string { return c.name }
 // Listen starts a goroutine that turns each non-empty line read from in into
 // an InboundMessage attributed to the fixed sender/target identity. It
 // returns immediately; stopping happens when ctx is done or in is exhausted.
-func (c *ConsoleChannel) Listen(ctx context.Context, callback func(InboundMessage)) error {
+func (c *ConsoleChannel) Listen(ctx context.Context, callback func(gateway.InboundMessage)) error {
 	c.mu.Lock()
 	c.callback = callback
 	c.mu.Unlock()
@@ -60,7 +48,7 @@ func (c *ConsoleChannel) Listen(ctx context.Context, callback func(InboundMessag
 			if strings.TrimSpace(line) == "" {
 				continue
 			}
-			callback(InboundMessage{
+			callback(gateway.InboundMessage{
 				ChannelName: c.name,
 				Sender:      c.sender,
 				Target:      c.sender,
@@ -74,7 +62,7 @@ func (c *ConsoleChannel) Listen(ctx context.Context, callback func(InboundMessag
 	return nil
 }
 
-func (c *ConsoleChannel) Send(ctx context.Context, target string, msg OutboundMessage) error {
+func (c *ConsoleChannel) Send(ctx context.Context, target string, msg gateway.OutboundMessage) error {
 	fmt.Fprintf(c.out, "[%s -> %s] %s\n", c.name, target, msg.Content)
 	return nil
 }
@@ -97,7 +85,7 @@ func (c *ConsoleChannel) ClearDraft(ctx context.Context, target, draftID string)
 // Inject feeds a synthetic InboundMessage directly to whatever callback was
 // registered via Listen, bypassing in entirely. Used by tests, and usable
 // interactively from other code driving the same Gateway.
-func (c *ConsoleChannel) Inject(msg InboundMessage) {
+func (c *ConsoleChannel) Inject(msg gateway.InboundMessage) {
 	c.mu.Lock()
 	cb := c.callback
 	c.mu.Unlock()

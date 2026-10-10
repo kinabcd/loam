@@ -1,4 +1,4 @@
-package channels
+package channeltelegram
 
 import (
 	"bytes"
@@ -15,6 +15,8 @@ import (
 	tgmd "github.com/Mad-Pixels/goldmark-tgmd"
 	"github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
+
+	"github.com/kinabcd/loam/gateway"
 )
 
 var tagTelegram = slog.String("tag", "telegram")
@@ -47,7 +49,7 @@ type TelegramChannel struct {
 	allowedChatIDs map[string]struct{}
 
 	bot      *bot.Bot
-	callback func(InboundMessage)
+	callback func(gateway.InboundMessage)
 
 	draftsMu sync.Mutex
 	drafts   map[string]*draftKeepAlive // draftID -> keep-alive loop
@@ -80,7 +82,7 @@ func (c *TelegramChannel) isAllowed(chatID string) bool {
 	return ok
 }
 
-func (c *TelegramChannel) Listen(ctx context.Context, callback func(InboundMessage)) error {
+func (c *TelegramChannel) Listen(ctx context.Context, callback func(gateway.InboundMessage)) error {
 	if c.callback != nil {
 		return fmt.Errorf("channel already listening")
 	}
@@ -95,7 +97,7 @@ func (c *TelegramChannel) Listen(ctx context.Context, callback func(InboundMessa
 	return nil
 }
 
-func (c *TelegramChannel) Send(ctx context.Context, target string, msg OutboundMessage) error {
+func (c *TelegramChannel) Send(ctx context.Context, target string, msg gateway.OutboundMessage) error {
 	chatID, err := parseChatID(target)
 	if err != nil {
 		return err
@@ -297,7 +299,7 @@ func (c *TelegramChannel) handler(ctx context.Context, b *bot.Bot, update *model
 		content = []string{"[empty message]"}
 	}
 
-	inbound := InboundMessage{
+	inbound := gateway.InboundMessage{
 		ChannelName: c.name,
 		Sender:      sender,
 		Target:      chatIDStr,

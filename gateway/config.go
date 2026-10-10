@@ -18,7 +18,7 @@ type GatewayConfig struct {
 
 // ChannelConfig configures a single named channel instance.
 type ChannelConfig struct {
-	Type           string   `json:"type"` // currently only "telegram" or "console"
+	Type           string   `json:"type"` // matched against a ChannelProvider's Name
 	Token          string   `json:"token,omitempty"`
 	AllowedChatIDs []string `json:"allowed_chat_ids,omitempty"`
 }

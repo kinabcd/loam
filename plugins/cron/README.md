@@ -4,7 +4,7 @@
 
 - `HookAgentStart`：agent 啟動時建立該 agent 專屬的 `Scheduler`（背景 goroutine，定時檢查到期的 job）。
 - `HookInboundMessage`：攔截 `/cron` 指令，直接回覆使用者、跳過 agent。
-- `HookNewAgent`：把 `cron_add`／`cron_delete`／`cron_list` 三個工具注入到每次新建的 agent 裡。
+- `HookSessionAgentBuilt`：把 `cron_add`／`cron_delete`／`cron_list` 三個工具注入到每次新建的 agent 裡。
 
 每個 agent 的 cron 工作獨立存放於 `<loam_path>/cron.json`，互不干擾。
 
@@ -45,7 +45,7 @@
 
 ## 3. Agent 工具
 
-`HookNewAgent` 把三個工具注入到每次新建的 `*agent.Agent`：
+`HookSessionAgentBuilt` 把三個工具注入到每次新建的 `*agent.Agent`：
 
 | 工具 | 說明 |
 |---|---|
@@ -71,6 +71,6 @@
 plugins/cron/
   store.go      // CronStore：讀寫 <loam_path>/cron.json（Add/Delete/List/Update/RecomputeAll）
   scheduler.go  // Scheduler：定時 tick、fire（透過 gateway.Agent.Dispatch 送出）
-  plugin.go     // gateway.Plugin：HookAgentStart / HookInboundMessage / HookNewAgent + /cron 指令解析 + agent 工具
+  plugin.go     // gateway.Plugin：HookAgentStart / HookInboundMessage / HookSessionAgentBuilt + /cron 指令解析 + agent 工具
   cron_test.go  // 測試
 ```

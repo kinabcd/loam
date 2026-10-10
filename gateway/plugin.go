@@ -23,14 +23,15 @@ type Plugin struct {
 	// Type, the gateway calls the provider's New to build the instance.
 	ChannelProviders func() []ChannelProvider
 
-	// HookGatewayStart runs once, in Gateway.Run, before any channel's
-	// Listen loop starts. g is the fully assembled Gateway (channels,
-	// agents, and router are all populated by then).
+	// HookGatewayStart runs once, in Gateway.Run, before any agent's
+	// Listen callbacks are registered. g is the fully assembled Gateway
+	// (channels and agents are all populated by then).
 	HookGatewayStart func(ctx context.Context, g *Gateway)
 
-	// HookAgentStart runs once per gateway agent, in Gateway.Run, after
-	// every channel's Listen loop has started. Plugins use it to start
-	// per-agent background work (e.g. the cron Scheduler).
+	// HookAgentStart runs once per gateway agent, in Gateway.Run, after the
+	// agent's Listen callbacks have been registered on its bound channels.
+	// Plugins use it to start per-agent background work (e.g. the cron
+	// Scheduler).
 	HookAgentStart func(ctx context.Context, ga *Agent)
 
 	// HookInboundMessage runs for every inbound message, in Agent.Dispatch,
@@ -39,10 +40,10 @@ type Plugin struct {
 	// short-circuit (e.g. the session-command plugin answers /session here).
 	HookInboundMessage func(ctx context.Context, ga *Agent, msg *InboundMessage) (outMessage string, skip bool)
 
-	// HookNewAgent runs every time a fresh *agent.Agent is built for a
-	// session (Agent.newAgent), just before it is returned. ga is the
-	// gateway agent that owns the session, ag the newly built agent.
-	HookNewAgent func(ga *Agent, ag *agentpkg.Agent)
+	// HookSessionAgentBuilt runs every time a fresh *agent.Agent is built
+	// for a session (Agent.newAgent), just before it is returned. ga is
+	// the gateway agent that owns the session, ag the newly built agent.
+	HookSessionAgentBuilt func(ga *Agent, ag *agentpkg.Agent)
 }
 
 // Plugins is the ordered set of plugins a Gateway runs. All methods skip
@@ -90,10 +91,10 @@ func (ps Plugins) HookInboundMessage(ctx context.Context, ga *Agent, msg *Inboun
 	return "", false
 }
 
-func (ps Plugins) HookNewAgent(ga *Agent, ag *agentpkg.Agent) {
+func (ps Plugins) HookSessionAgentBuilt(ga *Agent, ag *agentpkg.Agent) {
 	for _, p := range ps {
-		if p.HookNewAgent != nil {
-			p.HookNewAgent(ga, ag)
+		if p.HookSessionAgentBuilt != nil {
+			p.HookSessionAgentBuilt(ga, ag)
 		}
 	}
 }

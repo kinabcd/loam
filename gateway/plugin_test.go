@@ -76,7 +76,7 @@ func TestPluginDuplicateProviderType(t *testing.T) {
 	}
 }
 
-func TestPluginHookNewAgentFires(t *testing.T) {
+func TestPluginHookSessionAgentBuiltFires(t *testing.T) {
 	workspace := t.TempDir()
 	loamPath := filepath.Join(workspace, ".loam")
 
@@ -101,7 +101,7 @@ func TestPluginHookNewAgentFires(t *testing.T) {
 		Store:         store,
 		Sessions:      sessions,
 		Plugins: Plugins{&Plugin{
-			HookNewAgent: func(g *Agent, ag *agentpkg.Agent) {
+			HookSessionAgentBuilt: func(g *Agent, ag *agentpkg.Agent) {
 				mu.Lock()
 				gotGa, gotAg = g, ag
 				mu.Unlock()
@@ -117,10 +117,10 @@ func TestPluginHookNewAgentFires(t *testing.T) {
 	mu.Lock()
 	defer mu.Unlock()
 	if gotGa != ga {
-		t.Fatal("HookNewAgent did not receive the gateway agent")
+		t.Fatal("HookSessionAgentBuilt did not receive the gateway agent")
 	}
 	if gotAg != ag {
-		t.Fatal("HookNewAgent did not receive the built agent")
+		t.Fatal("HookSessionAgentBuilt did not receive the built agent")
 	}
 }
 
@@ -135,9 +135,8 @@ func TestPluginHookInboundMessageSkipsAgent(t *testing.T) {
 		},
 	}}
 
-	router := NewRouter(map[string]Channel{"test": ch}, map[string][]*Agent{"test": {ga}})
-	if err := ch.Listen(context.Background(), func(msg InboundMessage) { router.Handle(context.Background(), msg) }); err != nil {
-		t.Fatalf("Listen: %v", err)
+	if err := ga.Start(context.Background()); err != nil {
+		t.Fatalf("Start: %v", err)
 	}
 
 	ch.Inject(InboundMessage{ChannelName: "test", Sender: "tester", Target: "tester", Content: "hi"})
@@ -161,9 +160,8 @@ func TestPluginHookInboundMessageMutatesMessage(t *testing.T) {
 		},
 	}}
 
-	router := NewRouter(map[string]Channel{"test": ch}, map[string][]*Agent{"test": {ga}})
-	if err := ch.Listen(context.Background(), func(msg InboundMessage) { router.Handle(context.Background(), msg) }); err != nil {
-		t.Fatalf("Listen: %v", err)
+	if err := ga.Start(context.Background()); err != nil {
+		t.Fatalf("Start: %v", err)
 	}
 
 	ch.Inject(InboundMessage{ChannelName: "test", Sender: "tester", Target: "tester", Content: "original"})

@@ -45,7 +45,7 @@ func waitFor(t *testing.T, timeout time.Duration, cond func() bool) {
 }
 
 // newTestGatewayAgent builds a minimal *Agent (bypassing GatewayConfig/
-// newGatewayAgent entirely) so router/scheduler tests don't need a real
+// newGatewayAgent entirely) so agent/scheduler tests don't need a real
 // provider config - just a fake model and a scratch workspace.
 func newTestGatewayAgent(t *testing.T, model *fakeModel) *Agent {
 	t.Helper()
@@ -63,7 +63,7 @@ func newTestGatewayAgent(t *testing.T, model *fakeModel) *Agent {
 
 	return &Agent{
 		Name:          "test-agent",
-		Config:        GatewayAgentConfig{Channels: []string{"test"}},
+		Channels:      []string{"test"},
 		Workspace:     workspace,
 		LoamPath:      loamPath,
 		Model:         model,
@@ -74,15 +74,14 @@ func newTestGatewayAgent(t *testing.T, model *fakeModel) *Agent {
 	}
 }
 
-func TestRouterHandleRepliesThroughChannel(t *testing.T) {
+func TestAgentStartListensOnBoundChannels(t *testing.T) {
 	ga := newTestGatewayAgent(t, &fakeModel{reply: "hello there"})
 	out := &syncBuffer{}
 	ch := newFakeConsoleChannel("test", "tester", strings.NewReader(""), out)
 	ga.channelsByName = map[string]Channel{"test": ch}
 
-	router := NewRouter(map[string]Channel{"test": ch}, map[string][]*Agent{"test": {ga}})
-	if err := ch.Listen(context.Background(), func(msg InboundMessage) { router.Handle(context.Background(), msg) }); err != nil {
-		t.Fatalf("Listen: %v", err)
+	if err := ga.Start(context.Background()); err != nil {
+		t.Fatalf("Start: %v", err)
 	}
 
 	ch.Inject(InboundMessage{ChannelName: "test", Sender: "tester", Target: "tester", Content: "hi"})
@@ -90,16 +89,15 @@ func TestRouterHandleRepliesThroughChannel(t *testing.T) {
 	waitFor(t, 2*time.Second, func() bool { return strings.Contains(out.String(), "hello there") })
 }
 
-func TestRouterForwardsMediaToAgent(t *testing.T) {
+func TestAgentStartForwardsMediaToAgent(t *testing.T) {
 	model := &fakeModel{reply: "nice photo"}
 	ga := newTestGatewayAgent(t, model)
 	out := &syncBuffer{}
 	ch := newFakeConsoleChannel("test", "tester", strings.NewReader(""), out)
 	ga.channelsByName = map[string]Channel{"test": ch}
 
-	router := NewRouter(map[string]Channel{"test": ch}, map[string][]*Agent{"test": {ga}})
-	if err := ch.Listen(context.Background(), func(msg InboundMessage) { router.Handle(context.Background(), msg) }); err != nil {
-		t.Fatalf("Listen: %v", err)
+	if err := ga.Start(context.Background()); err != nil {
+		t.Fatalf("Start: %v", err)
 	}
 
 	const imageDataURI = "data:image/jpeg;base64,/9j/fake"
@@ -128,13 +126,12 @@ func TestRouterForwardsMediaToAgent(t *testing.T) {
 	}
 }
 
-func TestRouterDifferentChatsGetIndependentSessions(t *testing.T) {
+func TestAgentStartDifferentChatsGetIndependentSessions(t *testing.T) {
 	ga := newTestGatewayAgent(t, &fakeModel{reply: "ack"})
 	out := &syncBuffer{}
 	ch := newFakeConsoleChannel("test", "tester", strings.NewReader(""), out)
 	ga.channelsByName = map[string]Channel{"test": ch}
-	router := NewRouter(map[string]Channel{"test": ch}, map[string][]*Agent{"test": {ga}})
-	if err := ch.Listen(context.Background(), func(msg InboundMessage) { router.Handle(context.Background(), msg) }); err != nil {
+	if err := ga.Start(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 

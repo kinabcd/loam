@@ -28,9 +28,9 @@ type Plugin struct {
 func NewPlugin() *gateway.Plugin {
 	p := &Plugin{stores: make(map[string]*CronStore)}
 	return &gateway.Plugin{
-		HookAgentStart:     p.hookAgentStart,
-		HookInboundMessage: p.hookInboundMessage,
-		HookNewAgent:       p.hookNewAgent,
+		HookAgentStart:        p.hookAgentStart,
+		HookInboundMessage:    p.hookInboundMessage,
+		HookSessionAgentBuilt: p.hookSessionAgentBuilt,
 	}
 }
 
@@ -74,7 +74,7 @@ func (p *Plugin) hookInboundMessage(ctx context.Context, ga *gateway.Agent, msg 
 	return p.handleCronCommand(ctx, cs, fields), true
 }
 
-func (p *Plugin) hookNewAgent(ga *gateway.Agent, ag *agent.Agent) {
+func (p *Plugin) hookSessionAgentBuilt(ga *gateway.Agent, ag *agent.Agent) {
 	cs := p.storeFor(ga)
 	if cs == nil {
 		return

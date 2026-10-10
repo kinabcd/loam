@@ -26,12 +26,13 @@ import (
 // SessionRouter.
 type Agent struct {
 	Name          string
-	Config        GatewayAgentConfig
+	Channels      []string
 	Workspace     string
 	LoamPath      string
 	Model         provider.LanguageModel
 	ExtraOptions  []goai.Option
 	ContextWindow int
+	MaxSteps      int
 
 	Store    *session.Store
 	Sessions *SessionRouter
@@ -44,12 +45,23 @@ type Agent struct {
 	locks   map[string]*sync.Mutex // "<channel>|<target>" -> serializes that conversation
 
 	// Plugins is the gateway's plugin set, consulted by newAgent to fire
-	// HookNewAgent.
+	// HookSessionAgentBuilt.
 	Plugins Plugins
 }
 
-func (a *Agent) Start(ctx context.Context) {
+// Start registers this agent's Listen callback on every channel it's bound
+// to, then fires the plugins' HookAgentStart (e.g. the cron Scheduler).
+// Each Listen call registers one callback that is removed when ctx is done
+// (see the Channel.Listen contract).
+func (a *Agent) Start(ctx context.Context) error {
+	for _, chName := range a.Channels {
+		ch := a.channelsByName[chName]
+		if err := ch.Listen(ctx, func(msg InboundMessage) { a.Dispatch(ctx, msg) }); err != nil {
+			return fmt.Errorf("channel %q: %w", chName, err)
+		}
+	}
 	a.Plugins.HookAgentStart(ctx, a)
+	return nil
 }
 
 // newAgent builds a fresh *agent.Agent bound to sessionID, wiring up the
@@ -62,7 +74,7 @@ func (a *Agent) newAgent(sessionID string) (*agentpkg.Agent, error) {
 		Model:         a.Model,
 		ExtraOptions:  a.ExtraOptions,
 		ContextWindow: a.ContextWindow,
-		MaxSteps:      a.Config.MaxSteps,
+		MaxSteps:      a.MaxSteps,
 		Plugins: []*agentpkg.Plugin{
 			agentsmd.NewPlugin(a.Workspace),
 			soul.NewPlugin(a.LoamPath),
@@ -78,7 +90,7 @@ func (a *Agent) newAgent(sessionID string) (*agentpkg.Agent, error) {
 	ag.Plugins = append(ag.Plugins,
 		memory.NewPlugin(ag, a.Workspace, a.LoamPath),
 	)
-	a.Plugins.HookNewAgent(a, ag)
+	a.Plugins.HookSessionAgentBuilt(a, ag)
 	return ag, nil
 }
 
@@ -94,9 +106,9 @@ func (a *Agent) conversationLock(channel, target string) *sync.Mutex {
 	return m
 }
 
-// Dispatch handles one inbound message for this agent. Router.Handle calls
-// it for every message arriving on a bound channel; plugins (e.g. the cron
-// Scheduler) call it directly with a synthetic InboundMessage.
+// Dispatch handles one inbound message for this agent. It is the callback
+// registered on each bound channel's Listen; plugins (e.g. the cron
+// Scheduler) also call it directly with a synthetic InboundMessage.
 func (a *Agent) Dispatch(ctx context.Context, msg InboundMessage) {
 	ch := a.channelsByName[msg.ChannelName]
 

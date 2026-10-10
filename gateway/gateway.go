@@ -13,7 +13,6 @@ import (
 type Gateway struct {
 	channelsByName map[string]Channel
 	agents         []*Agent
-	router         *Router
 	plugins        Plugins
 }
 
@@ -48,32 +47,22 @@ func New(cfg *GatewayConfig, plugins ...*Plugin) (*Gateway, error) {
 	}
 
 	var agents []*Agent
-	agentsByChannel := make(map[string][]*Agent)
 	for name, ac := range cfg.Agents {
-		ga, err := newGatewayAgent(name, ac, cfg.Providers, ps)
+		ga, err := newGatewayAgent(name, ac, cfg.Providers, ps, channelsByName)
 		if err != nil {
 			return nil, fmt.Errorf("gateway: agent %q: %w", name, err)
 		}
 		agents = append(agents, ga)
-		for _, chName := range ac.Channels {
-			agentsByChannel[chName] = append(agentsByChannel[chName], ga)
-		}
 	}
 
-	g := &Gateway{
+	return &Gateway{
 		channelsByName: channelsByName,
 		agents:         agents,
-		router:         NewRouter(channelsByName, agentsByChannel),
 		plugins:        ps,
-	}
-	for _, ga := range g.agents {
-		ga.channelsByName = channelsByName
-		ga.locks = make(map[string]*sync.Mutex)
-	}
-	return g, nil
+	}, nil
 }
 
-func newGatewayAgent(name string, ac GatewayAgentConfig, providers map[string]oneshot.ProviderConfig, plugins Plugins) (*Agent, error) {
+func newGatewayAgent(name string, ac GatewayAgentConfig, providers map[string]oneshot.ProviderConfig, plugins Plugins, channelsByName map[string]Channel) (*Agent, error) {
 	providerCfg := oneshot.Config{Providers: providers}
 	p, m, err := providerCfg.Resolve(ac.Model)
 	if err != nil {
@@ -99,16 +88,19 @@ func newGatewayAgent(name string, ac GatewayAgentConfig, providers map[string]on
 	}
 
 	return &Agent{
-		Name:          name,
-		Config:        ac,
-		Workspace:     ac.Workspace,
-		LoamPath:      loamPath,
-		Model:         model,
-		ExtraOptions:  oneshot.BuildExtraOptions(m),
-		ContextWindow: m.ContextWindow,
-		Store:         store,
-		Sessions:      sessions,
-		Plugins:       plugins,
+		Name:           name,
+		Channels:       ac.Channels,
+		Workspace:      ac.Workspace,
+		LoamPath:       loamPath,
+		Model:          model,
+		ExtraOptions:   oneshot.BuildExtraOptions(m),
+		ContextWindow:  m.ContextWindow,
+		MaxSteps:       ac.MaxSteps,
+		Store:          store,
+		Sessions:       sessions,
+		Plugins:        plugins,
+		channelsByName: channelsByName,
+		locks:          make(map[string]*sync.Mutex),
 	}, nil
 }
 
@@ -116,19 +108,16 @@ func (g *Gateway) Agents() []*Agent {
 	return g.agents
 }
 
-// Run blocks until ctx is cancelled. Per-agent startup (e.g. the cron
-// Scheduler) happens in each agent's Start, which fires the plugins'
-// HookAgentStart.
+// Run blocks until ctx is cancelled. Each agent's Start registers its
+// Listen callbacks on the channels it's bound to and fires the plugins'
+// HookAgentStart (e.g. the cron Scheduler).
 func (g *Gateway) Run(ctx context.Context) error {
 	g.plugins.HookGatewayStart(ctx, g)
 
-	for name, ch := range g.channelsByName {
-		if err := ch.Listen(ctx, func(msg InboundMessage) { g.router.Handle(ctx, msg) }); err != nil {
-			return fmt.Errorf("gateway: channel %q: %w", name, err)
-		}
-	}
 	for _, ga := range g.agents {
-		ga.Start(ctx)
+		if err := ga.Start(ctx); err != nil {
+			return fmt.Errorf("gateway: agent %q: %w", ga.Name, err)
+		}
 	}
 
 	<-ctx.Done()

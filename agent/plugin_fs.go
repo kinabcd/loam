@@ -15,9 +15,8 @@ import (
 	"github.com/zendev-sh/goai"
 )
 
-// NewFsPlugin returns a Plugin exposing the "read", "write" and "edit" tools
-// (see spec 5), all rooted at workingDir and auto-executed with no
-// confirmation.
+// NewFsPlugin returns a Plugin exposing the "read", "write" and "edit" tools,
+// all rooted at workingDir and auto-executed with no confirmation.
 func NewFsPlugin(workingDir string) *Plugin {
 	return &Plugin{
 		Tools: func() []goai.Tool {

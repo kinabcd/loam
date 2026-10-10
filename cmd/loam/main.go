@@ -37,7 +37,7 @@ func main() {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer cancel()
 	// --gateway must be the very first argument; it switches to an entirely
-	// different flag set and run mode (see specs/gateway.md 8).
+	// different flag set and run mode.
 	if len(os.Args) > 1 && os.Args[1] == "--gateway" {
 		runGateway(ctx, os.Args[2:])
 		return

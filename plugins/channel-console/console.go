@@ -14,10 +14,7 @@ import (
 
 // ConsoleChannel is a simple stdin/stdout-backed Channel. It exists so a
 // gateway.Gateway can be exercised end-to-end - manually, or from tests via
-// Inject - without a real messaging provider (see specs/gateway.md: "驗證方面
-// 可以先用 mock channel 來驗證"). It implements TypingIndicator and
-// DraftSender too, so the router's streaming path (see specs/gateway.md 6.1)
-// can be observed as plain text on stdout.
+// Inject - without a real messaging provider.
 type ConsoleChannel struct {
 	name   string
 	sender string // fixed identity attributed to lines typed at the terminal
@@ -67,9 +64,9 @@ func (c *ConsoleChannel) Send(ctx context.Context, target string, msg gateway.Ou
 	return nil
 }
 
-func (c *ConsoleChannel) SendTyping(ctx context.Context, target string) error {
+func (c *ConsoleChannel) SendTyping(ctx context.Context, target string) (func(), error) {
 	slog.Debug("console typing", "channel", c.name, "target", target)
-	return nil
+	return func() {}, nil
 }
 
 func (c *ConsoleChannel) SendDraft(ctx context.Context, target, draftID, text string) error {

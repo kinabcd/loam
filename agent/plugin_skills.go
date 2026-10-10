@@ -22,9 +22,8 @@ type skillsPlugin struct {
 }
 
 // NewSkillsPlugin scans <loamPath>/skills and <workspace>/.agents/skills for
-// SKILL.md-described skills (see spec 5). The result is the union of both
-// directories; when the same skill name exists in both, the
-// <workspace>/.agents/skills version wins.
+// SKILL.md-described skills. The result is the union of both directories; on
+// name collisions, the workspace version wins.
 func NewSkillsPlugin(workspace, loamPath string) *Plugin {
 	sp := &skillsPlugin{
 		dirs: []string{

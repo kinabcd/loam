@@ -20,52 +20,35 @@ type Plugin struct {
 	// transform or augment the outgoing message list.
 	HookBuildMessages func(ctx context.Context, messages Messages) Messages
 
-	// HookBeforeChat runs before a chat request is sent. If it returns skip=true,
-	// the returned string is used as the response and the chat call is
-	// skipped. If skip=false, the string is ignored and the chat request
-	// proceeds.
+	// HookBeforeChat runs before a chat request is sent. If it returns
+	// skip=true, the returned string is used as the response and the chat
+	// call is skipped; if skip=false, the string is ignored.
 	HookBeforeChat func(ctx context.Context, messages Messages) (response string, skip bool)
 
 	// HookStreamEvent runs for each StreamEvent emitted while a chat request
 	// is in flight. Setting this on any plugin makes Process drive the model
-	// through the streaming path (goai.StreamText) instead of a single
-	// blocking goai.GenerateText call.
+	// through the streaming path instead of a single blocking call.
 	HookStreamEvent func(ctx context.Context, ev StreamEvent)
 
-	// HookToolCall runs right before each tool executes (goai's
-	// OnToolCallStart), on both the streaming and non-streaming paths. It is
-	// the user-facing counterpart of the "using tool" debug log: a channel
-	// plugin (e.g. the gateway's Telegram reply plugin) can use it to show
-	// the user which tool the agent is about to run. info carries the tool
-	// name, its raw JSON input, the step, and the provider-assigned call ID.
+	// HookToolCall runs right before each tool executes, on both the
+	// streaming and non-streaming paths. It is the user-facing counterpart
+	// of the "using tool" debug log.
 	HookToolCall func(ctx context.Context, info goai.ToolCallStartInfo)
 
-	// HookStepFinish runs after each generation step completes (goai's
-	// OnStepFinish), on both the streaming and non-streaming paths. It fires
-	// after the LLM call for the step returns and BEFORE that step's tool
-	// calls execute, so step.ToolResults is always empty (see goai's
-	// WithOnStepFinish docs); step carries the step number, the step's text
-	// and reasoning, the tool calls requested, the finish reason, and usage.
+	// HookStepFinish runs after each generation step completes, on both the
+	// streaming and non-streaming paths. It fires after the LLM call returns
+	// and BEFORE that step's tool calls execute.
 	HookStepFinish func(ctx context.Context, step goai.StepResult)
 
-	// HookAnswer runs as soon as the model's answer is appended to the
-	// session - before compaction, summary generation, persistence, and
-	// HookAfterChat run. Plugins that want to react to the answer as fast as
-	// possible (e.g. sending a reply to a channel before a slow HookAfterChat
-	// runs) should use this instead of HookAfterChat.
+	// HookAnswer runs as soon as the model's answer is appended - before
+	// compaction, summary generation, persistence, and HookAfterChat run.
+	// Use this to react to the answer as fast as possible.
 	HookAnswer func(ctx context.Context, result *goai.TextResult)
 
-	// HookAfterChat runs after a chat turn completes. messages is this turn's
-	// full message list (whatever HookBuildMessages seeded, plus the user's
-	// message and the model's response) - Process holds no session state of
-	// its own, so this is the only way a plugin sees the up-to-date history
-	// (e.g. SessionPlugin persists it; MemoryPlugin snapshots it for its
-	// flush sub-agent). skipPersist mirrors Agent.skipPersist: it is true
-	// when this Process call ran entirely in-memory (no compaction, no
-	// summary, no Store.Save) - currently only true inside MemoryPlugin's
-	// own flush sub-agent. Plugins that spawn their own sub-agent calls (as
-	// MemoryPlugin does) should check skipPersist and return early to avoid
-	// recursing into another flush.
+	// HookAfterChat runs after a chat turn completes.
+	//
+	// - skipPersist: true when this Process call ran entirely in-memory, so
+	//   plugins that spawn sub-agents should check it and return early.
 	HookAfterChat func(ctx context.Context, messages Messages, result *goai.TextResult, skipPersist bool)
 }
 
@@ -124,9 +107,8 @@ func (ps Plugins) ToolCall(ctx context.Context, info goai.ToolCallStartInfo) {
 }
 
 // StepFinish runs every plugin's HookStepFinish in order, after each
-// generation step completes (goai's OnStepFinish). Plugins with no
-// HookStepFinish set are skipped, so calling this when none are interested
-// is a no-op.
+// generation step completes. Plugins with no HookStepFinish set are skipped,
+// so calling this when none are interested is a no-op.
 func (ps Plugins) StepFinish(ctx context.Context, step goai.StepResult) {
 	for _, p := range ps {
 		if p.HookStepFinish != nil {

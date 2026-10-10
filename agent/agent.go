@@ -13,7 +13,7 @@ import (
 )
 
 // DefaultContextWindow is applied to Agent.ContextWindow when the caller
-// does not set it; it feeds MemoryPlugin's flush threshold (see spec 5).
+// does not set it; it feeds MemoryPlugin's flush threshold.
 const DefaultContextWindow = 64000
 
 // DefaultMaxSteps is used for Agent.MaxSteps when the caller does not set it.
@@ -21,26 +21,22 @@ const DefaultMaxSteps = 100
 
 // Agent ties a model and a set of plugins together into a single
 // conversational turn (Process). It holds no session/persistence state of
-// its own - that is entirely SessionPlugin's job; Process only ever works
-// with a Messages slice it creates and discards locally for the duration of
-// one call. See spec 4.
+// its own - that is entirely SessionPlugin's job.
 type Agent struct {
 	Name          string
 	Workspace     string
 	LoamPath      string
 	Model         provider.LanguageModel
-	ExtraOptions  []goai.Option // generation params explicitly set in config (see 6.5)
-	ContextWindow int           // > 0 always; defaulted in New (see 4.2)
+	ExtraOptions  []goai.Option // generation params explicitly set in config
+	ContextWindow int           // > 0 always; defaulted in New
 	Plugins       Plugins
 	MaxSteps      int
 
 	skipPersist bool
 }
 
-// AgentConfig is the input to New. Workspace/LoamPath are already resolved
-// absolute paths, Model/ExtraOptions/ContextWindow are already the result of
-// BuildModel/BuildExtraOptions (see 6.4, 6.5); New does not re-read any
-// config file or environment variable.
+// AgentConfig is the input to New. All fields are already resolved by the
+// caller; New does not re-read any config file or environment variable.
 type AgentConfig struct {
 	Name          string
 	Workspace     string
@@ -50,13 +46,9 @@ type AgentConfig struct {
 	ContextWindow int
 	Plugins       Plugins
 	MaxSteps      int
-	// SkipPersist, when true, is passed to every HookAfterChat plugin so
-	// state-persisting ones (e.g. SessionPlugin) skip saving to disk,
-	// Session Summary and compaction. Used by MemoryPlugin's flush sub-agent
-	// (see plugin_memory.go), which seeds its own Process call with a
-	// snapshot of the real turn's messages for context but must never write
-	// that back anywhere - it has no SessionPlugin of its own, and
-	// SkipPersist is a second, explicit guard against ever adding one.
+	// SkipPersist, when true, tells HookAfterChat plugins to skip persisting
+	// to disk (Session Summary, compaction, Store.Save). Set by
+	// MemoryPlugin's flush sub-agent so it never writes back.
 	SkipPersist bool
 }
 
@@ -86,7 +78,7 @@ func New(cfg AgentConfig) (*Agent, error) {
 }
 
 // StreamEvent is a single delta emitted while a Process call is running with
-// a plugin's HookStreamEvent set (see spec 7.3's per-line `type` values).
+// a plugin's HookStreamEvent set.
 type StreamEvent struct {
 	Type         string
 	Step         int
@@ -100,12 +92,9 @@ type StreamEvent struct {
 	Usage        provider.Usage  // step_finish
 }
 
-// Process runs one conversational turn: builds the system prompt and tool
-// set from all Plugins, appends the user's message (with any attachments),
-// calls the model (directly, or via the stream sink path), appends the
-// response, and runs AfterChat hooks - passing a.skipPersist through so a
-// plugin that persists state (e.g. SessionPlugin) can skip doing so for a
-// flush sub-agent. See spec 4.
+// Process runs one conversational turn: builds the prompt and tool set from
+// all Plugins, appends the user's message, calls the model, appends the
+// response, and runs the AfterChat hooks.
 func (a *Agent) Process(ctx context.Context, userInput string, attachments ...Attachment) (*goai.TextResult, error) {
 
 	// messages exists only for the duration of this call - it's a plain
@@ -187,17 +176,9 @@ func (a *Agent) Process(ctx context.Context, userInput string, attachments ...At
 	return result, nil
 }
 
-// stashImageToolResult runs right after every tool call (see
-// goai.WithOnAfterToolExecute) so a tool that read an image - namely "read"
-// (plugin_fs.go), which returns one as a "data:image/...;base64,..." string
-// instead of erroring - doesn't leave that raw base64 sitting in the
-// tool-result text: that text becomes part of the model request and the
-// persisted session history on every future turn, and providers never treat
-// PartToolResult content as an image anyway (see promoteImageToolResults),
-// so keeping it there just doubles context size for nothing. It stashes the
-// real data URI in pendingImages, keyed by ToolCallID, for
-// promoteImageToolResults to pick up, and replaces the text the model/
-// history actually sees with a short placeholder.
+// stashImageToolResult runs after every tool call. When a tool returns an
+// image as a data: URI, it stashes the URI in pendingImages (keyed by
+// ToolCallID) and replaces the tool-result text with a short placeholder.
 func stashImageToolResult(info goai.AfterToolExecuteInfo, mu *sync.Mutex, pendingImages map[string]string) goai.AfterToolExecuteResult {
 	if info.Error != nil || !isImageDataURI(info.Output) {
 		return goai.AfterToolExecuteResult{}
@@ -213,18 +194,9 @@ func stashImageToolResult(info goai.AfterToolExecuteInfo, mu *sync.Mutex, pendin
 	}
 }
 
-// promoteImageToolResults runs before each step 2+ model call (see
-// goai.WithOnBeforeStep) so the image stashImageToolResult stashed actually
-// gets seen: it follows the (now placeholder-text) tool-result with a
-// synthetic user message carrying a real PartImage, the only shape
-// providers actually serialize as an image (see the openai-compat message
-// converter's `hasImage && msg.Role == RoleUser` branch).
-//
-// Draining pendingImages as each entry is used keeps this idempotent across
-// the remaining steps of the same Process call - the map itself is
-// call-scoped (see Process), so an older, already-promoted tool-result from
-// a previous turn's persisted history is never a key in it and is never
-// touched here.
+// promoteImageToolResults runs before each step 2+ model call. It follows a
+// placeholder tool-result with a synthetic user message carrying a real
+// PartImage, the only shape providers serialize as an image.
 func promoteImageToolResults(info goai.BeforeStepInfo, mu *sync.Mutex, pendingImages map[string]string) goai.BeforeStepResult {
 	mu.Lock()
 	defer mu.Unlock()
@@ -261,7 +233,7 @@ func isImageDataURI(s string) bool {
 
 // processStream drives goai.StreamText, forwarding text/thinking chunks and
 // tool/step hook events to sink as they occur, then returns the same
-// *goai.TextResult shape GenerateText would have produced (see spec 3.1).
+// *goai.TextResult shape GenerateText would have produced.
 func (a *Agent) processStream(ctx context.Context, opts []goai.Option, sink func(StreamEvent)) (*goai.TextResult, error) {
 	opts = append(opts,
 		goai.WithOnToolCallStart(func(info goai.ToolCallStartInfo) {

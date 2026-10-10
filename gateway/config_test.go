@@ -82,5 +82,5 @@ func TestGatewayConfigValidateNoChannels(t *testing.T) {
 }
 
 // sanity check that GatewayConfig.Providers really is the same type as
-// oneshot.Config.Providers (see specs/gateway.md 4: "直接重用").
+// oneshot.Config.Providers.
 var _ map[string]oneshot.ProviderConfig = GatewayConfig{}.Providers

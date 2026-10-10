@@ -2,15 +2,13 @@ package gateway
 
 import (
 	"context"
+
+	agentpkg "github.com/kinabcd/loam/agent"
 )
 
-// ChannelProvider builds Channel instances of one type. A provider's Name
-// matches the "type" field of a ChannelConfig in gateway.json; the gateway
-// calls New with the channel's key and its config to build the instance
-// (see specs/gateway.md 8).
 type ChannelProvider interface {
-	// Name returns the channel type this provider handles (gateway.json "type").
-	Name() string
+	// Type returns the channel type this provider handles (gateway.json "type").
+	Type() string
 
 	// New builds a Channel from cc. name is the channel's key in
 	// gateway.json and should become the channel's Name.
@@ -22,21 +20,34 @@ type ChannelProvider interface {
 type Plugin struct {
 	// ChannelProviders returns the channel providers this plugin offers.
 	// For each channel in gateway.json whose "type" matches a provider's
-	// Name, the gateway calls the provider's New to build the instance.
+	// Type, the gateway calls the provider's New to build the instance.
 	ChannelProviders func() []ChannelProvider
 
 	// HookGatewayStart runs once, in Gateway.Run, before any channel's
 	// Listen loop starts. g is the fully assembled Gateway (channels,
 	// agents, and router are all populated by then).
 	HookGatewayStart func(ctx context.Context, g *Gateway)
+
+	// HookAgentStart runs once per gateway agent, in Gateway.Run, after
+	// every channel's Listen loop has started. Plugins use it to start
+	// per-agent background work (e.g. the cron Scheduler).
+	HookAgentStart func(ctx context.Context, ga *Agent)
+
+	// HookInboundMessage runs for every inbound message, in Agent.Dispatch,
+	// after the conversation lock is taken and before any /session handling.
+	// A plugin may mutate *msg in place and return skip=true to short-circuit.
+	HookInboundMessage func(ctx context.Context, ga *Agent, msg *InboundMessage) (outMessage string, skip bool)
+
+	// HookNewAgent runs every time a fresh *agent.Agent is built for a
+	// session (Agent.newAgent), just before it is returned. ga is the
+	// gateway agent that owns the session, ag the newly built agent.
+	HookNewAgent func(ga *Agent, ag *agentpkg.Agent)
 }
 
-// Plugins is the ordered set of plugins a Gateway runs. All methods iterate
-// in slice order and skip nil hooks, so a plugin may leave any field unset.
+// Plugins is the ordered set of plugins a Gateway runs. All methods skip
+// nil hooks, so a plugin may leave any field unset.
 type Plugins []*Plugin
 
-// ChannelProviders returns the combined provider set of all plugins, in
-// plugin order.
 func (ps Plugins) ChannelProviders() []ChannelProvider {
 	var out []ChannelProvider
 	for _, p := range ps {
@@ -47,13 +58,41 @@ func (ps Plugins) ChannelProviders() []ChannelProvider {
 	return out
 }
 
-// HookGatewayStart runs every plugin's HookGatewayStart in order. Plugins
-// with no HookGatewayStart set are skipped, so calling this when none are
-// interested is a no-op.
 func (ps Plugins) HookGatewayStart(ctx context.Context, g *Gateway) {
 	for _, p := range ps {
 		if p.HookGatewayStart != nil {
 			p.HookGatewayStart(ctx, g)
+		}
+	}
+}
+
+func (ps Plugins) HookAgentStart(ctx context.Context, ga *Agent) {
+	for _, p := range ps {
+		if p.HookAgentStart != nil {
+			p.HookAgentStart(ctx, ga)
+		}
+	}
+}
+
+// HookInboundMessage passes the same *InboundMessage through every plugin in
+// order so plugins can mutate it. It stops at the first plugin that returns
+// skip=true and reports that plugin's outMessage; otherwise skip=false.
+func (ps Plugins) HookInboundMessage(ctx context.Context, ga *Agent, msg *InboundMessage) (outMessage string, skip bool) {
+	for _, p := range ps {
+		if p.HookInboundMessage == nil {
+			continue
+		}
+		if out, skip := p.HookInboundMessage(ctx, ga, msg); skip {
+			return out, true
+		}
+	}
+	return "", false
+}
+
+func (ps Plugins) HookNewAgent(ga *Agent, ag *agentpkg.Agent) {
+	for _, p := range ps {
+		if p.HookNewAgent != nil {
+			p.HookNewAgent(ga, ag)
 		}
 	}
 }

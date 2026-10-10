@@ -4,71 +4,12 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
-	"time"
+	"sync"
 
-	"github.com/zendev-sh/goai"
-	"github.com/zendev-sh/goai/provider"
-
-	agentpkg "github.com/kinabcd/loam/agent"
 	"github.com/kinabcd/loam/oneshot"
 	"github.com/kinabcd/loam/plugins/session"
 )
 
-// defaultCronInterval is how often each Agent's Scheduler checks for due
-// cron jobs (see specs/gateway.md 7.2).
-const defaultCronInterval = 20 * time.Second
-
-// Agent is the runtime wrapper around one gateway.json agent entry: its
-// resolved model, the channels it's bound to, and its own Store,
-// SessionRouter, CronStore and Scheduler (see specs/gateway.md 2, 8).
-type Agent struct {
-	Name          string
-	Config        GatewayAgentConfig
-	Workspace     string
-	LoamPath      string
-	Model         provider.LanguageModel
-	ExtraOptions  []goai.Option
-	ContextWindow int
-
-	Store     *session.Store
-	Sessions  *SessionRouter
-	Cron      *CronStore
-	Scheduler *Scheduler
-}
-
-// newAgent builds a fresh *agent.Agent bound to sessionID, wiring up the
-// same plugin set oneshot.Run uses for the CLI, plus the cron tools (see
-// specs/gateway.md 6 step 3).
-func (a *Agent) newAgent(sessionID string) (*agentpkg.Agent, error) {
-	ag, err := agentpkg.New(agentpkg.AgentConfig{
-		Name:          a.Name,
-		Workspace:     a.Workspace,
-		LoamPath:      a.LoamPath,
-		Model:         a.Model,
-		ExtraOptions:  a.ExtraOptions,
-		ContextWindow: a.ContextWindow,
-		MaxSteps:      a.Config.MaxSteps,
-		Plugins: []*agentpkg.Plugin{
-			agentpkg.NewAgentsMdPlugin(a.Workspace),
-			agentpkg.NewSoulPlugin(a.LoamPath),
-			agentpkg.NewSkillsPlugin(a.Workspace, a.LoamPath),
-			agentpkg.NewExecPlugin(a.Workspace),
-			agentpkg.NewFsPlugin(a.Workspace),
-			NewCronPlugin(a.Cron),
-			a.Store.NewPlugin(sessionID, a.ContextWindow/2, a.Model),
-		},
-	})
-	if err != nil {
-		return nil, err
-	}
-	ag.Plugins = append(ag.Plugins,
-		agentpkg.NewMemoryPlugin(ag, a.Workspace, a.LoamPath),
-	)
-	return ag, nil
-}
-
-// Gateway owns every configured channel instance and agent, and runs until
-// its context is cancelled (see specs/gateway.md 8).
 type Gateway struct {
 	channelsByName map[string]Channel
 	agents         []*Agent
@@ -76,18 +17,18 @@ type Gateway struct {
 	plugins        Plugins
 }
 
-// New builds a Gateway from cfg. It validates the configuration (fail-fast,
-// see specs/gateway.md 4), constructs every channel instance via the
-// plugins' ChannelProviders, and assembles one *Agent per configured agent.
+// New builds a Gateway from cfg. It validates the configuration (fail-fast),
+// constructs every channel instance via the plugins' ChannelProviders, and
+// assembles one *Agent per configured agent.
 func New(cfg *GatewayConfig, plugins ...*Plugin) (*Gateway, error) {
 	ps := Plugins(plugins)
 	providers := ps.ChannelProviders()
 	providerByName := make(map[string]ChannelProvider, len(providers))
 	for _, p := range providers {
-		if _, dup := providerByName[p.Name()]; dup {
-			return nil, fmt.Errorf("gateway: duplicate channel provider %q", p.Name())
+		if _, dup := providerByName[p.Type()]; dup {
+			return nil, fmt.Errorf("gateway: duplicate channel provider %q", p.Type())
 		}
-		providerByName[p.Name()] = p
+		providerByName[p.Type()] = p
 	}
 	if err := cfg.Validate(); err != nil {
 		return nil, err
@@ -109,28 +50,30 @@ func New(cfg *GatewayConfig, plugins ...*Plugin) (*Gateway, error) {
 	var agents []*Agent
 	agentsByChannel := make(map[string][]*Agent)
 	for name, ac := range cfg.Agents {
-		ga, err := newGatewayAgent(name, ac, cfg.Providers)
+		ga, err := newGatewayAgent(name, ac, cfg.Providers, ps)
 		if err != nil {
 			return nil, fmt.Errorf("gateway: agent %q: %w", name, err)
 		}
-
-		ga.Scheduler = NewScheduler(ga, channelsByName, defaultCronInterval)
-
 		agents = append(agents, ga)
 		for _, chName := range ac.Channels {
 			agentsByChannel[chName] = append(agentsByChannel[chName], ga)
 		}
 	}
 
-	return &Gateway{
+	g := &Gateway{
 		channelsByName: channelsByName,
 		agents:         agents,
 		router:         NewRouter(channelsByName, agentsByChannel),
 		plugins:        ps,
-	}, nil
+	}
+	for _, ga := range g.agents {
+		ga.channelsByName = channelsByName
+		ga.locks = make(map[string]*sync.Mutex)
+	}
+	return g, nil
 }
 
-func newGatewayAgent(name string, ac GatewayAgentConfig, providers map[string]oneshot.ProviderConfig) (*Agent, error) {
+func newGatewayAgent(name string, ac GatewayAgentConfig, providers map[string]oneshot.ProviderConfig, plugins Plugins) (*Agent, error) {
 	providerCfg := oneshot.Config{Providers: providers}
 	p, m, err := providerCfg.Resolve(ac.Model)
 	if err != nil {
@@ -154,10 +97,6 @@ func newGatewayAgent(name string, ac GatewayAgentConfig, providers map[string]on
 	if err != nil {
 		return nil, err
 	}
-	cronStore, err := NewCronStore(loamPath)
-	if err != nil {
-		return nil, err
-	}
 
 	return &Agent{
 		Name:          name,
@@ -169,12 +108,17 @@ func newGatewayAgent(name string, ac GatewayAgentConfig, providers map[string]on
 		ContextWindow: m.ContextWindow,
 		Store:         store,
 		Sessions:      sessions,
-		Cron:          cronStore,
+		Plugins:       plugins,
 	}, nil
 }
 
-// Run starts every channel's Listen loop and every agent's cron Scheduler,
-// then blocks until ctx is cancelled.
+func (g *Gateway) Agents() []*Agent {
+	return g.agents
+}
+
+// Run blocks until ctx is cancelled. Per-agent startup (e.g. the cron
+// Scheduler) happens in each agent's Start, which fires the plugins'
+// HookAgentStart.
 func (g *Gateway) Run(ctx context.Context) error {
 	g.plugins.HookGatewayStart(ctx, g)
 
@@ -184,7 +128,7 @@ func (g *Gateway) Run(ctx context.Context) error {
 		}
 	}
 	for _, ga := range g.agents {
-		go ga.Scheduler.Run(ctx)
+		ga.Start(ctx)
 	}
 
 	<-ctx.Done()

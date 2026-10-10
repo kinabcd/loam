@@ -65,7 +65,9 @@ func (c *fakeConsoleChannel) Send(ctx context.Context, target string, msg Outbou
 	return nil
 }
 
-func (c *fakeConsoleChannel) SendTyping(ctx context.Context, target string) error { return nil }
+func (c *fakeConsoleChannel) SendTyping(ctx context.Context, target string) (func(), error) {
+	return func() {}, nil
+}
 
 func (c *fakeConsoleChannel) SendDraft(ctx context.Context, target, draftID, text string) error {
 	fmt.Fprintf(c.out, "\r[%s -> %s draft %s] %s", c.name, target, draftID, text)
@@ -91,7 +93,7 @@ func (c *fakeConsoleChannel) Inject(msg InboundMessage) {
 // for tests that exercise the provider-based channel construction path.
 type fakeConsoleProvider struct{}
 
-func (fakeConsoleProvider) Name() string { return "console" }
+func (fakeConsoleProvider) Type() string { return "console" }
 
 func (fakeConsoleProvider) New(name string, cc ChannelConfig) (Channel, error) {
 	return newFakeConsoleChannel(name, "console", strings.NewReader(""), io.Discard), nil

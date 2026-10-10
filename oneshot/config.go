@@ -14,14 +14,14 @@ import (
 	"github.com/zendev-sh/goai/provider/openai"
 )
 
-// Config is the top-level shape of <config_dir>/config.json (see spec 6.2).
+// Config is the top-level shape of <config_dir>/config.json.
 type Config struct {
 	Model     string                    `json:"model"`
 	MaxSteps  int                       `json:"max_steps"`
 	Providers map[string]ProviderConfig `json:"providers"`
 }
 
-// ProviderConfig configures a single named provider entry (see spec 6.4).
+// ProviderConfig configures a single named provider entry.
 type ProviderConfig struct {
 	Type    string                 `json:"type"`
 	BaseURL string                 `json:"base_url"`
@@ -29,7 +29,7 @@ type ProviderConfig struct {
 	Models  map[string]ModelConfig `json:"models"`
 }
 
-// ModelConfig configures a single named model under a provider (see spec 6.4).
+// ModelConfig configures a single named model under a provider.
 type ModelConfig struct {
 	ID              string          `json:"id"`
 	Temperature     *float64        `json:"temperature,omitempty"`
@@ -85,7 +85,7 @@ func (c *Config) Resolve(modelOverride string) (ProviderConfig, ModelConfig, err
 }
 
 // BuildModel constructs the goai provider.LanguageModel for p, using modelID
-// as the actual model identifier sent to the provider (see spec 6.4).
+// as the actual model identifier sent to the provider.
 func BuildModel(p ProviderConfig, modelID string) (provider.LanguageModel, error) {
 	switch p.Type {
 	case "anthropic":
@@ -149,7 +149,7 @@ func compatOpts(p ProviderConfig) []compat.Option {
 }
 
 // BuildExtraOptions converts the generation-parameter fields of m into
-// goai.Option values, one per explicitly-set field (see spec 6.5). Unset
+// goai.Option values, one per explicitly-set field. Unset
 // fields contribute nothing, leaving the LLM server's own defaults in effect.
 func BuildExtraOptions(m ModelConfig) []goai.Option {
 	var opts []goai.Option

@@ -10,11 +10,8 @@ import (
 	"github.com/zendev-sh/goai/provider"
 )
 
-// Attachment is a multi-modal input to be turned into a provider.Part when
-// the round's user message is built - either a @file reference parsed from
-// CLI arguments (see spec 7.6), or inbound channel media that already
-// arrived as a data: URI (see AttachmentFromDataURI). Exactly one of Path or
-// DataURI is set; toPart reads Path lazily, or uses DataURI as-is.
+// Attachment is a multi-modal input turned into a provider.Part when the
+// round's user message is built. Exactly one of Path or DataURI is set.
 type Attachment struct {
 	Path      string
 	DataURI   string // pre-built "data:<mediatype>;base64,..."; takes priority over Path when set
@@ -23,11 +20,8 @@ type Attachment struct {
 }
 
 // AttachmentFromDataURI builds an Attachment from a data: URI that's already
-// been base64-encoded by the caller (e.g. the telegram channel plugin's
-// LocalImageAsBase64 for a Telegram photo, resized before encoding). Unlike
-// ParseAttachment, this
-// skips the file-read step entirely, so it works even if the source file has
-// since been deleted.
+// been base64-encoded by the caller. Unlike ParseAttachment, it skips the
+// file-read step, so it works even if the source file has since been deleted.
 func AttachmentFromDataURI(dataURI, mediaType string) Attachment {
 	kind := attachmentKindFile
 	if strings.HasPrefix(mediaType, "image/") {
@@ -60,13 +54,8 @@ var audioExtensions = map[string]string{
 }
 
 // ParseArgs splits CLI positional arguments into a text prompt and a list of
-// @file attachments (see spec 7.6). Arguments beginning with "@" are treated
-// as attachments (the rest of the argument, verbatim, is the file path);
-// everything else is joined with spaces, in order, to form userInput.
-//
-// Each attachment is validated eagerly (extension recognized, file exists,
-// readable, not a directory) so that CLI callers can fail fast before any
-// LLM call is made.
+// @file attachments. Arguments beginning with "@" are treated as attachments
+// (the rest of the argument, verbatim, is the file path); the rest form the prompt.
 func ParseArgs(args []string) (userInput string, attachments []Attachment, err error) {
 	var textParts []string
 	for _, arg := range args {
@@ -109,8 +98,8 @@ func ParseAttachment(path string) (Attachment, error) {
 	return Attachment{Path: path, MediaType: mediaType, Kind: kind}, nil
 }
 
-// toPart builds the attachment's corresponding multi-modal provider.Part
-// (see spec 3.1 / 7.6), reading the attachment's file contents unless
+// toPart builds the attachment's corresponding multi-modal provider.Part,
+// reading the attachment's file contents unless
 // DataURI was already provided.
 func (a Attachment) toPart() (provider.Part, error) {
 	dataURI := a.DataURI

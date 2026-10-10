@@ -60,10 +60,6 @@ func newTestGatewayAgent(t *testing.T, model *fakeModel) *Agent {
 	if err != nil {
 		t.Fatalf("NewSessionRouter: %v", err)
 	}
-	cronStore, err := NewCronStore(loamPath)
-	if err != nil {
-		t.Fatalf("NewCronStore: %v", err)
-	}
 
 	return &Agent{
 		Name:          "test-agent",
@@ -74,7 +70,7 @@ func newTestGatewayAgent(t *testing.T, model *fakeModel) *Agent {
 		ContextWindow: 64000,
 		Store:         store,
 		Sessions:      sessions,
-		Cron:          cronStore,
+		locks:         make(map[string]*sync.Mutex),
 	}
 }
 
@@ -82,6 +78,7 @@ func TestRouterHandleRepliesThroughChannel(t *testing.T) {
 	ga := newTestGatewayAgent(t, &fakeModel{reply: "hello there"})
 	out := &syncBuffer{}
 	ch := newFakeConsoleChannel("test", "tester", strings.NewReader(""), out)
+	ga.channelsByName = map[string]Channel{"test": ch}
 
 	router := NewRouter(map[string]Channel{"test": ch}, map[string][]*Agent{"test": {ga}})
 	if err := ch.Listen(context.Background(), func(msg InboundMessage) { router.Handle(context.Background(), msg) }); err != nil {
@@ -97,6 +94,7 @@ func TestRouterSessionCommandStatusAndSwitch(t *testing.T) {
 	ga := newTestGatewayAgent(t, &fakeModel{reply: "ack"})
 	out := &syncBuffer{}
 	ch := newFakeConsoleChannel("test", "tester", strings.NewReader(""), out)
+	ga.channelsByName = map[string]Channel{"test": ch}
 	router := NewRouter(map[string]Channel{"test": ch}, map[string][]*Agent{"test": {ga}})
 	if err := ch.Listen(context.Background(), func(msg InboundMessage) { router.Handle(context.Background(), msg) }); err != nil {
 		t.Fatal(err)
@@ -139,6 +137,7 @@ func TestRouterForwardsMediaToAgent(t *testing.T) {
 	ga := newTestGatewayAgent(t, model)
 	out := &syncBuffer{}
 	ch := newFakeConsoleChannel("test", "tester", strings.NewReader(""), out)
+	ga.channelsByName = map[string]Channel{"test": ch}
 
 	router := NewRouter(map[string]Channel{"test": ch}, map[string][]*Agent{"test": {ga}})
 	if err := ch.Listen(context.Background(), func(msg InboundMessage) { router.Handle(context.Background(), msg) }); err != nil {
@@ -175,6 +174,7 @@ func TestRouterDifferentChatsGetIndependentSessions(t *testing.T) {
 	ga := newTestGatewayAgent(t, &fakeModel{reply: "ack"})
 	out := &syncBuffer{}
 	ch := newFakeConsoleChannel("test", "tester", strings.NewReader(""), out)
+	ga.channelsByName = map[string]Channel{"test": ch}
 	router := NewRouter(map[string]Channel{"test": ch}, map[string][]*Agent{"test": {ga}})
 	if err := ch.Listen(context.Background(), func(msg InboundMessage) { router.Handle(context.Background(), msg) }); err != nil {
 		t.Fatal(err)

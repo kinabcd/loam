@@ -23,11 +23,13 @@ var tagTelegram = slog.String("tag", "telegram")
 
 // draftKeepAliveInterval is how long a draft can go unrefreshed before
 // TelegramChannel resends it on the draft owner's behalf. Telegram clears a
-// message draft that isn't refreshed within a few seconds (observed ~4s),
-// so a long silent gap between SendDraft calls - e.g. while the agent is
-// mid tool-call - would otherwise make the draft disappear even though the
-// real answer isn't ready yet.
+// message draft that isn't refreshed within a few seconds (observed ~4s).
 const draftKeepAliveInterval = 3 * time.Second
+
+// typingInterval is how often the typing indicator is re-sent while a
+// message is being processed. Telegram's typing hint expires after ~5s,
+// so re-sending every 4s keeps it visible without gaps.
+const typingInterval = 4 * time.Second
 
 // draftKeepAlive tracks the resend loop for one in-flight draft.
 type draftKeepAlive struct {
@@ -43,7 +45,7 @@ type draftKeepAlive struct {
 
 // TelegramChannel is a Channel backed by the Telegram Bot API. A single
 // instance can serve any number of chats; allowedChatIDs is a fail-closed
-// allowlist - an empty list rejects every chat (see specs/gateway.md 9).
+// allowlist - an empty list rejects every chat.
 type TelegramChannel struct {
 	name           string
 	allowedChatIDs map[string]struct{}
@@ -118,13 +120,36 @@ func (c *TelegramChannel) Send(ctx context.Context, target string, msg gateway.O
 	return nil
 }
 
-func (c *TelegramChannel) SendTyping(ctx context.Context, target string) error {
+// SendTyping sends a typing indicator immediately and then every
+// typingInterval until the returned cancel function is called or ctx is
+// done.
+func (c *TelegramChannel) SendTyping(ctx context.Context, target string) (func(), error) {
 	chatID, err := parseChatID(target)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	_, err = c.bot.SendChatAction(ctx, &bot.SendChatActionParams{ChatID: chatID, Action: models.ChatActionTyping})
-	return err
+	if _, err := c.bot.SendChatAction(ctx, &bot.SendChatActionParams{ChatID: chatID, Action: models.ChatActionTyping}); err != nil {
+		return nil, err
+	}
+
+	stopCh := make(chan struct{})
+	go func() {
+		ticker := time.NewTicker(typingInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-stopCh:
+				return
+			case <-ticker.C:
+				if _, err := c.bot.SendChatAction(ctx, &bot.SendChatActionParams{ChatID: chatID, Action: models.ChatActionTyping}); err != nil {
+					slog.Warn("telegram typing refresh failed", tagTelegram, "error", err)
+				}
+			}
+		}
+	}()
+	return func() { close(stopCh) }, nil
 }
 
 func (c *TelegramChannel) SendDraft(ctx context.Context, target, draftID, text string) error {
@@ -199,13 +224,9 @@ func (c *TelegramChannel) sendMessageDraft(ctx context.Context, chatID int64, dr
 	return err
 }
 
-// ClearDraft stops this draft's keep-alive resend loop. It does not call
-// the Bot API: the docs describe an empty-text SendMessageDraft as the way
-// to clear a previously shown draft, but manual testing against a real
-// client showed the opposite - an empty draft renders as a bare "..."
-// placeholder instead of disappearing. The real answer sent via Send
-// supersedes the draft in the chat UI on its own once the keep-alive loop
-// stops refreshing it.
+// ClearDraft stops this draft's keep-alive resend loop. It does not call the
+// Bot API: an empty-text SendMessageDraft renders as a bare "..." placeholder
+// instead of disappearing, so the real answer sent via Send supersedes the draft on its own once the keep-alive loop stops refreshing it.
 func (c *TelegramChannel) ClearDraft(ctx context.Context, target, draftID string) error {
 	c.draftsMu.Lock()
 	ka, ok := c.drafts[draftID]

@@ -78,7 +78,48 @@ fmt.Println(result.Text)
 
 > 註：`SessionPlugin`（session 持久化＋壓縮）不在本套件，而在 `plugins/session` 套件，透過 `session.NewStore(filepath.Join(loamPath, "sessions"))` 取得 `*Store` 後呼叫 `store.NewPlugin(sessionID, triggerSize, model)` 建立，回傳的 `*agent.Plugin` 一樣直接放進 `AgentConfig.Plugins`。
 
-### 執行一個回合
+## `Plugin`
+
+一個 `Plugin` 是一組可選的 hook，`Agent` 在每個回合的固定節點上依序呼叫它們。所有欄位皆為可選（nil 即跳過）：
+
+```go
+type Plugin struct {
+    Prompt            func() string
+    Tools             func() []goai.Tool
+    HookBuildMessages func(ctx context.Context, messages Messages) Messages
+    HookBeforeChat    func(ctx context.Context, messages Messages) (response string, skip bool)
+    HookStreamEvent   func(ctx context.Context, ev StreamEvent)
+    HookToolCall      func(ctx context.Context, info goai.ToolCallStartInfo)
+    HookStepFinish    func(ctx context.Context, step goai.StepResult)
+    HookAnswer        func(ctx context.Context, result *goai.TextResult)
+    HookAfterChat     func(ctx context.Context, messages Messages, result *goai.TextResult, skipPersist bool)
+}
+```
+
+各 hook 的用途：
+
+| Hook | 說明 |
+|---|---|
+| `Prompt` | 串接所有 plugin 的輸出，作為 system prompt |
+| `Tools` | 提供本回合可用的 `goai.Tool` |
+| `HookBuildMessages` | 送出請求前可修改要送出的歷史（`SessionPlugin` 用它從 store 重新載入 session） |
+| `HookBeforeChat` | 回傳 `skip=true` 時以回傳字串當回應、跳過 LLM 呼叫 |
+| `HookStreamEvent` | 任一 plugin 設定後，`Process` 改走串流路徑，每個事件都會餵給所有設定的 hook |
+| `HookToolCall` | 每個工具執行前觸發（串流／非串流皆然） |
+| `HookStepFinish` | 每個 generation step 完成後觸發（串流／非串流皆然） |
+| `HookAnswer` | 模型答案併入歷史後、`HookAfterChat` 之前觸發 |
+| `HookAfterChat` | 接收本輪完整 `Messages` 與 `*goai.TextResult`，供持久化／記憶類 plugin 使用；`skipPersist` 為 true 時代表這輪完全在記憶體執行，持久化類 plugin 應直接回傳 |
+
+## `Messages`
+
+```go
+type Messages []provider.Message // 對話歷史（含 tool_use/tool_result）
+```
+
+- `AppendUser(text, attachments...)`：把使用者輸入與附件組成一則訊息併入歷史。
+- `AppendResult(result)`：把模型回應（assistant／tool 訊息）併入歷史。
+
+## `Process`
 
 ```go
 func (a *Agent) Process(ctx context.Context, userInput string, attachments ...Attachment) (*goai.TextResult, error)
@@ -87,3 +128,54 @@ func (a *Agent) Process(ctx context.Context, userInput string, attachments ...At
 - `attachments` 可省略；`@檔案` 附件可用 `agent.ParseArgs` 從 CLI 參數解析。
 - 若任何 plugin 設了 `HookStreamEvent`，`Process` 走串流路徑（`goai.StreamText`），否則走單次 `GenerateText`。
 - `Agent` 本身不保存任何 session 狀態；持久化完全由 `SessionPlugin` 負責。
+
+## 製作一個新的 Plugin
+
+回傳一個 `*Plugin`，只填需要的 hook（其餘留 nil 即跳過），再放進 `AgentConfig.Plugins`。最簡單的例子——只貢獻 system prompt：
+
+```go
+func NewMyPlugin(path string) *Plugin {
+    return &Plugin{
+        Prompt: func() string {
+            content := readFileOrEmpty(path)
+            if content == "" {
+                return ""
+            }
+            return "# " + path + "\n" + content
+        },
+    }
+}
+```
+
+提供工具時，用 `goai.NewTool[In](...)` 泛型建構子（自動產生 schema 與 unmarshal）填進 `Tools`：
+
+```go
+func NewMyToolPlugin(workingDir string) *Plugin {
+    return &Plugin{
+        Tools: func() []goai.Tool {
+            return []goai.Tool{
+                goai.NewTool[MyInput](
+                    "my_tool",
+                    "這個工具做什麼",
+                    func(ctx context.Context, in MyInput) (string, error) {
+                        // ...
+                    },
+                ),
+            }
+        },
+    }
+}
+```
+
+## 內建 Plugins
+
+| Plugin | 說明 |
+|---|---|
+| `NewAgentsMdPlugin(workspace)` | 讀 `<workspace>/AGENTS.md`，作為 `Prompt()` 內容 |
+| `NewSoulPlugin(loamPath)` | 讀 `<loam_path>/SOUL.md`，內容作為 `Prompt()` 的一部分（不存在則回傳空字串，不報錯） |
+| `NewSkillsPlugin(workspace, loamPath)` | 掃描 `<loam_path>/skills` 與 `<workspace>/.agents/skills` 兩個目錄取聯集；同名技能（以資料夾名稱判斷）以後者（`.agents/skills`）為主覆蓋前者 |
+| `NewMemoryPlugin(agent, workspace, loamPath)` | 長期記憶＋每日筆記：`<loam_path>/MEMORY.md` 與 `<loam_path>/memory/YYYY-MM/YYYY-MM-DD.md`；`Prompt()` 把長期記憶與今天／昨天的筆記併入 system prompt。`AfterChat` 視需要另開一次性子 Agent 把本輪內容整理寫入記憶檔（子 Agent MaxSteps 固定 20、`SkipPersist=true`，確保不會把自己的內容存回真正的 session 檔） |
+| `NewExecPlugin(workingDir)` | `exec`（shell 執行，預設 5 分鐘 timeout，輸出 XML 包裝並截斷） |
+| `NewFsPlugin(workingDir)` | `read`（offset/limit＋二進位偵測）、`write`（整檔覆寫／建立，含必要目錄建立）、`edit`（`old_string`→`new_string` 局部取代，預設要求唯一匹配，`replace_all` 參數可取代全部匹配） |
+
+**執行安全性**：所有工具（`exec`／`read`／`write`／`edit`）皆**不經確認、自動執行**。若之後需要權限閘門（allowlist／confirmation），可透過 `goai.WithOnBeforeToolExecute` hook 擴充。

@@ -12,18 +12,16 @@ import (
 	"github.com/zendev-sh/goai/provider"
 )
 
-// ErrNoLastSession is returned by Store.LastID when no session has been used
-// yet (the LAST pointer file does not exist).
 var ErrNoLastSession = errors.New("session: no last session recorded")
 
-// Store manages the on-disk collection of sessions under its storePath
-// (callers pass <loamPath>/sessions).
+// Store manages the on-disk collection of sessions under its dir (callers
+// pass <loamPath>/sessions).
 type Store struct {
 	dir string
 }
 
 // NewStore creates a Store rooted at storePath, creating the directory if
-// it does not already exist.
+// missing.
 func NewStore(storePath string) (*Store, error) {
 	if err := os.MkdirAll(storePath, 0o755); err != nil {
 		return nil, err
@@ -32,12 +30,14 @@ func NewStore(storePath string) (*Store, error) {
 }
 
 // NewPlugin returns the session persistence Plugin for the session
-// identified by sessionID (a fresh, unsaved ID is fine - see Store.Load).
-// triggerSize is the token count at which compaction triggers (the caller
-// should pass contextWindow/2). model is used for compaction and summary
-// generation. It must NOT be added to a flush sub-agent's Plugins (see
-// agent/plugin_memory.go) - that Agent has no session of its own to load or
-// save.
+// identified by sessionID (a fresh, unsaved ID is fine).
+//
+// - triggerSize: the token count at which compaction triggers (the caller
+//   should pass contextWindow/2).
+// - model: used for compaction and summary generation.
+//
+// It must NOT be added to a flush sub-agent's Plugins - that Agent has no
+// session of its own to load or save.
 func (st *Store) NewPlugin(sessionID string, triggerSize int, model provider.LanguageModel) *agent.Plugin {
 	sp := &SessionPlugin{triggerSize: triggerSize, model: model, store: st, session: &Session{ID: sessionID}}
 	return &agent.Plugin{
@@ -73,8 +73,7 @@ func (st *Store) Load(id string) (*Session, error) {
 	return &s, nil
 }
 
-// LastID returns the ID of the most recently used session, as recorded by
-// Save. It returns ErrNoLastSession if no session has ever been saved.
+// LastID returns ErrNoLastSession if no session has ever been saved.
 func (st *Store) LastID() (string, error) {
 	data, err := os.ReadFile(st.lastPath())
 	if errors.Is(err, os.ErrNotExist) {
@@ -86,7 +85,7 @@ func (st *Store) LastID() (string, error) {
 	return string(data), nil
 }
 
-// Save persists the session to disk and records it as the last-used session.
+// Save persists the session to disk and records it as the last-used one.
 func (st *Store) Save(sess *Session) error {
 	sess.UpdatedAt = time.Now()
 	data, err := json.MarshalIndent(sess, "", "  ")
@@ -99,7 +98,7 @@ func (st *Store) Save(sess *Session) error {
 	return os.WriteFile(st.lastPath(), []byte(sess.ID), 0o644)
 }
 
-// List returns metadata for every session, newest (by UpdatedAt) first.
+// List returns metadata for every session, newest first.
 func (st *Store) List() ([]SessionMeta, error) {
 	entries, err := os.ReadDir(st.dir)
 	if err != nil {

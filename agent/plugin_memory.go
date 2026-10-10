@@ -12,7 +12,7 @@ import (
 	"github.com/zendev-sh/goai"
 )
 
-// MemoryPlugin gives the agent persistent memory (see spec 5):
+// MemoryPlugin gives the agent persistent memory:
 //   - Long-term memory: <loamPath>/MEMORY.md
 //   - Daily notes:      <loamPath>/memory/YYYY-MM/YYYY-MM-DD.md
 type MemoryPlugin struct {
@@ -23,10 +23,8 @@ type MemoryPlugin struct {
 }
 
 // NewMemoryPlugin returns the memory Plugin. AfterChat spawns a one-off
-// sub-agent (MaxSteps fixed at 20, independent of the parent's MaxSteps)
-// that writes any lasting notes to the memory files - unless skipPersist is
-// true, which means this call is itself running inside that flush sub-agent
-// (see AfterChat below), so it returns immediately instead of recursing.
+// sub-agent that writes any lasting notes to the memory files, unless
+// skipPersist is true (this call is itself inside that flush sub-agent).
 func NewMemoryPlugin(agent *Agent, workspace, loamPath string) *Plugin {
 	memoryDir := filepath.Join(loamPath, "memory")
 	os.MkdirAll(memoryDir, 0o755)

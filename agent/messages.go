@@ -12,7 +12,7 @@ type Messages []provider.Message
 
 // AppendUser builds a user message from text and attachments and appends it
 // to the history. text may be empty when the round only carries
-// attachments. See spec 4 step 5 / 7.6.
+// attachments.
 func (m *Messages) AppendUser(text string, attachments ...Attachment) error {
 	var parts []provider.Part
 	if text != "" {

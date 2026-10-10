@@ -186,7 +186,7 @@ func TestStripToTextEmptyInput(t *testing.T) {
 // Both cases below return before maybeCompact would ever call sp.model,
 // so a nil Model is fine - these only test the threshold/no-steps short
 // circuits, not the actual compaction LLM call (exercised end-to-end
-// manually against a real provider; see spec 4.2 for the documented design).
+// manually against a real provider).
 
 func TestMaybeCompact_BelowThresholdDoesNothing(t *testing.T) {
 	sess := &Session{ID: "s1"}

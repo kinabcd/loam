@@ -154,7 +154,7 @@ func printLine(w *bufio.Writer, v any) {
 	w.Flush()
 }
 
-// --- JSON output shapes (see spec 7.2, 7.3, 7.4) ---
+// --- JSON output shapes ---
 
 type usageJSON struct {
 	InputTokens      int `json:"input_tokens"`

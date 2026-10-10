@@ -12,11 +12,12 @@ import (
 	"github.com/kinabcd/loam/internal/slogext"
 	channelconsole "github.com/kinabcd/loam/plugins/channel-console"
 	channeltelegram "github.com/kinabcd/loam/plugins/channel-telegram"
+	"github.com/kinabcd/loam/plugins/cron"
 )
 
-// runGateway is the --gateway entry point (see specs/gateway.md 8). It uses
-// its own flag.FlagSet, independent of the single-shot CLI's flags (-mode,
-// -session, -r, ... don't apply to a long-running daemon).
+// runGateway is the --gateway entry point. It uses its own flag.FlagSet,
+// independent of the single-shot CLI's flags (-mode, -session, -r, ... don't
+// apply to a long-running daemon).
 func runGateway(ctx context.Context, args []string) {
 	fs := flag.NewFlagSet("loam --gateway", flag.ExitOnError)
 
@@ -45,6 +46,7 @@ func runGateway(ctx context.Context, args []string) {
 	gw, err := gateway.New(cfg,
 		channelconsole.NewPlugin(),
 		channeltelegram.NewPlugin(),
+		cron.NewPlugin(),
 	)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "error:", err)

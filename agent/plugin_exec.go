@@ -13,9 +13,8 @@ import (
 	"github.com/zendev-sh/goai"
 )
 
-// NewExecPlugin returns a Plugin exposing the "exec" tool (see spec 5): run
-// an arbitrary shell command in workingDir, auto-executed with no
-// confirmation.
+// NewExecPlugin returns a Plugin exposing the "exec" tool: run an arbitrary
+// shell command in workingDir, auto-executed with no confirmation.
 func NewExecPlugin(workingDir string) *Plugin {
 	return &Plugin{
 		Tools: func() []goai.Tool {

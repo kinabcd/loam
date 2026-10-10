@@ -11,9 +11,8 @@ import (
 )
 
 // SessionRouter maps (channel, target) pairs to session IDs, persisted at
-// <loamPath>/channel_sessions.json (see specs/gateway.md 5.1). It is
-// completely independent of session.Store's own LAST pointer (that one is
-// for the CLI's -c flag).
+// <loamPath>/channel_sessions.json. It is completely independent of
+// session.Store's own LAST pointer (that one is for the CLI's -c flag).
 type SessionRouter struct {
 	path string
 
@@ -21,8 +20,8 @@ type SessionRouter struct {
 	byKey map[string]string // "<channel>:<target>" -> session ID
 }
 
-// NewSessionRouter loads (or lazily initializes) the mapping file rooted at
-// loamPath.
+// NewSessionRouter loads the mapping file rooted at loamPath, creating it
+// if missing.
 func NewSessionRouter(loamPath string) (*SessionRouter, error) {
 	sr := &SessionRouter{
 		path:  filepath.Join(loamPath, "channel_sessions.json"),
@@ -46,9 +45,8 @@ func sessionRouterKey(channel, target string) string {
 }
 
 // Lookup is a pure read: it reports whether (channel, target) has a mapped
-// session, without creating one. Used by the cron Scheduler (see
-// specs/gateway.md 7.2) to decide whether a job's recorded binding is still
-// valid.
+// session, without creating one. Used by the cron Scheduler to decide
+// whether a job's recorded binding is still valid.
 func (sr *SessionRouter) Lookup(channel, target string) (sessionID string, ok bool) {
 	sr.mu.Lock()
 	defer sr.mu.Unlock()
@@ -75,9 +73,8 @@ func (sr *SessionRouter) EnsureSession(channel, target string) (string, error) {
 	return id, nil
 }
 
-// SetSession explicitly points (channel, target) at sessionID, overwriting
-// any existing mapping. Used by the /session <id> and /session new commands
-// (see specs/gateway.md 5.2).
+// SetSession points (channel, target) at sessionID, overwriting any existing
+// mapping.
 func (sr *SessionRouter) SetSession(channel, target, sessionID string) error {
 	sr.mu.Lock()
 	defer sr.mu.Unlock()

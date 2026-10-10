@@ -13,7 +13,7 @@
 | 方法 | 說明 |
 |---|---|
 | `Name` | channel 實例名稱 |
-| `Listen` | 接收訊息；必須非阻塞（立刻回傳、內部自行起 goroutine） |
+| `Listen` | 接收訊息；必須非阻塞（立刻回傳、內部自行起 goroutine）；必須可多次呼叫（每次註冊一個 callback，該次 ctx done 時移除，全部移除後可自行停止內部資源） |
 | `Send` | 送出訊息給指定 target |
 
 **`TypingIndicator`**（可選）：

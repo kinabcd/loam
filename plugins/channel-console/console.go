@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"os"
 	"strings"
 	"sync"
 
@@ -15,48 +16,25 @@ import (
 // ConsoleChannel is a simple stdin/stdout-backed Channel. It exists so a
 // gateway.Gateway can be exercised end-to-end - manually, or from tests via
 // Inject - without a real messaging provider.
+//
+// Every ConsoleChannel shares one process-wide stdin scanner (see
+// sharedScanner), so multiple named instances never compete for the same
+// terminal input. Each instance keeps its own name and output.
 type ConsoleChannel struct {
-	name   string
-	sender string // fixed identity attributed to lines typed at the terminal
-	in     io.Reader
-	out    io.Writer
-
-	mu       sync.Mutex
-	callback func(gateway.InboundMessage)
+	name string
+	out  io.Writer
+	sc   *scanner
 }
 
 func (c *ConsoleChannel) Name() string { return c.name }
 
-// Listen starts a goroutine that turns each non-empty line read from in into
-// an InboundMessage attributed to the fixed sender/target identity. It
-// returns immediately; stopping happens when ctx is done or in is exhausted.
-func (c *ConsoleChannel) Listen(ctx context.Context, callback func(gateway.InboundMessage)) error {
-	c.mu.Lock()
-	c.callback = callback
-	c.mu.Unlock()
-
-	go func() {
-		scanner := bufio.NewScanner(c.in)
-		for scanner.Scan() {
-			if ctx.Err() != nil {
-				return
-			}
-			line := scanner.Text()
-			if strings.TrimSpace(line) == "" {
-				continue
-			}
-			callback(gateway.InboundMessage{
-				ChannelName: c.name,
-				Sender:      c.sender,
-				Target:      c.sender,
-				Content:     line,
-			})
-		}
-		if err := scanner.Err(); err != nil {
-			slog.Error("console channel read error", "channel", c.name, "error", err)
-		}
-	}()
-	return nil
+// Listen registers callback to receive each non-empty line read from the
+// shared stdin scanner, attributed to this channel's name. It may be called
+// multiple times: the scanner is started once on the first call, a ctx being
+// done only removes that call's callback, and the scanner stops only when no
+// callbacks remain. It returns immediately.
+func (c *ConsoleChannel) Listen(ctx context.Context, fn func(gateway.InboundMessage)) error {
+	return c.sc.listen(ctx, c.name, fn)
 }
 
 func (c *ConsoleChannel) Send(ctx context.Context, target string, msg gateway.OutboundMessage) error {
@@ -79,14 +57,132 @@ func (c *ConsoleChannel) ClearDraft(ctx context.Context, target, draftID string)
 	return nil
 }
 
-// Inject feeds a synthetic InboundMessage directly to whatever callback was
-// registered via Listen, bypassing in entirely. Used by tests, and usable
-// interactively from other code driving the same Gateway.
+// Inject feeds a synthetic InboundMessage directly to every callback
+// registered via Listen, bypassing the scanner entirely. Used by tests, and
+// usable interactively from other code driving the same Gateway.
 func (c *ConsoleChannel) Inject(msg gateway.InboundMessage) {
-	c.mu.Lock()
-	cb := c.callback
-	c.mu.Unlock()
-	if cb != nil {
-		cb(msg)
+	c.sc.inject(msg)
+}
+
+// scanner is the process-wide stdin reader. It reads lines from in and
+// dispatches each non-empty one to every registered callback, stamping each
+// InboundMessage with the name of the channel that registered the callback.
+type scanner struct {
+	in io.Reader
+
+	mu        sync.Mutex
+	callbacks map[int]callback
+	nextID    int
+	running   bool
+	done      chan struct{}
+}
+
+// callback pairs a Listen callback with the channel name that registered it,
+// so the scanner can stamp InboundMessage.ChannelName per callback.
+type callback struct {
+	name string
+	fn   func(gateway.InboundMessage)
+}
+
+func newScanner(in io.Reader) *scanner {
+	return &scanner{in: in}
+}
+
+// sharedScanner is the process-wide scanner that reads os.Stdin. All
+// ConsoleChannels built via New share it, so only one goroutine ever reads
+// the terminal.
+var sharedScanner = newScanner(os.Stdin)
+
+// listen registers callback (attributed to name) to receive each non-empty
+// line. It starts the scanner on the first call and stops it when the last
+// callback is removed.
+func (s *scanner) listen(ctx context.Context, name string, fn func(gateway.InboundMessage)) error {
+	s.mu.Lock()
+	if s.callbacks == nil {
+		s.callbacks = make(map[int]callback)
+	}
+	id := s.nextID
+	s.nextID++
+	s.callbacks[id] = callback{name: name, fn: fn}
+	started := !s.running
+	if started {
+		s.running = true
+		s.done = make(chan struct{})
+	}
+	done := s.done
+	s.mu.Unlock()
+
+	if started {
+		go s.runScanner(done)
+	}
+
+	go func() {
+		<-ctx.Done()
+		s.mu.Lock()
+		delete(s.callbacks, id)
+		if len(s.callbacks) == 0 {
+			s.stopLocked()
+		}
+		s.mu.Unlock()
+	}()
+	return nil
+}
+
+// runScanner reads lines from in and dispatches each non-empty one to every
+// registered callback. It stops when done is closed or in is exhausted.
+func (s *scanner) runScanner(done chan struct{}) {
+	sc := bufio.NewScanner(s.in)
+	for sc.Scan() {
+		select {
+		case <-done:
+			return
+		default:
+		}
+		line := sc.Text()
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		s.mu.Lock()
+		cbs := make([]callback, 0, len(s.callbacks))
+		for _, cb := range s.callbacks {
+			cbs = append(cbs, cb)
+		}
+		s.mu.Unlock()
+		for _, cb := range cbs {
+			cb.fn(gateway.InboundMessage{
+				ChannelName: cb.name,
+				Sender:      cb.name,
+				Target:      cb.name,
+				Content:     line,
+			})
+		}
+	}
+	if err := sc.Err(); err != nil {
+		slog.Error("console scanner read error", "error", err)
+	}
+	s.mu.Lock()
+	s.stopLocked()
+	s.mu.Unlock()
+}
+
+// stopLocked closes done to stop the scanner, if one is running. Callers must
+// hold s.mu.
+func (s *scanner) stopLocked() {
+	if s.running {
+		s.running = false
+		close(s.done)
+	}
+}
+
+// inject delivers msg to every registered callback, bypassing in.
+func (s *scanner) inject(msg gateway.InboundMessage) {
+	s.mu.Lock()
+	cbs := make([]callback, 0, len(s.callbacks))
+	for _, cb := range s.callbacks {
+		cbs = append(cbs, cb)
+	}
+	s.mu.Unlock()
+	for _, cb := range cbs {
+		cb.fn(msg)
 	}
 }

@@ -6,6 +6,9 @@ import "context"
 // explicit target rather than assuming one fixed recipient.
 type Channel interface {
 	Name() string
+	// Listen must be callable multiple times: each call registers a callback,
+	// which is removed when that call's ctx is done; once all callbacks are
+	// removed the channel may stop its internal resources.
 	Listen(ctx context.Context, callback func(InboundMessage)) error
 	Send(ctx context.Context, target string, msg OutboundMessage) error
 }

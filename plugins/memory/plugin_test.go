@@ -25,7 +25,12 @@ func (m *recordingModel) DoGenerate(ctx context.Context, params provider.Generat
 }
 
 func (m *recordingModel) DoStream(ctx context.Context, params provider.GenerateParams) (*provider.StreamResult, error) {
-	panic("recordingModel: DoStream not used by this test")
+	m.calls = append(m.calls, params.Messages)
+	ch := make(chan provider.StreamChunk, 2)
+	ch <- provider.StreamChunk{Type: provider.ChunkText, Text: m.reply}
+	ch <- provider.StreamChunk{Type: provider.ChunkFinish, FinishReason: provider.FinishStop}
+	close(ch)
+	return &provider.StreamResult{Stream: ch}, nil
 }
 
 // TestMemoryPluginAfterChatSeedsFlushSubAgentWithSnapshot is a regression

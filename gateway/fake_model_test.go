@@ -9,8 +9,8 @@ import (
 
 // fakeModel is a minimal provider.LanguageModel that always returns reply,
 // used so gateway-level tests never need a real API call. It implements
-// both DoGenerate and DoStream since replyTo (see agent.go) uses StreamText
-// whenever the channel supports drafts (the console channel does). It
+// both DoGenerate and DoStream since the agent's tool loop (see
+// agent/loop.go) drives the model via DoStream. It
 // also records every call's params, so tests can assert on what was
 // actually sent to the model (e.g. media attachments) - MemoryPlugin's async
 // flush sub-agent (see plugins/memory) can share the same fakeModel and

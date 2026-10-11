@@ -5,7 +5,24 @@ import (
 	"strings"
 
 	"github.com/zendev-sh/goai"
+	"github.com/zendev-sh/goai/provider"
 )
+
+// AfterStepInfo carries the state passed to a plugin's HookAfterStep after
+// each step's round-trip is appended to the history.
+type AfterStepInfo struct {
+	// Step is the 1-based index of the step that just finished.
+	Step int
+	// Messages is the current message history, including this step's
+	// round-trip. The hook's return value replaces it.
+	Messages []provider.Message
+	// ContextTokens is this step's context token usage (input + cache read +
+	// cache write + output).
+	ContextTokens int
+	// HighContextUsage reports whether ContextTokens exceeds half the agent's
+	// ContextWindow. Plugins can use it to decide whether to compact.
+	HighContextUsage bool
+}
 
 // Plugin extends an agent's behavior via optional hooks. Any field may be
 // left nil, in which case that hook is skipped.
@@ -25,20 +42,31 @@ type Plugin struct {
 	// call is skipped; if skip=false, the string is ignored.
 	HookBeforeChat func(ctx context.Context, messages Messages) (response string, skip bool)
 
+	// HookBeforeStep runs before every step's model call, including the
+	// first. The returned slice REPLACES the message history for the next
+	// call, so it can append or rewrite the conversation before the model
+	// sees it.
+	HookBeforeStep func(ctx context.Context, step int, messages []provider.Message) []provider.Message
+
 	// HookStreamEvent runs for each StreamEvent emitted while a chat request
-	// is in flight. Setting this on any plugin makes Process drive the model
-	// through the streaming path instead of a single blocking call.
+	// is in flight. Process always drives the model via DoStream; setting
+	// this on any plugin makes the stream events (text/thinking deltas,
+	// tool call/result, step finish) get forwarded to it.
 	HookStreamEvent func(ctx context.Context, ev StreamEvent)
 
-	// HookToolCall runs right before each tool executes, on both the
-	// streaming and non-streaming paths. It is the user-facing counterpart
-	// of the "using tool" debug log.
+	// HookStepFinish runs after each generation step completes. It fires
+	// after the LLM call returns and BEFORE that step's tool calls execute.
+	HookStepFinish func(ctx context.Context, step goai.StepResult)
+
+	// HookToolCall runs right before each tool executes. It is the
+	// user-facing counterpart of the "using tool" debug log.
 	HookToolCall func(ctx context.Context, info goai.ToolCallStartInfo)
 
-	// HookStepFinish runs after each generation step completes, on both the
-	// streaming and non-streaming paths. It fires after the LLM call returns
-	// and BEFORE that step's tool calls execute.
-	HookStepFinish func(ctx context.Context, step goai.StepResult)
+	// HookAfterStep runs after each step's round-trip is appended to the
+	// history, including the final no-tool step. The returned slice
+	// REPLACES the history, so it can compact or rewrite it before the next
+	// step (or before the turn ends).
+	HookAfterStep func(ctx context.Context, info AfterStepInfo) []provider.Message
 
 	// HookAnswer runs as soon as the model's answer is appended - before
 	// compaction, summary generation, persistence, and HookAfterChat run.
@@ -82,26 +110,26 @@ func (ps Plugins) Tools() []goai.Tool {
 	return tools
 }
 
-// StreamHooks returns the HookStreamEvent of every plugin that set one. A
-// non-empty result makes Process drive the model through the streaming path
-// (goai.StreamText) instead of a single blocking goai.GenerateText call.
-func (ps Plugins) StreamHooks() []func(context.Context, StreamEvent) {
-	var hooks []func(context.Context, StreamEvent)
+// BeforeStep runs every plugin's HookBeforeStep in order, before each step's
+// model call. The message list is threaded through each hook, so a plugin can
+// append or rewrite it. Plugins with no HookBeforeStep set are skipped, so
+// calling this when none are interested is a no-op.
+func (ps Plugins) BeforeStep(ctx context.Context, step int, messages []provider.Message) []provider.Message {
 	for _, p := range ps {
-		if p.HookStreamEvent != nil {
-			hooks = append(hooks, p.HookStreamEvent)
+		if p.HookBeforeStep != nil {
+			messages = p.HookBeforeStep(ctx, step, messages)
 		}
 	}
-	return hooks
+	return messages
 }
 
-// ToolCall runs every plugin's HookToolCall in order, right before a tool
-// executes (goai's OnToolCallStart). Plugins with no HookToolCall set are
-// skipped, so calling this when none are interested is a no-op.
-func (ps Plugins) ToolCall(ctx context.Context, info goai.ToolCallStartInfo) {
+// StreamEvent runs every plugin's HookStreamEvent in order, for each event
+// the tool loop emits. Plugins with no HookStreamEvent set are skipped, so
+// calling this when none are interested is a no-op.
+func (ps Plugins) StreamEvent(ctx context.Context, ev StreamEvent) {
 	for _, p := range ps {
-		if p.HookToolCall != nil {
-			p.HookToolCall(ctx, info)
+		if p.HookStreamEvent != nil {
+			p.HookStreamEvent(ctx, ev)
 		}
 	}
 }
@@ -115,6 +143,31 @@ func (ps Plugins) StepFinish(ctx context.Context, step goai.StepResult) {
 			p.HookStepFinish(ctx, step)
 		}
 	}
+}
+
+// ToolCall runs every plugin's HookToolCall in order, right before a tool
+// executes (goai's OnToolCallStart). Plugins with no HookToolCall set are
+// skipped, so calling this when none are interested is a no-op.
+func (ps Plugins) ToolCall(ctx context.Context, info goai.ToolCallStartInfo) {
+	for _, p := range ps {
+		if p.HookToolCall != nil {
+			p.HookToolCall(ctx, info)
+		}
+	}
+}
+
+// AfterStep runs every plugin's HookAfterStep in order, after each step's
+// round-trip is appended to the history. The message list is threaded through
+// each hook, so a plugin can compact or rewrite it. Plugins with no
+// HookAfterStep set are skipped, so calling this when none are interested is
+// a no-op.
+func (ps Plugins) AfterStep(ctx context.Context, info AfterStepInfo) []provider.Message {
+	for _, p := range ps {
+		if p.HookAfterStep != nil {
+			info.Messages = p.HookAfterStep(ctx, info)
+		}
+	}
+	return info.Messages
 }
 
 // BuildMessages runs every plugin's HookBuildMessages in order, threading the

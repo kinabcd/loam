@@ -3,7 +3,6 @@ package agent
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"sync"
 	"testing"
 
@@ -104,11 +103,10 @@ func TestProcessAnswerHookFiresBeforeAfterChat(t *testing.T) {
 	}
 }
 
-// toolCallFakeModel drives goai's tool loop: the first model call requests a
-// call to the "echo" tool, the second (after the tool result is appended)
-// returns the final text. This is the minimal shape needed to make
-// Process actually execute a tool, so HookToolCall (wired to goai's
-// OnToolCallStart) fires for real.
+// toolCallFakeModel drives the tool loop via DoStream: the first model call
+// requests a call to the "echo" tool, the second (after the tool result is
+// appended) returns the final text. This is the minimal shape needed to make
+// Process actually execute a tool, so HookToolCall fires for real.
 type toolCallFakeModel struct {
 	mu     sync.Mutex
 	calls  int
@@ -136,7 +134,23 @@ func (m *toolCallFakeModel) DoGenerate(ctx context.Context, params provider.Gene
 }
 
 func (m *toolCallFakeModel) DoStream(ctx context.Context, params provider.GenerateParams) (*provider.StreamResult, error) {
-	return nil, errors.New("not implemented")
+	m.mu.Lock()
+	m.calls++
+	n := m.calls
+	m.mu.Unlock()
+
+	ch := make(chan provider.StreamChunk, 4)
+	go func() {
+		defer close(ch)
+		if n == 1 {
+			ch <- provider.StreamChunk{Type: provider.ChunkToolCall, ToolCallID: "call_1", ToolName: "echo", ToolInput: `{"text":"hi"}`}
+			ch <- provider.StreamChunk{Type: provider.ChunkFinish, FinishReason: provider.FinishToolCalls}
+		} else {
+			ch <- provider.StreamChunk{Type: provider.ChunkText, Text: "done"}
+			ch <- provider.StreamChunk{Type: provider.ChunkFinish, FinishReason: provider.FinishStop}
+		}
+	}()
+	return &provider.StreamResult{Stream: ch}, nil
 }
 
 // TestProcessToolCallHookFires verifies that a plugin's HookToolCall is

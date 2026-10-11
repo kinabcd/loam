@@ -30,7 +30,7 @@ type Agent struct {
 	Workspace     string
 	LoamPath      string
 	Model         provider.LanguageModel
-	ExtraOptions  []goai.Option
+	Params        provider.GenerateParams
 	ContextWindow int
 	MaxSteps      int
 
@@ -72,7 +72,7 @@ func (a *Agent) newAgent(sessionID string) (*agentpkg.Agent, error) {
 		Workspace:     a.Workspace,
 		LoamPath:      a.LoamPath,
 		Model:         a.Model,
-		ExtraOptions:  a.ExtraOptions,
+		Params:        a.Params,
 		ContextWindow: a.ContextWindow,
 		MaxSteps:      a.MaxSteps,
 		Plugins: []*agentpkg.Plugin{

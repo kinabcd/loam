@@ -18,7 +18,7 @@ func New(cfg AgentConfig) (*Agent, error)
 | `Workspace` | workspace 的絕對路徑（已解析） |
 | `LoamPath` | loam 狀態目錄的絕對路徑（已解析；sessions／MEMORY.md／SOUL.md／skills 都在此下） |
 | `Model` | 已建構好的 `provider.LanguageModel`（由呼叫端用 provider 套件建立） |
-| `ExtraOptions` | 每輪 `Process` 附加的 `goai.Option`（生成參數，如 temperature／thinking） |
+| `Params` | 每輪 `Process` 使用的 `provider.GenerateParams`（生成參數，如 temperature／thinking） |
 | `ContextWindow` | model 的 context window；`<= 0` 時套用 `DefaultContextWindow`（64000） |
 | `Plugins` | plugin 清單，依序執行（見下） |
 | `MaxSteps` | 單回合最多 generation step 數；`<= 0` 時套用 `DefaultMaxSteps`（100） |
@@ -42,7 +42,7 @@ a, err := agent.New(agent.AgentConfig{
     Workspace:     workspace,   // 已解析的絕對路徑
     LoamPath:      loamPath,    // 已解析的絕對路徑
     Model:         model,       // 已建構的 provider.LanguageModel
-    ExtraOptions:  extraOpts,   // 生成參數（可為 nil）
+    Params:        params,      // 生成參數（可為零值）
     ContextWindow: 200000,
     MaxSteps:      100,
     Plugins: []*agent.Plugin{
@@ -86,13 +86,31 @@ type Plugin struct {
     Tools             func() []goai.Tool
     HookBuildMessages func(ctx context.Context, messages Messages) Messages
     HookBeforeChat    func(ctx context.Context, messages Messages) (response string, skip bool)
+    HookBeforeStep    func(ctx context.Context, step int, messages []provider.Message) []provider.Message
     HookStreamEvent   func(ctx context.Context, ev StreamEvent)
-    HookToolCall      func(ctx context.Context, info goai.ToolCallStartInfo)
     HookStepFinish    func(ctx context.Context, step goai.StepResult)
+    HookToolCall      func(ctx context.Context, info goai.ToolCallStartInfo)
+    HookAfterStep     func(ctx context.Context, info AfterStepInfo) []provider.Message
     HookAnswer        func(ctx context.Context, result *goai.TextResult)
     HookAfterChat     func(ctx context.Context, messages Messages, result *goai.TextResult, skipPersist bool)
 }
 ```
+
+`HookAfterStep` 收到的 `AfterStepInfo`：
+
+```go
+type AfterStepInfo struct {
+    Step             int
+    Messages         []provider.Message
+    ContextTokens    int
+    HighContextUsage bool
+}
+```
+
+- `Step`：剛完成的 step 編號（1 起算）。
+- `Messages`：目前的歷史（已含本 step 的 round-trip）；hook 回傳值取代它。
+- `ContextTokens`：本 step 的 context token 用量（input + cache read + cache write + output），由 loop 計算後傳上層。
+- `HighContextUsage`：`ContextTokens` 是否超過 `ContextWindow/2`，由 `Agent` 層計算（loop 不知道 `ContextWindow`），可據此決定要不要壓縮。
 
 各 hook 的用途：
 
@@ -102,9 +120,11 @@ type Plugin struct {
 | `Tools` | 提供本回合可用的 `goai.Tool` |
 | `HookBuildMessages` | 送出請求前可修改要送出的歷史（`SessionPlugin` 用它從 store 重新載入 session） |
 | `HookBeforeChat` | 回傳 `skip=true` 時以回傳字串當回應、跳過 LLM 呼叫 |
-| `HookStreamEvent` | 任一 plugin 設定後，`Process` 改走串流路徑，每個事件都會餵給所有設定的 hook |
-| `HookToolCall` | 每個工具執行前觸發（串流／非串流皆然） |
-| `HookStepFinish` | 每個 generation step 完成後觸發（串流／非串流皆然） |
+| `HookBeforeStep` | 每個 step 的 model call 前觸發（含第一個 step）；回傳值取代歷史，可用來附加／改寫 |
+| `HookStreamEvent` | `Process` 一律走 `DoStream`；任一 plugin 設定後，每個事件都會餵給所有設定的 hook |
+| `HookStepFinish` | 每個 generation step 完成後觸發 |
+| `HookToolCall` | 每個工具執行前觸發 |
+| `HookAfterStep` | 每個 step 的 round-trip 併入歷史後觸發（含最後一個無 tool 的 step）；收到 `AfterStepInfo`（step、messages、`ContextTokens`、`HighContextUsage`），回傳值取代歷史，可用來壓縮／改寫 |
 | `HookAnswer` | 模型答案併入歷史後、`HookAfterChat` 之前觸發 |
 | `HookAfterChat` | 接收本輪完整 `Messages` 與 `*goai.TextResult`，供持久化／記憶類 plugin 使用；`skipPersist` 為 true 時代表這輪完全在記憶體執行，持久化類 plugin 應直接回傳 |
 
@@ -136,7 +156,7 @@ func (a *Agent) Process(ctx context.Context, userInput string, attachments ...At
 ```
 
 - `attachments` 可省略；`@檔案` 附件可用 `agent.ParseArgs` 從 CLI 參數解析。
-- 若任何 plugin 設了 `HookStreamEvent`，`Process` 走串流路徑（`goai.StreamText`），否則走單次 `GenerateText`。
+- `Process` 一律透過 `provider.LanguageModel.DoStream` 驅動 tool loop（見 `agent/loop.go`）；若任何 plugin 設了 `HookStreamEvent`，串流事件會轉發給 hook，否則只消費不轉發。
 - `Agent` 本身不保存任何 session 狀態；持久化完全由 `SessionPlugin` 負責。
 
 ## 製作一個新的 Plugin

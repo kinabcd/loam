@@ -6,7 +6,6 @@ import (
 	"os"
 	"strings"
 
-	"github.com/zendev-sh/goai"
 	"github.com/zendev-sh/goai/provider"
 	"github.com/zendev-sh/goai/provider/anthropic"
 	"github.com/zendev-sh/goai/provider/compat"
@@ -148,19 +147,19 @@ func compatOpts(p ProviderConfig) []compat.Option {
 	return opts
 }
 
-// BuildExtraOptions converts the generation-parameter fields of m into
-// goai.Option values, one per explicitly-set field. Unset
-// fields contribute nothing, leaving the LLM server's own defaults in effect.
-func BuildExtraOptions(m ModelConfig) []goai.Option {
-	var opts []goai.Option
+// BuildParams converts the generation-parameter fields of m into a
+// provider.GenerateParams. Unset fields contribute nothing, leaving the LLM
+// server's own defaults in effect.
+func BuildParams(m ModelConfig) provider.GenerateParams {
+	var p provider.GenerateParams
 	if m.Temperature != nil {
-		opts = append(opts, goai.WithTemperature(*m.Temperature))
+		p.Temperature = m.Temperature
 	}
 	if m.TopP != nil {
-		opts = append(opts, goai.WithTopP(*m.TopP))
+		p.TopP = m.TopP
 	}
 	if m.MaxOutputTokens != nil {
-		opts = append(opts, goai.WithMaxOutputTokens(*m.MaxOutputTokens))
+		p.MaxOutputTokens = *m.MaxOutputTokens
 	}
 	if m.Thinking != nil {
 		thinkingType := "disabled"
@@ -171,7 +170,7 @@ func BuildExtraOptions(m ModelConfig) []goai.Option {
 		if m.Thinking.BudgetTokens > 0 {
 			thinking["budgetTokens"] = m.Thinking.BudgetTokens
 		}
-		opts = append(opts, goai.WithProviderOptions(map[string]any{"thinking": thinking}))
+		p.ProviderOptions = map[string]any{"thinking": thinking}
 	}
-	return opts
+	return p
 }

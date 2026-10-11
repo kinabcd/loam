@@ -26,8 +26,8 @@ type Agent struct {
 	Workspace     string
 	LoamPath      string
 	Model         provider.LanguageModel
-	ExtraOptions  []goai.Option // generation params explicitly set in config
-	ContextWindow int           // > 0 always; defaulted in New
+	Params        provider.GenerateParams // generation params explicitly set in config
+	ContextWindow int                     // > 0 always; defaulted in New
 	Plugins       Plugins
 	MaxSteps      int
 
@@ -41,7 +41,7 @@ type AgentConfig struct {
 	Workspace     string
 	LoamPath      string
 	Model         provider.LanguageModel
-	ExtraOptions  []goai.Option
+	Params        provider.GenerateParams
 	ContextWindow int
 	Plugins       Plugins
 	MaxSteps      int
@@ -68,7 +68,7 @@ func New(cfg AgentConfig) (*Agent, error) {
 		Workspace:     cfg.Workspace,
 		LoamPath:      cfg.LoamPath,
 		Model:         cfg.Model,
-		ExtraOptions:  cfg.ExtraOptions,
+		Params:        cfg.Params,
 		ContextWindow: contextWindow,
 		Plugins:       cfg.Plugins,
 		MaxSteps:      maxSteps,
@@ -105,48 +105,47 @@ func (a *Agent) Process(ctx context.Context, userInput string, attachments ...At
 	}
 
 	if !skipped {
-		// pendingImages carries a tool's real image bytes from
-		// WithOnAfterToolExecute (which strips them out of the text that
-		// reaches the model/session history) to WithOnBeforeStep (which
-		// promotes them into a real image part) - see both hooks' docs
-		// below. Guarded by mu: goai runs a step's tool calls in parallel,
-		// so multiple OnAfterToolExecute calls can write concurrently.
+		// pendingImages carries a tool's real image bytes from onAfterTool
+		// (which strips them out of the text that reaches the model/session
+		// history) to onAfterStep (which promotes them into a real image
+		// part). Guarded by mu for safety even though the loop runs tool
+		// calls sequentially.
 		var mu sync.Mutex
 		pendingImages := make(map[string]string) // ToolCallID -> "data:image/...;base64,..."
 
-		opts := append([]goai.Option{
-			goai.WithSystem(a.Plugins.Prompt()),
-			goai.WithMessages(messages...),
-			goai.WithTools(a.Plugins.Tools()...),
-			goai.WithSequentialToolExecution(),
-			goai.WithMaxSteps(a.MaxSteps),
-			goai.WithOnToolCallStart(func(info goai.ToolCallStartInfo) {
-				slog.Debug("using tool", "tool", info.ToolName, "step", info.Step)
-				a.Plugins.ToolCall(ctx, info)
-			}),
-			goai.WithOnStepFinish(func(step goai.StepResult) {
-				a.Plugins.StepFinish(ctx, step)
-			}),
-			goai.WithOnAfterToolExecute(func(info goai.AfterToolExecuteInfo) goai.AfterToolExecuteResult {
-				return stashImageToolResult(info, &mu, pendingImages)
-			}),
-			goai.WithOnBeforeStep(func(info goai.BeforeStepInfo) goai.BeforeStepResult {
-				return promoteImageToolResults(info, &mu, pendingImages)
-			}),
-		}, a.ExtraOptions...)
+		tools := a.Plugins.Tools()
+
+		params := a.Params
+		params.Messages = append([]provider.Message(nil), messages...)
+		params.System = a.Plugins.Prompt()
+		params.Tools = goai.ToolDefinitions(tools)
 
 		var err error
-		streamHooks := a.Plugins.StreamHooks()
-		if len(streamHooks) > 0 {
-			sink := func(ev StreamEvent) {
-				for _, h := range streamHooks {
-					h(ctx, ev)
+		result, err = runToolLoop(ctx, a.Model, params, tools, a.MaxSteps, loopHooks{
+			onBeforeStep: func(ctx context.Context, step int, msgs []provider.Message) []provider.Message {
+				return a.Plugins.BeforeStep(ctx, step, msgs)
+			},
+			onStreamEvent: func(ev StreamEvent) { a.Plugins.StreamEvent(ctx, ev) },
+			onStepFinish: func(step goai.StepResult) {
+				a.Plugins.StepFinish(ctx, step)
+			},
+			onToolCall: func(info goai.ToolCallStartInfo) {
+				slog.Debug("using tool", "tool", info.ToolName, "step", info.Step)
+				a.Plugins.ToolCall(ctx, info)
+			},
+			onAfterTool: func(toolCallID, toolName, output string, err error) string {
+				return stashImageToolResult(toolCallID, toolName, output, err, &mu, pendingImages)
+			},
+			onAfterStep: func(ctx context.Context, step int, msgs []provider.Message, contextTokens int) []provider.Message {
+				info := AfterStepInfo{
+					Step:             step,
+					Messages:         promoteImageToolResults(msgs, &mu, pendingImages),
+					ContextTokens:    contextTokens,
+					HighContextUsage: contextTokens > a.ContextWindow/2,
 				}
-			}
-			result, err = a.processStream(ctx, opts, sink)
-		} else {
-			result, err = goai.GenerateText(ctx, a.Model, opts...)
-		}
+				return a.Plugins.AfterStep(ctx, info)
+			},
+		})
 		if err != nil {
 			return nil, err
 		}
@@ -162,34 +161,35 @@ func (a *Agent) Process(ctx context.Context, userInput string, attachments ...At
 
 // stashImageToolResult runs after every tool call. When a tool returns an
 // image as a data: URI, it stashes the URI in pendingImages (keyed by
-// ToolCallID) and replaces the tool-result text with a short placeholder.
-func stashImageToolResult(info goai.AfterToolExecuteInfo, mu *sync.Mutex, pendingImages map[string]string) goai.AfterToolExecuteResult {
-	if info.Error != nil || !isImageDataURI(info.Output) {
-		return goai.AfterToolExecuteResult{}
+// ToolCallID) and returns a short placeholder that replaces the tool-result
+// text. Returns "" when the output should be left untouched.
+func stashImageToolResult(toolCallID, toolName, output string, err error, mu *sync.Mutex, pendingImages map[string]string) string {
+	if err != nil || !isImageDataURI(output) {
+		return ""
 	}
-	mediaType, _, _ := strings.Cut(strings.TrimPrefix(info.Output, "data:"), ";base64,")
+	mediaType, _, _ := strings.Cut(strings.TrimPrefix(output, "data:"), ";base64,")
 
 	mu.Lock()
-	pendingImages[info.ToolCallID] = info.Output
+	pendingImages[toolCallID] = output
 	mu.Unlock()
 
-	return goai.AfterToolExecuteResult{
-		Output: fmt.Sprintf("[%s read successfully; it is attached as an image in the next message]", mediaType),
-	}
+	return fmt.Sprintf("[%s read successfully; it is attached as an image in the next message]", mediaType)
 }
 
-// promoteImageToolResults runs before each step 2+ model call. It follows a
-// placeholder tool-result with a synthetic user message carrying a real
-// PartImage, the only shape providers serialize as an image.
-func promoteImageToolResults(info goai.BeforeStepInfo, mu *sync.Mutex, pendingImages map[string]string) goai.BeforeStepResult {
+// promoteImageToolResults runs after each step's round-trip is appended to
+// the history. It appends a synthetic user message carrying a real PartImage
+// after each placeholder tool-result, the only shape providers serialize as
+// an image. The returned slice replaces the history for the next model call.
+func promoteImageToolResults(msgs []provider.Message, mu *sync.Mutex, pendingImages map[string]string) []provider.Message {
 	mu.Lock()
 	defer mu.Unlock()
 	if len(pendingImages) == 0 {
-		return goai.BeforeStepResult{}
+		return msgs
 	}
 
-	var extra []provider.Message
-	for _, msg := range info.Messages {
+	out := make([]provider.Message, 0, len(msgs)+len(pendingImages))
+	for _, msg := range msgs {
+		out = append(out, msg)
 		if msg.Role != provider.RoleTool {
 			continue
 		}
@@ -202,76 +202,15 @@ func promoteImageToolResults(info goai.BeforeStepInfo, mu *sync.Mutex, pendingIm
 				continue
 			}
 			delete(pendingImages, part.ToolCallID)
-			extra = append(extra, provider.Message{
+			out = append(out, provider.Message{
 				Role:    provider.RoleUser,
 				Content: []provider.Part{{Type: provider.PartImage, URL: dataURI}},
 			})
 		}
 	}
-	return goai.BeforeStepResult{ExtraMessages: extra}
+	return out
 }
 
 func isImageDataURI(s string) bool {
 	return strings.HasPrefix(s, "data:image/") && strings.Contains(s, ";base64,")
-}
-
-// processStream drives goai.StreamText, forwarding text/thinking chunks and
-// tool/step hook events to sink as they occur, then returns the same
-// *goai.TextResult shape GenerateText would have produced.
-func (a *Agent) processStream(ctx context.Context, opts []goai.Option, sink func(StreamEvent)) (*goai.TextResult, error) {
-	opts = append(opts,
-		goai.WithOnToolCallStart(func(info goai.ToolCallStartInfo) {
-			sink(StreamToolCallEvent{Step: info.Step, ToolCallID: info.ToolCallID, ToolName: info.ToolName, Input: info.Input})
-		}),
-		goai.WithOnToolCall(func(info goai.ToolCallInfo) {
-			sink(StreamToolResultEvent{Step: info.Step, ToolCallID: info.ToolCallID, ToolName: info.ToolName, Output: info.Output, IsError: info.Error != nil})
-		}),
-		goai.WithOnStepFinish(func(step goai.StepResult) {
-			sink(StreamStepFinishEvent{Step: step.Number, FinishReason: string(step.FinishReason), Usage: step.Usage})
-		}),
-	)
-
-	stream, err := goai.StreamText(ctx, a.Model, opts...)
-	if err != nil {
-		return nil, err
-	}
-
-	currentStep := 1
-	for chunk := range stream.Stream() {
-		switch chunk.Type {
-		case provider.ChunkText:
-			if chunk.Text != "" {
-				sink(StreamTextDeltaEvent{Step: currentStep, Delta: chunk.Text})
-			}
-		case provider.ChunkReasoning:
-			if chunk.Text != "" {
-				sink(StreamThinkingDeltaEvent{Step: currentStep, Delta: chunk.Text})
-			}
-		case provider.ChunkStepFinish:
-			if src, _ := chunk.Metadata["stepSource"].(string); src == "goai" {
-				currentStep++
-			}
-		}
-	}
-
-	result := stream.Result()
-	if err := stream.Err(); err != nil {
-		return nil, err
-	}
-
-	// goai quirk: for StreamText, TextResult.Text includes reasoning tokens
-	// for backward compatibility (unlike GenerateText, where it's already
-	// text-only) - see the goai.TextResult.Text doc comment. Left as-is, this
-	// leaks the model's thinking straight into whatever the caller sends the
-	// user (observed live: Telegram replies started with a visible reasoning
-	// preamble like "The user is requesting a one-sentence reply..." ahead of
-	// the real answer). Steps[i].Text is documented as reasoning-free, so
-	// rebuild Text from that instead, matching GenerateText's behavior.
-	var clean strings.Builder
-	for _, s := range result.Steps {
-		clean.WriteString(s.Text)
-	}
-	result.Text = clean.String()
-
-	return result, nil
 }

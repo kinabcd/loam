@@ -120,19 +120,21 @@ func TestBuildModelKnownTypesSucceed(t *testing.T) {
 	}
 }
 
-func TestBuildExtraOptionsOnlyIncludesSetFields(t *testing.T) {
-	if got := len(BuildExtraOptions(ModelConfig{ID: "m"})); got != 0 {
-		t.Fatalf("expected no options for a bare ModelConfig, got %d", got)
+func TestBuildParamsOnlyIncludesSetFields(t *testing.T) {
+	p := BuildParams(ModelConfig{ID: "m"})
+	if p.Temperature != nil || p.TopP != nil || p.MaxOutputTokens != 0 || p.ProviderOptions != nil {
+		t.Fatalf("expected zero-value params for a bare ModelConfig, got %+v", p)
 	}
 
 	temp := 0.5
-	opts := BuildExtraOptions(ModelConfig{ID: "m", Temperature: &temp})
-	if len(opts) != 1 {
-		t.Fatalf("expected exactly one option for Temperature, got %d", len(opts))
+	p = BuildParams(ModelConfig{ID: "m", Temperature: &temp})
+	if p.Temperature == nil || *p.Temperature != 0.5 {
+		t.Fatalf("expected Temperature 0.5, got %v", p.Temperature)
 	}
 
-	opts = BuildExtraOptions(ModelConfig{ID: "m", Thinking: &ThinkingConfig{Enabled: true, BudgetTokens: 1024}})
-	if len(opts) != 1 {
-		t.Fatalf("expected exactly one option for Thinking, got %d", len(opts))
+	p = BuildParams(ModelConfig{ID: "m", Thinking: &ThinkingConfig{Enabled: true, BudgetTokens: 1024}})
+	thinking, ok := p.ProviderOptions["thinking"].(map[string]any)
+	if !ok || thinking["type"] != "enabled" || thinking["budgetTokens"] != 1024 {
+		t.Fatalf("expected thinking provider option, got %v", p.ProviderOptions)
 	}
 }

@@ -93,7 +93,7 @@ func newGatewayAgent(name string, ac GatewayAgentConfig, providers map[string]on
 		Workspace:      ac.Workspace,
 		LoamPath:       loamPath,
 		Model:          model,
-		ExtraOptions:   oneshot.BuildExtraOptions(m),
+		Params:         oneshot.BuildParams(m),
 		ContextWindow:  m.ContextWindow,
 		MaxSteps:       ac.MaxSteps,
 		Store:          store,

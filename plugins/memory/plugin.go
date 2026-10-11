@@ -9,13 +9,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/zendev-sh/goai"
-
 	"github.com/kinabcd/loam/agent"
 	"github.com/kinabcd/loam/plugins/agentsmd"
 	"github.com/kinabcd/loam/plugins/exec"
 	"github.com/kinabcd/loam/plugins/fs"
 	"github.com/kinabcd/loam/plugins/skills"
+	"github.com/zendev-sh/goai/provider"
 )
 
 // MemoryPlugin gives the agent persistent memory:
@@ -28,9 +27,9 @@ type MemoryPlugin struct {
 	agent     *agent.Agent
 }
 
-// NewPlugin returns the memory Plugin. AfterChat spawns a one-off
-// sub-agent that writes any lasting notes to the memory files, unless
-// skipPersist is true (this call is itself inside that flush sub-agent).
+// NewPlugin returns the memory Plugin. afterStep spawns a one-off
+// sub-agent that writes any lasting notes to the memory files when the
+// agent reports high context usage.
 func NewPlugin(ag *agent.Agent, workspace, loamPath string) *agent.Plugin {
 	memoryDir := filepath.Join(loamPath, "memory")
 	os.MkdirAll(memoryDir, 0o755)
@@ -42,8 +41,8 @@ func NewPlugin(ag *agent.Agent, workspace, loamPath string) *agent.Plugin {
 		agent:     ag,
 	}
 	return &agent.Plugin{
-		Prompt:        mp.Prompt,
-		HookAfterChat: mp.AfterChat,
+		Prompt:        mp.prompt,
+		HookAfterStep: mp.afterStep,
 	}
 }
 
@@ -72,7 +71,7 @@ func (mp *MemoryPlugin) yesterdayFile() string {
 	return mp.dailyFile(time.Now().AddDate(0, 0, -1))
 }
 
-func (mp *MemoryPlugin) Prompt() string {
+func (mp *MemoryPlugin) prompt() string {
 	b := &strings.Builder{}
 	fmt.Fprintf(b, "# Long-term memory: %s\n\n%s\n\n", mp.longTermFile(), readFileOrEmpty(mp.longTermFile()))
 	fmt.Fprintf(b, "# Today's note: %s\n\n%s\n\n", mp.todayFile(), readFileOrEmpty(mp.todayFile()))
@@ -80,26 +79,13 @@ func (mp *MemoryPlugin) Prompt() string {
 	return b.String()
 }
 
-func (mp *MemoryPlugin) AfterChat(ctx context.Context, messages agent.Messages, result *goai.TextResult, skipPersist bool) {
-	if skipPersist {
-		return
-	}
-	if len(messages) == 0 {
-		return
-	}
-	if len(result.Steps) == 0 {
-		return
-	}
-	last := result.Steps[len(result.Steps)-1]
-	contextTokens := last.Usage.InputTokens + last.Usage.CacheReadTokens + last.Usage.CacheWriteTokens + last.Usage.OutputTokens
-	if contextTokens <= mp.agent.ContextWindow/2 {
+func (mp *MemoryPlugin) afterStep(ctx context.Context, info agent.AfterStepInfo) (ret []provider.Message) {
+	ret = info.Messages
+	if len(info.Messages) == 0 || !info.HighContextUsage {
 		return
 	}
 
 	subName := mp.agent.Name + "-flush"
-	// SkipPersist keeps this sub-agent's own turn from being persisted (see
-	// Agent.skipPersist); it has no SessionPlugin of its own either, so
-	// there's nothing to persist even without this flag.
 	sub, err := agent.New(agent.AgentConfig{
 		Name:          subName,
 		Workspace:     mp.workspace,
@@ -108,7 +94,6 @@ func (mp *MemoryPlugin) AfterChat(ctx context.Context, messages agent.Messages, 
 		Params:        mp.agent.Params,
 		ContextWindow: mp.agent.ContextWindow,
 		MaxSteps:      20,
-		SkipPersist:   true,
 	})
 	if err != nil {
 		slog.Warn("memory flush: failed to create sub-agent", "agent", subName, "error", err)
@@ -117,14 +102,14 @@ func (mp *MemoryPlugin) AfterChat(ctx context.Context, messages agent.Messages, 
 	// snapshot seeds the sub-agent's context with this turn's messages via
 	// HookBuildMessages - a fresh slice so the sub-agent can never
 	// alias/mutate the real turn's data.
-	snapshot := append(agent.Messages(nil), messages...)
+	snapshot := append(agent.Messages(nil), info.Messages...)
 	sub.Plugins = agent.Plugins{
 		{HookBuildMessages: func(ctx context.Context, _ agent.Messages) agent.Messages { return snapshot }},
+		{Prompt: mp.prompt},
 		agentsmd.NewPlugin(mp.workspace),
 		skills.NewPlugin(mp.workspace, mp.loamPath),
 		exec.NewPlugin(mp.workspace),
 		fs.NewPlugin(mp.workspace),
-		NewPlugin(sub, mp.workspace, mp.loamPath),
 	}
 
 	prompt := strings.Join([]string{
@@ -139,4 +124,5 @@ func (mp *MemoryPlugin) AfterChat(ctx context.Context, messages agent.Messages, 
 		slog.Warn("memory flush failed", "agent", subName, "error", err)
 	}
 	slog.Info("memory flush finished", "agent", subName)
+	return
 }

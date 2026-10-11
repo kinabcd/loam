@@ -89,7 +89,7 @@ func TestProcessAnswerHookFiresBeforeAfterChat(t *testing.T) {
 		HookAnswer: func(ctx context.Context, result *goai.TextResult) {
 			order = append(order, "answer_hook:"+result.Text)
 		},
-		HookAfterChat: func(ctx context.Context, messages Messages, result *goai.TextResult, skipPersist bool) {
+		HookAfterChat: func(ctx context.Context, messages Messages, result *goai.TextResult) {
 			order = append(order, "after_chat")
 		},
 	}}
@@ -100,6 +100,36 @@ func TestProcessAnswerHookFiresBeforeAfterChat(t *testing.T) {
 
 	if len(order) != 2 || order[0] != "answer_hook:Hi there!" || order[1] != "after_chat" {
 		t.Fatalf("hook/AfterChat order = %v, want [answer_hook:Hi there! after_chat]", order)
+	}
+}
+
+// TestProcessBeforeChatSkipAfterChatGetsFullHistory verifies that when
+// BeforeChat skips the model call, AfterChat still receives the full
+// transcript: the user message plus the synthetic assistant reply.
+func TestProcessBeforeChatSkipAfterChatGetsFullHistory(t *testing.T) {
+	a := newTestAgent(t, &streamingFakeModel{text: "unused"})
+
+	var got Messages
+	a.Plugins = Plugins{{
+		HookBeforeChat: func(ctx context.Context, messages Messages) (string, bool) {
+			return "skipped reply", true
+		},
+		HookAfterChat: func(ctx context.Context, messages Messages, result *goai.TextResult) {
+			got = messages
+		},
+	}}
+
+	if _, err := a.Process(context.Background(), "hello"); err != nil {
+		t.Fatalf("Process: %v", err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("AfterChat got %d messages, want 2: %+v", len(got), got)
+	}
+	if got[0].Role != provider.RoleUser || got[0].Content[0].Text != "hello" {
+		t.Fatalf("first message = %+v, want user 'hello'", got[0])
+	}
+	if got[1].Role != provider.RoleAssistant || got[1].Content[0].Text != "skipped reply" {
+		t.Fatalf("second message = %+v, want assistant 'skipped reply'", got[1])
 	}
 }
 

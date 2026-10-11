@@ -111,7 +111,7 @@ func Run(ctx context.Context, opts Options) error {
 			skills.NewPlugin(workspace, loamPath),
 			exec.NewPlugin(workspace),
 			fs.NewPlugin(workspace),
-			store.NewPlugin(sessionID, modelCfg.ContextWindow/2, model),
+			store.NewPlugin(sessionID, model),
 		},
 	})
 	if err != nil {

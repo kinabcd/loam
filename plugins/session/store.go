@@ -30,18 +30,16 @@ func NewStore(storePath string) (*Store, error) {
 }
 
 // NewPlugin returns the session persistence Plugin for the session
-// identified by sessionID (a fresh, unsaved ID is fine).
-//
-// - triggerSize: the token count at which compaction triggers (the caller
-//   should pass contextWindow/2).
-// - model: used for compaction and summary generation.
+// identified by sessionID (a fresh, unsaved ID is fine). model is used
+// for compaction and summary generation.
 //
 // It must NOT be added to a flush sub-agent's Plugins - that Agent has no
 // session of its own to load or save.
-func (st *Store) NewPlugin(sessionID string, triggerSize int, model provider.LanguageModel) *agent.Plugin {
-	sp := &SessionPlugin{triggerSize: triggerSize, model: model, store: st, session: &Session{ID: sessionID}}
+func (st *Store) NewPlugin(sessionID string, model provider.LanguageModel) *agent.Plugin {
+	sp := &SessionPlugin{model: model, store: st, session: &Session{ID: sessionID}}
 	return &agent.Plugin{
 		HookBuildMessages: sp.BuildMessages,
+		HookAfterStep:     sp.AfterStep,
 		HookAfterChat:     sp.AfterChat,
 	}
 }

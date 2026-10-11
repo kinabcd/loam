@@ -11,12 +11,13 @@ import (
 
 // SessionPlugin owns <loamPath>/sessions/<id>.json end to end - the only
 // thing in this package that holds a *Session across calls.
-// HookBuildMessages reloads the session each turn; HookAfterChat runs compaction and Session Summary before writing back.
+// HookBuildMessages reloads the session each turn; HookAfterStep compacts the
+// history when context usage is high; HookAfterChat generates the Session
+// Summary and writes the session back.
 type SessionPlugin struct {
-	triggerSize int
-	model       provider.LanguageModel
-	store       *Store
-	session     *Session
+	model   provider.LanguageModel
+	store   *Store
+	session *Session
 }
 
 // BuildMessages reloads sp.session by ID from the store before this turn's
@@ -32,15 +33,11 @@ func (sp *SessionPlugin) BuildMessages(ctx context.Context, messages agent.Messa
 	return sess.Messages
 }
 
-// AfterChat brings sp.session up to date with this turn's final messages,
-// runs compaction and Session Summary generation, then persists it - unless
-// skipPersist is true, meaning this Process call ran entirely in-memory.
-func (sp *SessionPlugin) AfterChat(ctx context.Context, messages agent.Messages, result *goai.TextResult, skipPersist bool) {
-	if skipPersist {
-		return
-	}
+// AfterChat updates sp.session with this turn's final messages (the loop's
+// final history, already compacted if HookAfterStep fired), generates the
+// Session Summary, then persists it.
+func (sp *SessionPlugin) AfterChat(ctx context.Context, messages agent.Messages, result *goai.TextResult) {
 	sp.session.Messages = messages
-	sp.maybeCompact(ctx, result)
 	sp.generateSummary(ctx)
 	if err := sp.store.Save(sp.session); err != nil {
 		slog.Warn("session save failed", "session", sp.session.ID, "error", err)
@@ -55,33 +52,33 @@ var disableThinkingOption = goai.WithProviderOptions(map[string]any{
 	"thinking": map[string]any{"type": "disabled"},
 })
 
-// maybeCompact checks whether this round's context usage exceeds half of the
-// agent's ContextWindow and, if so, replaces sp.session.Messages with a
-// compacted summary produced by one extra LLM call.
+// AfterStep compacts the history when the agent reports high context usage.
+// It is the HookAfterStep implementation: the agent computes
+// info.HighContextUsage (context tokens > ContextWindow/2) and passes it in,
+// so this hook no longer needs a triggerSize or the step's usage.
+//
+// On success it replaces the loop's history (the returned slice) and
+// sp.session.Messages with a compacted summary produced by one extra LLM
+// call. When the history ends on a tool result, the last assistant message
+// and everything after it are kept verbatim - the model is mid tool round
+// and must not lose the round-trip it is about to answer. On failure the
+// history is returned unchanged.
 //
 // This is destructive and irreversible by design: on success the original
 // per-turn history is discarded in favor of the summary text.
-func (sp *SessionPlugin) maybeCompact(ctx context.Context, result *goai.TextResult) {
-	if sp.triggerSize <= 0 {
-		return // compaction disabled
+func (sp *SessionPlugin) AfterStep(ctx context.Context, info agent.AfterStepInfo) []provider.Message {
+	if !info.HighContextUsage {
+		return info.Messages
 	}
-	if len(result.Steps) == 0 {
-		return
-	}
-	last := result.Steps[len(result.Steps)-1]
-	contextTokens := last.Usage.InputTokens + last.Usage.CacheReadTokens + last.Usage.CacheWriteTokens + last.Usage.OutputTokens
-	if contextTokens <= sp.triggerSize {
-		return
-	}
-	slog.Debug("compacting session", "session", sp.session.ID, "context_tokens", contextTokens, "trigger_size", sp.triggerSize)
+	slog.Debug("compacting session", "session", sp.session.ID, "context_tokens", info.ContextTokens)
 
 	// The real history usually ends on an assistant/tool turn. Without a
 	// trailing user message actually requesting the summary, some models
 	// just continue that last turn instead of following the system prompt
 	// (same issue found in generateSummary) - so a live user turn is
 	// appended here too, built from a fresh slice so it never aliases
-	// sp.session.Messages' backing array.
-	messages := append(append(agent.Messages(nil), sp.session.Messages...), goai.UserMessage(compactionUserPrompt))
+	// info.Messages' backing array.
+	messages := append(append(agent.Messages(nil), info.Messages...), goai.UserMessage(compactionUserPrompt))
 	summary, err := goai.GenerateText(ctx, sp.model,
 		goai.WithSystem(compactionSystemPrompt),
 		goai.WithMessages(messages...),
@@ -90,13 +87,32 @@ func (sp *SessionPlugin) maybeCompact(ctx context.Context, result *goai.TextResu
 	)
 	if err != nil {
 		slog.Warn("session compaction failed, keeping uncompacted history", "session", sp.session.ID, "error", err)
-		return
+		return info.Messages
 	}
 
-	sp.session.Messages = agent.Messages{
-		goai.UserMessage("[之前的對話已自動壓縮，以下是摘要]\n" + summary.Text),
-		goai.AssistantMessage("好的，我會依據這份摘要的內容繼續協助。"),
+	// When the history ends on a tool result, keep the last assistant
+	// message and everything after it: the model is mid tool round and must
+	// not lose the round-trip it is about to answer.
+	tail := agent.Messages(nil)
+	if n := len(info.Messages); n > 0 && info.Messages[n-1].Role == provider.RoleTool {
+		for i := n - 1; i >= 0; i-- {
+			if info.Messages[i].Role == provider.RoleAssistant {
+				tail = info.Messages[i:]
+				break
+			}
+		}
 	}
+
+	compacted := agent.Messages{
+		goai.UserMessage("[之前的對話已自動壓縮，以下是摘要]\n" + summary.Text),
+	}
+	if len(tail) == 0 {
+		compacted = append(compacted, goai.AssistantMessage("好的，我會依據這份摘要的內容繼續協助。"))
+	} else {
+		compacted = append(compacted, tail...)
+	}
+	sp.session.Messages = compacted
+	return compacted
 }
 
 // stripToText reduces messages to a lightweight, text-only transcript: plain

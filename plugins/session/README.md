@@ -28,16 +28,16 @@ func (s *Store) Load(id string) (*Session, error)
 func (s *Store) LastID() (string, error)
 func (s *Store) Save(sess *Session) error
 func (s *Store) List() ([]SessionMeta, error)
-func (s *Store) NewPlugin(sessionID string, triggerSize int, model provider.LanguageModel) *agent.Plugin
+func (s *Store) NewPlugin(sessionID string, model provider.LanguageModel) *agent.Plugin
 ```
 
 - `Load` 對不存在的 ID 回傳空的新 session（非錯誤），讓 `-session <id>` 兼作「缺檔即建立」。
-- `NewPlugin` 回傳綁定該 Store 的 `SessionPlugin`；`triggerSize` 是壓縮觸發的 token 閾值（0＝停用），`model` 供摘要與壓縮使用。
+- `NewPlugin` 回傳綁定該 Store 的 `SessionPlugin`；`model` 供摘要與壓縮使用。
 
 ## `SessionPlugin`
 
 掛進 `agent.Process` 的 plugin，負責：
 
-- **持久化**：每輪對話結束後把訊息存回磁碟。
+- **持久化**：每輪對話結束後把 loop 的最終歷史（若觸發過壓縮，即壓縮後的歷史）存回磁碟。
 - **Summary**：每輪結束後自動產生一句話摘要（≤20 字），存入 `Session.Summary`，供 `-r` 列出 session 時顯示。
-- **壓縮**：歷史 token 數超過 `triggerSize` 時，自動把完整歷史改寫成一份摘要，避免 context 無限累積。壓縮是破壞性操作，原始對話內容不會保留。
+- **壓縮**：在 `HookAfterStep` 中，當 agent 回報 `HighContextUsage` 時，自動把完整歷史改寫成一份摘要，避免 context 無限累積。若歷史結尾是 tool result（模型正在 tool round 中），最後一則 assistant 訊息及其後的訊息會原樣保留。壓縮是破壞性操作，原始對話內容不會保留。

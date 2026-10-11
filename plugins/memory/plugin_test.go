@@ -33,13 +33,13 @@ func (m *recordingModel) DoStream(ctx context.Context, params provider.GenerateP
 	return &provider.StreamResult{Stream: ch}, nil
 }
 
-// TestMemoryPluginAfterChatSeedsFlushSubAgentWithSnapshot is a regression
-// test for the switch away from Session.Clone(): AfterChat no longer reads
+// TestMemoryPluginAfterStepSeedsFlushSubAgentWithSnapshot is a regression
+// test for the switch away from Session.Clone(): afterStep no longer reads
 // any session state off *Agent (there is none), so it must seed the flush
-// sub-agent's context from the messages parameter itself, via a synthetic
+// sub-agent's context from info.Messages itself, via a synthetic
 // HookBuildMessages plugin, and that snapshot must be independent of the
 // caller's slice.
-func TestMemoryPluginAfterChatSeedsFlushSubAgentWithSnapshot(t *testing.T) {
+func TestMemoryPluginAfterStepSeedsFlushSubAgentWithSnapshot(t *testing.T) {
 	workspace := t.TempDir()
 	loamPath := t.TempDir()
 	model := &recordingModel{reply: "done"}
@@ -51,14 +51,15 @@ func TestMemoryPluginAfterChatSeedsFlushSubAgentWithSnapshot(t *testing.T) {
 	plugin := NewPlugin(a, workspace, loamPath)
 
 	messages := agent.Messages{goai.UserMessage("remember this"), goai.AssistantMessage("ok")}
-	// The flush only fires once this turn's context usage exceeds
-	// ContextWindow/2 (default 64000/2 = 32000), so report a Step whose
-	// usage clears that bar.
-	result := &goai.TextResult{
-		Text:  "ok",
-		Steps: []goai.StepResult{{Usage: provider.Usage{InputTokens: 40000}}},
+	// The flush only fires when the agent reports high context usage
+	// (context tokens > ContextWindow/2).
+	info := agent.AfterStepInfo{
+		Step:             1,
+		Messages:         messages,
+		ContextTokens:    40000,
+		HighContextUsage: true,
 	}
-	plugin.HookAfterChat(context.Background(), messages, result, false)
+	plugin.HookAfterStep(context.Background(), info)
 
 	if len(model.calls) == 0 {
 		t.Fatalf("expected the flush sub-agent to call the model at least once")
@@ -73,26 +74,5 @@ func TestMemoryPluginAfterChatSeedsFlushSubAgentWithSnapshot(t *testing.T) {
 	messages[0] = goai.UserMessage("mutated")
 	if got[0].Content[0].Text != "remember this" {
 		t.Fatalf("snapshot aliased the caller's messages slice: %+v", got[0])
-	}
-}
-
-// TestMemoryPluginAfterChatSkipsWhenSkipPersistIsSet guards against the
-// flush sub-agent recursing into another flush of its own.
-func TestMemoryPluginAfterChatSkipsWhenSkipPersistIsSet(t *testing.T) {
-	workspace := t.TempDir()
-	loamPath := t.TempDir()
-	model := &recordingModel{reply: "done"}
-
-	a, err := agent.New(agent.AgentConfig{Name: "test", Workspace: workspace, LoamPath: loamPath, Model: model})
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
-	plugin := NewPlugin(a, workspace, loamPath)
-
-	messages := agent.Messages{goai.UserMessage("remember this"), goai.AssistantMessage("ok")}
-	plugin.HookAfterChat(context.Background(), messages, &goai.TextResult{Text: "ok"}, true)
-
-	if len(model.calls) != 0 {
-		t.Fatalf("expected no flush sub-agent when skipPersist is true, got %d model calls", len(model.calls))
 	}
 }

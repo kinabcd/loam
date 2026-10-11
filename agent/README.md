@@ -22,7 +22,6 @@ func New(cfg AgentConfig) (*Agent, error)
 | `ContextWindow` | model 的 context window；`<= 0` 時套用 `DefaultContextWindow`（64000） |
 | `Plugins` | plugin 清單，依序執行（見下） |
 | `MaxSteps` | 單回合最多 generation step 數；`<= 0` 時套用 `DefaultMaxSteps`（100） |
-| `SkipPersist` | `true` 時 state-persisting plugin（如 `SessionPlugin`）不落盤（不存檔、不產生 Summary、不壓縮）；`MemoryPlugin` 的 flush sub-agent 會帶入 |
 
 ### 預設值
 
@@ -51,7 +50,7 @@ a, err := agent.New(agent.AgentConfig{
         skills.NewPlugin(workspace, loamPath),
         exec.NewPlugin(workspace),
         fs.NewPlugin(workspace),
-        store.NewPlugin(sessionID, 100000, model), // triggerSize = contextWindow/2
+        store.NewPlugin(sessionID, model),
     },
 })
 if err != nil {
@@ -92,7 +91,7 @@ type Plugin struct {
     HookToolCall      func(ctx context.Context, info goai.ToolCallStartInfo)
     HookAfterStep     func(ctx context.Context, info AfterStepInfo) []provider.Message
     HookAnswer        func(ctx context.Context, result *goai.TextResult)
-    HookAfterChat     func(ctx context.Context, messages Messages, result *goai.TextResult, skipPersist bool)
+    HookAfterChat     func(ctx context.Context, messages Messages, result *goai.TextResult)
 }
 ```
 
@@ -126,7 +125,7 @@ type AfterStepInfo struct {
 | `HookToolCall` | 每個工具執行前觸發 |
 | `HookAfterStep` | 每個 step 的 round-trip 併入歷史後觸發（含最後一個無 tool 的 step）；收到 `AfterStepInfo`（step、messages、`ContextTokens`、`HighContextUsage`），回傳值取代歷史，可用來壓縮／改寫 |
 | `HookAnswer` | 模型答案併入歷史後、`HookAfterChat` 之前觸發 |
-| `HookAfterChat` | 接收本輪完整 `Messages` 與 `*goai.TextResult`，供持久化／記憶類 plugin 使用；`skipPersist` 為 true 時代表這輪完全在記憶體執行，持久化類 plugin 應直接回傳 |
+| `HookAfterChat` | 接收本輪最終 `Messages`（loop 的最終歷史，可能已被 `HookAfterStep` 壓縮／改寫）與 `*goai.TextResult`，供持久化／記憶類 plugin 使用 |
 
 ### StreamEvent
 
@@ -147,7 +146,6 @@ type Messages []provider.Message // 對話歷史（含 tool_use/tool_result）
 ```
 
 - `AppendUser(text, attachments...)`：把使用者輸入與附件組成一則訊息併入歷史。
-- `AppendResult(result)`：把模型回應（assistant／tool 訊息）併入歷史。
 
 ## `Process`
 
@@ -211,6 +209,6 @@ agent plugin 各自是 `plugins/` 下的獨立套件，皆提供 `NewPlugin(...)
 | `fs` | `plugins/fs/` | `read`／`write`／`edit` 檔案工具 |
 | `session` | `plugins/session/` | session 持久化：載入／存檔、compaction、Session Summary |
 
-`session` 的 plugin 由 `*Store` 建立：`store.NewPlugin(sessionID, triggerSize, model)`（`triggerSize` 傳 `contextWindow/2`）。
+`session` 的 plugin 由 `*Store` 建立：`store.NewPlugin(sessionID, model)`。壓縮由 agent 的 `HighContextUsage` 訊號驅動（context token 數超過 `ContextWindow/2`），不需要 `triggerSize`。
 
 **執行安全性**：所有工具（`exec`／`read`／`write`／`edit`）皆**不經確認、自動執行**。若之後需要權限閘門（allowlist／confirmation），可透過 `goai.WithOnBeforeToolExecute` hook 擴充。

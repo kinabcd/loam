@@ -30,8 +30,6 @@ type Agent struct {
 	ContextWindow int                     // > 0 always; defaulted in New
 	Plugins       Plugins
 	MaxSteps      int
-
-	skipPersist bool
 }
 
 // AgentConfig is the input to New. All fields are already resolved by the
@@ -45,10 +43,6 @@ type AgentConfig struct {
 	ContextWindow int
 	Plugins       Plugins
 	MaxSteps      int
-	// SkipPersist, when true, tells HookAfterChat plugins to skip persisting
-	// to disk (Session Summary, compaction, Store.Save). Set by
-	// MemoryPlugin's flush sub-agent so it never writes back.
-	SkipPersist bool
 }
 
 // New assembles an Agent from cfg, applying defaults for MaxSteps and
@@ -72,7 +66,6 @@ func New(cfg AgentConfig) (*Agent, error) {
 		ContextWindow: contextWindow,
 		Plugins:       cfg.Plugins,
 		MaxSteps:      maxSteps,
-		skipPersist:   cfg.SkipPersist,
 	}, nil
 }
 
@@ -82,10 +75,9 @@ func New(cfg AgentConfig) (*Agent, error) {
 func (a *Agent) Process(ctx context.Context, userInput string, attachments ...Attachment) (*goai.TextResult, error) {
 
 	// messages exists only for the duration of this call - it's a plain
-	// carrier for AppendUser/AppendResult's message-building logic, not
-	// persisted state. Whatever history matters (e.g. from disk) has to
-	// come in through a plugin's HookBuildMessages; SessionPlugin is the one
-	// that does that.
+	// carrier for building the turn's initial history, not persisted state.
+	// Whatever history matters (e.g. from disk) has to come in through a
+	// plugin's HookBuildMessages; SessionPlugin is the one that does that.
 	var messages Messages
 	messages = a.Plugins.BuildMessages(ctx, messages)
 
@@ -94,17 +86,15 @@ func (a *Agent) Process(ctx context.Context, userInput string, attachments ...At
 	}
 
 	var result *goai.TextResult
-	var skipped bool
+	var finalMessages []provider.Message
 	if resp, skip := a.Plugins.BeforeChat(ctx, messages); skip {
 		result = &goai.TextResult{
 			Text:             resp,
 			FinishReason:     provider.FinishStop,
 			ResponseMessages: []provider.Message{goai.AssistantMessage(resp)},
 		}
-		skipped = true
-	}
-
-	if !skipped {
+		finalMessages = append(append(Messages(nil), messages...), result.ResponseMessages...)
+	} else {
 		// pendingImages carries a tool's real image bytes from onAfterTool
 		// (which strips them out of the text that reaches the model/session
 		// history) to onAfterStep (which promotes them into a real image
@@ -121,7 +111,7 @@ func (a *Agent) Process(ctx context.Context, userInput string, attachments ...At
 		params.Tools = goai.ToolDefinitions(tools)
 
 		var err error
-		result, err = runToolLoop(ctx, a.Model, params, tools, a.MaxSteps, loopHooks{
+		result, finalMessages, err = runToolLoop(ctx, a.Model, params, tools, a.MaxSteps, loopHooks{
 			onBeforeStep: func(ctx context.Context, step int, msgs []provider.Message) []provider.Message {
 				return a.Plugins.BeforeStep(ctx, step, msgs)
 			},
@@ -149,12 +139,11 @@ func (a *Agent) Process(ctx context.Context, userInput string, attachments ...At
 		if err != nil {
 			return nil, err
 		}
+		finalMessages = append(Messages(nil), finalMessages...)
 	}
 
-	messages.AppendResult(result)
-
 	a.Plugins.Answer(ctx, result)
-	a.Plugins.AfterChat(ctx, messages, result, a.skipPersist)
+	a.Plugins.AfterChat(ctx, finalMessages, result)
 
 	return result, nil
 }

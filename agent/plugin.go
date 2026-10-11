@@ -74,10 +74,7 @@ type Plugin struct {
 	HookAnswer func(ctx context.Context, result *goai.TextResult)
 
 	// HookAfterChat runs after a chat turn completes.
-	//
-	// - skipPersist: true when this Process call ran entirely in-memory, so
-	//   plugins that spawn sub-agents should check it and return early.
-	HookAfterChat func(ctx context.Context, messages Messages, result *goai.TextResult, skipPersist bool)
+	HookAfterChat func(ctx context.Context, messages Messages, result *goai.TextResult)
 }
 
 // Plugins is the ordered set of plugins an Agent runs. All methods iterate in
@@ -205,12 +202,11 @@ func (ps Plugins) Answer(ctx context.Context, result *goai.TextResult) {
 	}
 }
 
-// AfterChat runs every plugin's HookAfterChat in order, passing skipPersist
-// through unchanged.
-func (ps Plugins) AfterChat(ctx context.Context, messages Messages, result *goai.TextResult, skipPersist bool) {
+// AfterChat runs every plugin's HookAfterChat in order.
+func (ps Plugins) AfterChat(ctx context.Context, messages Messages, result *goai.TextResult) {
 	for _, p := range ps {
 		if p.HookAfterChat != nil {
-			p.HookAfterChat(ctx, messages, result, skipPersist)
+			p.HookAfterChat(ctx, messages, result)
 		}
 	}
 }

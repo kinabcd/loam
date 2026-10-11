@@ -81,7 +81,7 @@ func (a *Agent) newAgent(sessionID string) (*agentpkg.Agent, error) {
 			skills.NewPlugin(a.Workspace, a.LoamPath),
 			exec.NewPlugin(a.Workspace),
 			fs.NewPlugin(a.Workspace),
-			a.Store.NewPlugin(sessionID, a.ContextWindow/2, a.Model),
+			a.Store.NewPlugin(sessionID, a.Model),
 		},
 	})
 	if err != nil {

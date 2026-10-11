@@ -61,7 +61,10 @@ func contextTokens(usage provider.Usage) int {
 //
 // The returned *goai.TextResult mirrors the shape goai's own tool loop
 // produces (Steps, TotalUsage, ResponseMessages, ...), so existing consumers
-// (gateway, oneshot, session/memory plugins) work unchanged.
+// (gateway, oneshot, session/memory plugins) work unchanged. The second
+// return value is the loop's final message history - possibly rewritten by
+// onAfterStep (e.g. compaction) - so the caller can persist exactly what the
+// model last saw.
 func runToolLoop(
 	ctx context.Context,
 	model provider.LanguageModel,
@@ -69,10 +72,10 @@ func runToolLoop(
 	tools []goai.Tool,
 	maxSteps int,
 	hooks loopHooks,
-) (*goai.TextResult, error) {
+) (*goai.TextResult, []provider.Message, error) {
 	toolMap, err := buildToolMap(tools)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	// Clone so the loop's appends never mutate the caller's slice.
@@ -99,11 +102,11 @@ func runToolLoop(
 
 		sr, err := model.DoStream(ctx, params)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		ds := drainStep(sr.Stream, hooks.onStreamEvent, step)
 		if ds.err != nil {
-			return nil, ds.err
+			return nil, nil, ds.err
 		}
 
 		// Guard: provider closed the stream without any meaningful chunks.
@@ -147,11 +150,12 @@ func runToolLoop(
 		// client tool calls; keep looping so the model can finish.
 		if ds.finishReason != provider.FinishToolCalls ||
 			(len(ds.toolCalls) == 0 && !hasProviderDefinedTools(tools)) {
+			// Append the final assistant message so the returned history
+			// (and onAfterStep, when set) observes the complete history. It
+			// is not added to delta because buildResponseMessages appends it
+			// to ResponseMessages itself.
+			msgs = appendAssistantRoundTrip(msgs, ds.text, ds.reasoning, ds.toolCalls, nil, ds.content)
 			if hooks.onAfterStep != nil {
-				// Append the final assistant message so onAfterStep observes
-				// the complete history. It is not added to delta because
-				// buildResponseMessages appends it to ResponseMessages itself.
-				msgs = appendAssistantRoundTrip(msgs, ds.text, ds.reasoning, ds.toolCalls, nil, ds.content)
 				msgs = hooks.onAfterStep(ctx, step, msgs, contextTokens(ds.usage))
 				params.Messages = msgs
 			}
@@ -174,7 +178,8 @@ func runToolLoop(
 	}
 
 	stepsExhausted := len(steps) >= maxSteps && len(steps) > 0 && lastStepHadTool
-	return assembleTextResult(steps, totalUsage, lastFinish, lastResponse, delta, lastReasoning, stepsExhausted), nil
+	result := assembleTextResult(steps, totalUsage, lastFinish, lastResponse, delta, lastReasoning, stepsExhausted)
+	return result, msgs, nil
 }
 
 // drainStep consumes one step's chunk stream and accumulates the same state

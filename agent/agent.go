@@ -13,7 +13,9 @@ import (
 
 // DefaultContextWindow is applied to Agent.ContextWindow when the caller
 // does not set it; it feeds MemoryPlugin's flush threshold.
-const DefaultContextWindow = 64000
+const DefaultContextWindow = 131072
+
+const DefaultMaxOutputTokens = 16384
 
 // DefaultMaxSteps is used for Agent.MaxSteps when the caller does not set it.
 const DefaultMaxSteps = 100
@@ -22,14 +24,16 @@ const DefaultMaxSteps = 100
 // conversational turn (Process). It holds no session/persistence state of
 // its own - that is entirely SessionPlugin's job.
 type Agent struct {
-	Name          string
-	Workspace     string
-	LoamPath      string
-	Model         provider.LanguageModel
-	Params        provider.GenerateParams // generation params explicitly set in config
-	ContextWindow int                     // > 0 always; defaulted in New
-	Plugins       Plugins
-	MaxSteps      int
+	Name      string
+	Workspace string
+	LoamPath  string
+	Model     provider.LanguageModel
+	Params    provider.GenerateParams // generation params explicitly set in config
+	Plugins   Plugins
+
+	ContextWindow   int // > 0 always; defaulted in New
+	MaxOutputTokens int // > 0 always; defaulted in New
+	MaxSteps        int
 }
 
 // AgentConfig is the input to New. All fields are already resolved by the
@@ -56,24 +60,30 @@ func New(cfg AgentConfig) (*Agent, error) {
 	if contextWindow <= 0 {
 		contextWindow = DefaultContextWindow
 	}
+	maxOutput := cfg.Params.MaxOutputTokens
+	if maxOutput <= 0 {
+		maxOutput = DefaultMaxOutputTokens
+	}
 
 	return &Agent{
-		Name:          cfg.Name,
-		Workspace:     cfg.Workspace,
-		LoamPath:      cfg.LoamPath,
-		Model:         cfg.Model,
-		Params:        cfg.Params,
-		ContextWindow: contextWindow,
-		Plugins:       cfg.Plugins,
-		MaxSteps:      maxSteps,
+		Name:      cfg.Name,
+		Workspace: cfg.Workspace,
+		LoamPath:  cfg.LoamPath,
+		Model:     cfg.Model,
+		Params:    cfg.Params,
+		Plugins:   cfg.Plugins,
+
+		ContextWindow:   contextWindow,
+		MaxOutputTokens: maxOutput,
+		MaxSteps:        maxSteps,
 	}, nil
 }
 
 // Process runs one conversational turn: builds the prompt and tool set from
 // all Plugins, appends the user's message, calls the model, appends the
 // response, and runs the AfterChat hooks.
-func (a *Agent) Process(ctx context.Context, userInput string, attachments ...Attachment) (*goai.TextResult, error) {
-
+func (a *Agent) Process(parentCtx context.Context, userInput string, attachments ...Attachment) (*goai.TextResult, error) {
+	ctx := &agentContext{Context: parentCtx, agent: a}
 	// messages exists only for the duration of this call - it's a plain
 	// carrier for building the turn's initial history, not persisted state.
 	// Whatever history matters (e.g. from disk) has to come in through a
@@ -112,7 +122,7 @@ func (a *Agent) Process(ctx context.Context, userInput string, attachments ...At
 
 		var err error
 		result, finalMessages, err = runToolLoop(ctx, a.Model, params, tools, a.MaxSteps, loopHooks{
-			onBeforeStep: func(ctx context.Context, step int, msgs []provider.Message) []provider.Message {
+			onBeforeStep: func(ctx Context, step int, msgs []provider.Message) []provider.Message {
 				return a.Plugins.BeforeStep(ctx, step, msgs)
 			},
 			onStreamEvent: func(ev StreamEvent) { a.Plugins.StreamEvent(ctx, ev) },
@@ -126,12 +136,12 @@ func (a *Agent) Process(ctx context.Context, userInput string, attachments ...At
 			onAfterTool: func(toolCallID, toolName, output string, err error) string {
 				return stashImageToolResult(toolCallID, toolName, output, err, &mu, pendingImages)
 			},
-			onAfterStep: func(ctx context.Context, step int, msgs []provider.Message, contextTokens int) []provider.Message {
+			onAfterStep: func(ctx Context, step int, msgs []provider.Message, contextTokens int) []provider.Message {
 				info := AfterStepInfo{
 					Step:             step,
 					Messages:         promoteImageToolResults(msgs, &mu, pendingImages),
 					ContextTokens:    contextTokens,
-					HighContextUsage: contextTokens > a.ContextWindow/2,
+					HighContextUsage: contextTokens >= a.ContextWindow-a.MaxOutputTokens,
 				}
 				return a.Plugins.AfterStep(ctx, info)
 			},

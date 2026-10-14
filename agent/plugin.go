@@ -24,6 +24,28 @@ type AfterStepInfo struct {
 	HighContextUsage bool
 }
 
+type Context interface {
+	context.Context
+	EmitBeforeCompacting(messages Messages)
+}
+
+// NewContext wraps a context.Context for use in plugin hooks outside of
+// Agent.Process (e.g. tests).
+func NewContext(ctx context.Context) Context {
+	return &agentContext{Context: ctx}
+}
+
+type agentContext struct {
+	context.Context
+	agent *Agent
+}
+
+func (ac *agentContext) EmitBeforeCompacting(messages Messages) {
+	if ac.agent != nil {
+		ac.agent.Plugins.BeforeCompacting(ac, messages)
+	}
+}
+
 // Plugin extends an agent's behavior via optional hooks. Any field may be
 // left nil, in which case that hook is skipped.
 type Plugin struct {
@@ -35,46 +57,53 @@ type Plugin struct {
 
 	// HookBuildMessages runs before a chat request is sent, letting the plugin
 	// transform or augment the outgoing message list.
-	HookBuildMessages func(ctx context.Context, messages Messages) Messages
+	HookBuildMessages func(ctx Context, messages Messages) Messages
 
 	// HookBeforeChat runs before a chat request is sent. If it returns
 	// skip=true, the returned string is used as the response and the chat
 	// call is skipped; if skip=false, the string is ignored.
-	HookBeforeChat func(ctx context.Context, messages Messages) (response string, skip bool)
+	HookBeforeChat func(ctx Context, messages Messages) (response string, skip bool)
 
 	// HookBeforeStep runs before every step's model call, including the
 	// first. The returned slice REPLACES the message history for the next
 	// call, so it can append or rewrite the conversation before the model
 	// sees it.
-	HookBeforeStep func(ctx context.Context, step int, messages []provider.Message) []provider.Message
+	HookBeforeStep func(ctx Context, step int, messages []provider.Message) []provider.Message
 
 	// HookStreamEvent runs for each StreamEvent emitted while a chat request
 	// is in flight. Process always drives the model via DoStream; setting
 	// this on any plugin makes the stream events (text/thinking deltas,
 	// tool call/result, step finish) get forwarded to it.
-	HookStreamEvent func(ctx context.Context, ev StreamEvent)
+	HookStreamEvent func(ctx Context, ev StreamEvent)
 
 	// HookStepFinish runs after each generation step completes. It fires
 	// after the LLM call returns and BEFORE that step's tool calls execute.
-	HookStepFinish func(ctx context.Context, step goai.StepResult)
+	HookStepFinish func(ctx Context, step goai.StepResult)
 
 	// HookToolCall runs right before each tool executes. It is the
 	// user-facing counterpart of the "using tool" debug log.
-	HookToolCall func(ctx context.Context, info goai.ToolCallStartInfo)
+	HookToolCall func(ctx Context, info goai.ToolCallStartInfo)
 
 	// HookAfterStep runs after each step's round-trip is appended to the
 	// history, including the final no-tool step. The returned slice
 	// REPLACES the history, so it can compact or rewrite it before the next
 	// step (or before the turn ends).
-	HookAfterStep func(ctx context.Context, info AfterStepInfo) []provider.Message
+	HookAfterStep func(ctx Context, info AfterStepInfo) []provider.Message
+
+	// HookBeforeCompacting runs right before a plugin starts compacting the
+	// history. It is triggered via ctx.EmitBeforeCompacting() so that other
+	// plugins (e.g. a channel reply plugin) can react - for example, notify
+	// the user that compaction is in progress. messages is the history that
+	// is about to be compacted.
+	HookBeforeCompacting func(ctx Context, messages Messages)
 
 	// HookAnswer runs as soon as the model's answer is appended - before
 	// compaction, summary generation, persistence, and HookAfterChat run.
 	// Use this to react to the answer as fast as possible.
-	HookAnswer func(ctx context.Context, result *goai.TextResult)
+	HookAnswer func(ctx Context, result *goai.TextResult)
 
 	// HookAfterChat runs after a chat turn completes.
-	HookAfterChat func(ctx context.Context, messages Messages, result *goai.TextResult)
+	HookAfterChat func(ctx Context, messages Messages, result *goai.TextResult)
 }
 
 // Plugins is the ordered set of plugins an Agent runs. All methods iterate in
@@ -111,7 +140,7 @@ func (ps Plugins) Tools() []goai.Tool {
 // model call. The message list is threaded through each hook, so a plugin can
 // append or rewrite it. Plugins with no HookBeforeStep set are skipped, so
 // calling this when none are interested is a no-op.
-func (ps Plugins) BeforeStep(ctx context.Context, step int, messages []provider.Message) []provider.Message {
+func (ps Plugins) BeforeStep(ctx Context, step int, messages []provider.Message) []provider.Message {
 	for _, p := range ps {
 		if p.HookBeforeStep != nil {
 			messages = p.HookBeforeStep(ctx, step, messages)
@@ -123,7 +152,7 @@ func (ps Plugins) BeforeStep(ctx context.Context, step int, messages []provider.
 // StreamEvent runs every plugin's HookStreamEvent in order, for each event
 // the tool loop emits. Plugins with no HookStreamEvent set are skipped, so
 // calling this when none are interested is a no-op.
-func (ps Plugins) StreamEvent(ctx context.Context, ev StreamEvent) {
+func (ps Plugins) StreamEvent(ctx Context, ev StreamEvent) {
 	for _, p := range ps {
 		if p.HookStreamEvent != nil {
 			p.HookStreamEvent(ctx, ev)
@@ -134,7 +163,7 @@ func (ps Plugins) StreamEvent(ctx context.Context, ev StreamEvent) {
 // StepFinish runs every plugin's HookStepFinish in order, after each
 // generation step completes. Plugins with no HookStepFinish set are skipped,
 // so calling this when none are interested is a no-op.
-func (ps Plugins) StepFinish(ctx context.Context, step goai.StepResult) {
+func (ps Plugins) StepFinish(ctx Context, step goai.StepResult) {
 	for _, p := range ps {
 		if p.HookStepFinish != nil {
 			p.HookStepFinish(ctx, step)
@@ -145,7 +174,7 @@ func (ps Plugins) StepFinish(ctx context.Context, step goai.StepResult) {
 // ToolCall runs every plugin's HookToolCall in order, right before a tool
 // executes (goai's OnToolCallStart). Plugins with no HookToolCall set are
 // skipped, so calling this when none are interested is a no-op.
-func (ps Plugins) ToolCall(ctx context.Context, info goai.ToolCallStartInfo) {
+func (ps Plugins) ToolCall(ctx Context, info goai.ToolCallStartInfo) {
 	for _, p := range ps {
 		if p.HookToolCall != nil {
 			p.HookToolCall(ctx, info)
@@ -158,7 +187,7 @@ func (ps Plugins) ToolCall(ctx context.Context, info goai.ToolCallStartInfo) {
 // each hook, so a plugin can compact or rewrite it. Plugins with no
 // HookAfterStep set are skipped, so calling this when none are interested is
 // a no-op.
-func (ps Plugins) AfterStep(ctx context.Context, info AfterStepInfo) []provider.Message {
+func (ps Plugins) AfterStep(ctx Context, info AfterStepInfo) []provider.Message {
 	for _, p := range ps {
 		if p.HookAfterStep != nil {
 			info.Messages = p.HookAfterStep(ctx, info)
@@ -167,9 +196,20 @@ func (ps Plugins) AfterStep(ctx context.Context, info AfterStepInfo) []provider.
 	return info.Messages
 }
 
+// BeforeCompacting runs every plugin's HookBeforeCompacting in order.
+// Plugins with no HookBeforeCompacting set are skipped, so calling this
+// when none are interested is a no-op.
+func (ps Plugins) BeforeCompacting(ctx Context, messages Messages) {
+	for _, p := range ps {
+		if p.HookBeforeCompacting != nil {
+			p.HookBeforeCompacting(ctx, messages)
+		}
+	}
+}
+
 // BuildMessages runs every plugin's HookBuildMessages in order, threading the
 // message list through each one.
-func (ps Plugins) BuildMessages(ctx context.Context, messages Messages) Messages {
+func (ps Plugins) BuildMessages(ctx Context, messages Messages) Messages {
 	for _, p := range ps {
 		if p.HookBuildMessages != nil {
 			messages = p.HookBuildMessages(ctx, messages)
@@ -181,7 +221,7 @@ func (ps Plugins) BuildMessages(ctx context.Context, messages Messages) Messages
 // BeforeChat runs every plugin's HookBeforeChat in order. The first plugin
 // that returns skip=true wins: its response is returned and the remaining
 // plugins are not consulted.
-func (ps Plugins) BeforeChat(ctx context.Context, messages Messages) (response string, skip bool) {
+func (ps Plugins) BeforeChat(ctx Context, messages Messages) (response string, skip bool) {
 	for _, p := range ps {
 		if p.HookBeforeChat == nil {
 			continue
@@ -194,7 +234,7 @@ func (ps Plugins) BeforeChat(ctx context.Context, messages Messages) (response s
 }
 
 // Answer runs every plugin's HookAnswer in order.
-func (ps Plugins) Answer(ctx context.Context, result *goai.TextResult) {
+func (ps Plugins) Answer(ctx Context, result *goai.TextResult) {
 	for _, p := range ps {
 		if p.HookAnswer != nil {
 			p.HookAnswer(ctx, result)
@@ -203,7 +243,7 @@ func (ps Plugins) Answer(ctx context.Context, result *goai.TextResult) {
 }
 
 // AfterChat runs every plugin's HookAfterChat in order.
-func (ps Plugins) AfterChat(ctx context.Context, messages Messages, result *goai.TextResult) {
+func (ps Plugins) AfterChat(ctx Context, messages Messages, result *goai.TextResult) {
 	for _, p := range ps {
 		if p.HookAfterChat != nil {
 			p.HookAfterChat(ctx, messages, result)

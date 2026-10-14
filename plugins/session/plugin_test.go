@@ -167,7 +167,7 @@ func TestAfterStep_LowContextUsageIsNoop(t *testing.T) {
 	sp := &SessionPlugin{model: &recordingModel{reply: "summary"}, session: sess}
 
 	in := agent.Messages{goai.UserMessage("hello"), goai.AssistantMessage("hi")}
-	out := sp.AfterStep(context.Background(), agent.AfterStepInfo{
+	out := sp.AfterStep(agent.NewContext(context.Background()), agent.AfterStepInfo{
 		Step:             1,
 		Messages:         in,
 		ContextTokens:    100,
@@ -191,7 +191,7 @@ func TestAfterStep_HighContextUsageCompacts(t *testing.T) {
 	sp := &SessionPlugin{model: model, session: sess}
 
 	in := agent.Messages{goai.UserMessage("hello"), goai.AssistantMessage("hi")}
-	out := sp.AfterStep(context.Background(), agent.AfterStepInfo{
+	out := sp.AfterStep(agent.NewContext(context.Background()), agent.AfterStepInfo{
 		Step:             1,
 		Messages:         in,
 		ContextTokens:    100000,
@@ -225,7 +225,7 @@ func TestAfterStep_HighContextUsageKeepsToolRoundTail(t *testing.T) {
 		{Role: provider.RoleAssistant, Content: []provider.Part{{Type: provider.PartToolCall, ToolName: "exec", ToolCallID: "1"}}},
 		{Role: provider.RoleTool, Content: []provider.Part{{Type: provider.PartToolResult, ToolCallID: "1", ToolOutput: "out"}}},
 	}
-	out := sp.AfterStep(context.Background(), agent.AfterStepInfo{
+	out := sp.AfterStep(agent.NewContext(context.Background()), agent.AfterStepInfo{
 		Step:             1,
 		Messages:         in,
 		ContextTokens:    100000,
@@ -262,7 +262,7 @@ func (m *compactingModel) DoGenerate(ctx context.Context, params provider.Genera
 func (m *compactingModel) DoStream(ctx context.Context, params provider.GenerateParams) (*provider.StreamResult, error) {
 	ch := make(chan provider.StreamChunk, 2)
 	ch <- provider.StreamChunk{Type: provider.ChunkText, Text: m.reply}
-	ch <- provider.StreamChunk{Type: provider.ChunkFinish, FinishReason: provider.FinishStop, Usage: provider.Usage{InputTokens: 100000}}
+	ch <- provider.StreamChunk{Type: provider.ChunkFinish, FinishReason: provider.FinishStop, Usage: provider.Usage{InputTokens: 120000}}
 	close(ch)
 	return &provider.StreamResult{Stream: ch}, nil
 }

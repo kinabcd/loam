@@ -1,7 +1,6 @@
 package session
 
 import (
-	"context"
 	"log/slog"
 
 	"github.com/kinabcd/loam/agent"
@@ -23,7 +22,7 @@ type SessionPlugin struct {
 // BuildMessages reloads sp.session by ID from the store before this turn's
 // user message is appended. A reload failure is non-fatal: whatever's already
 // in sp.session is used as-is.
-func (sp *SessionPlugin) BuildMessages(ctx context.Context, messages agent.Messages) agent.Messages {
+func (sp *SessionPlugin) BuildMessages(ctx agent.Context, messages agent.Messages) agent.Messages {
 	sess, err := sp.store.Load(sp.session.ID)
 	if err != nil {
 		slog.Warn("session reload failed, continuing with in-memory history", "session", sp.session.ID, "error", err)
@@ -36,7 +35,7 @@ func (sp *SessionPlugin) BuildMessages(ctx context.Context, messages agent.Messa
 // AfterChat updates sp.session with this turn's final messages (the loop's
 // final history, already compacted if HookAfterStep fired), generates the
 // Session Summary, then persists it.
-func (sp *SessionPlugin) AfterChat(ctx context.Context, messages agent.Messages, result *goai.TextResult) {
+func (sp *SessionPlugin) AfterChat(ctx agent.Context, messages agent.Messages, result *goai.TextResult) {
 	sp.session.Messages = messages
 	sp.generateSummary(ctx)
 	if err := sp.store.Save(sp.session); err != nil {
@@ -66,11 +65,12 @@ var disableThinkingOption = goai.WithProviderOptions(map[string]any{
 //
 // This is destructive and irreversible by design: on success the original
 // per-turn history is discarded in favor of the summary text.
-func (sp *SessionPlugin) AfterStep(ctx context.Context, info agent.AfterStepInfo) []provider.Message {
+func (sp *SessionPlugin) AfterStep(ctx agent.Context, info agent.AfterStepInfo) []provider.Message {
 	if !info.HighContextUsage {
 		return info.Messages
 	}
 	slog.Debug("compacting session", "session", sp.session.ID, "context_tokens", info.ContextTokens)
+	ctx.EmitBeforeCompacting(info.Messages)
 
 	// The real history usually ends on an assistant/tool turn. Without a
 	// trailing user message actually requesting the summary, some models
@@ -161,7 +161,7 @@ const maxSummaryLen = 40
 // generateSummary produces Session.Summary from a lightweight, text-only
 // view of the history. Failures are logged and otherwise ignored: they must
 // never interrupt Process.
-func (sp *SessionPlugin) generateSummary(ctx context.Context) {
+func (sp *SessionPlugin) generateSummary(ctx agent.Context) {
 	lightMessages := stripToText(sp.session.Messages)
 	if len(lightMessages) == 0 {
 		return

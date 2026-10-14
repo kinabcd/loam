@@ -61,7 +61,7 @@ func TestProcessStreamStripsReasoningFromResultText(t *testing.T) {
 	}
 	a := newTestAgent(t, model)
 	a.Plugins = Plugins{{
-		HookStreamEvent: func(context.Context, StreamEvent) {},
+		HookStreamEvent: func(Context, StreamEvent) {},
 	}}
 
 	result, err := a.Process(context.Background(), "hello")
@@ -86,10 +86,10 @@ func TestProcessAnswerHookFiresBeforeAfterChat(t *testing.T) {
 
 	var order []string
 	a.Plugins = Plugins{{
-		HookAnswer: func(ctx context.Context, result *goai.TextResult) {
+		HookAnswer: func(ctx Context, result *goai.TextResult) {
 			order = append(order, "answer_hook:"+result.Text)
 		},
-		HookAfterChat: func(ctx context.Context, messages Messages, result *goai.TextResult) {
+		HookAfterChat: func(ctx Context, messages Messages, result *goai.TextResult) {
 			order = append(order, "after_chat")
 		},
 	}}
@@ -111,10 +111,10 @@ func TestProcessBeforeChatSkipAfterChatGetsFullHistory(t *testing.T) {
 
 	var got Messages
 	a.Plugins = Plugins{{
-		HookBeforeChat: func(ctx context.Context, messages Messages) (string, bool) {
+		HookBeforeChat: func(ctx Context, messages Messages) (string, bool) {
 			return "skipped reply", true
 		},
-		HookAfterChat: func(ctx context.Context, messages Messages, result *goai.TextResult) {
+		HookAfterChat: func(ctx Context, messages Messages, result *goai.TextResult) {
 			got = messages
 		},
 	}}
@@ -203,7 +203,7 @@ func TestProcessToolCallHookFires(t *testing.T) {
 						return in.Text, nil
 					})}
 			},
-			HookToolCall: func(ctx context.Context, info goai.ToolCallStartInfo) {
+			HookToolCall: func(ctx Context, info goai.ToolCallStartInfo) {
 				mu.Lock()
 				got = append(got, info)
 				mu.Unlock()
@@ -248,7 +248,7 @@ func TestProcessStepFinishHookFires(t *testing.T) {
 						return in.Text, nil
 					})}
 			},
-			HookStepFinish: func(ctx context.Context, step goai.StepResult) {
+			HookStepFinish: func(ctx Context, step goai.StepResult) {
 				mu.Lock()
 				steps = append(steps, step)
 				mu.Unlock()

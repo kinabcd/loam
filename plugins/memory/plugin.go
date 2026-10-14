@@ -1,7 +1,6 @@
 package memory
 
 import (
-	"context"
 	"fmt"
 	"log/slog"
 	"os"
@@ -14,7 +13,6 @@ import (
 	"github.com/kinabcd/loam/plugins/exec"
 	"github.com/kinabcd/loam/plugins/fs"
 	"github.com/kinabcd/loam/plugins/skills"
-	"github.com/zendev-sh/goai/provider"
 )
 
 // MemoryPlugin gives the agent persistent memory:
@@ -27,9 +25,9 @@ type MemoryPlugin struct {
 	agent     *agent.Agent
 }
 
-// NewPlugin returns the memory Plugin. afterStep spawns a one-off
-// sub-agent that writes any lasting notes to the memory files when the
-// agent reports high context usage.
+// NewPlugin returns the memory Plugin. beforeCompacting spawns a one-off
+// sub-agent that writes any lasting notes to the memory files before the
+// session history is compacted.
 func NewPlugin(ag *agent.Agent, workspace, loamPath string) *agent.Plugin {
 	memoryDir := filepath.Join(loamPath, "memory")
 	os.MkdirAll(memoryDir, 0o755)
@@ -41,8 +39,8 @@ func NewPlugin(ag *agent.Agent, workspace, loamPath string) *agent.Plugin {
 		agent:     ag,
 	}
 	return &agent.Plugin{
-		Prompt:        mp.prompt,
-		HookAfterStep: mp.afterStep,
+		Prompt:               mp.prompt,
+		HookBeforeCompacting: mp.beforeCompacting,
 	}
 }
 
@@ -79,9 +77,8 @@ func (mp *MemoryPlugin) prompt() string {
 	return b.String()
 }
 
-func (mp *MemoryPlugin) afterStep(ctx context.Context, info agent.AfterStepInfo) (ret []provider.Message) {
-	ret = info.Messages
-	if len(info.Messages) == 0 || !info.HighContextUsage {
+func (mp *MemoryPlugin) beforeCompacting(ctx agent.Context, messages agent.Messages) {
+	if len(messages) == 0 {
 		return
 	}
 
@@ -102,9 +99,9 @@ func (mp *MemoryPlugin) afterStep(ctx context.Context, info agent.AfterStepInfo)
 	// snapshot seeds the sub-agent's context with this turn's messages via
 	// HookBuildMessages - a fresh slice so the sub-agent can never
 	// alias/mutate the real turn's data.
-	snapshot := append(agent.Messages(nil), info.Messages...)
+	snapshot := append(agent.Messages(nil), messages...)
 	sub.Plugins = agent.Plugins{
-		{HookBuildMessages: func(ctx context.Context, _ agent.Messages) agent.Messages { return snapshot }},
+		{HookBuildMessages: func(ctx agent.Context, _ agent.Messages) agent.Messages { return snapshot }},
 		{Prompt: mp.prompt},
 		agentsmd.NewPlugin(mp.workspace),
 		skills.NewPlugin(mp.workspace, mp.loamPath),
@@ -124,5 +121,4 @@ func (mp *MemoryPlugin) afterStep(ctx context.Context, info agent.AfterStepInfo)
 		slog.Warn("memory flush failed", "agent", subName, "error", err)
 	}
 	slog.Info("memory flush finished", "agent", subName)
-	return
 }

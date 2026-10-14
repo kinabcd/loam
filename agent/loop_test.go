@@ -96,7 +96,7 @@ func TestRunToolLoopMultiStep(t *testing.T) {
 		{text: "done", finish: provider.FinishStop, usage: provider.Usage{InputTokens: 20, OutputTokens: 2}},
 	}}
 
-	result, final, err := runToolLoop(context.Background(), model, baseParams(), []goai.Tool{echoTool()}, 10, loopHooks{})
+	result, final, err := runToolLoop(&agentContext{Context: context.Background()}, model, baseParams(), []goai.Tool{echoTool()}, 10, loopHooks{})
 	if err != nil {
 		t.Fatalf("runToolLoop: %v", err)
 	}
@@ -184,7 +184,7 @@ func TestRunToolLoopSequentialOrder(t *testing.T) {
 				return in.Text, nil
 			})}
 
-	if _, _, err := runToolLoop(context.Background(), model, baseParams(), tools, 10, loopHooks{}); err != nil {
+	if _, _, err := runToolLoop(&agentContext{Context: context.Background()}, model, baseParams(), tools, 10, loopHooks{}); err != nil {
 		t.Fatalf("runToolLoop: %v", err)
 	}
 
@@ -209,7 +209,7 @@ func TestRunToolLoopErrorTruncation(t *testing.T) {
 				return "", fmt.Errorf("%s", longErr)
 			})}
 
-	result, _, err := runToolLoop(context.Background(), model, baseParams(), tools, 10, loopHooks{})
+	result, _, err := runToolLoop(&agentContext{Context: context.Background()}, model, baseParams(), tools, 10, loopHooks{})
 	if err != nil {
 		t.Fatalf("runToolLoop: %v", err)
 	}
@@ -242,7 +242,7 @@ func TestRunToolLoopStepsExhausted(t *testing.T) {
 		{toolCalls: []provider.ToolCall{{ID: "c3", Name: "echo", Input: json.RawMessage(`{"text":"3"}`)}}, finish: provider.FinishToolCalls},
 	}}
 
-	result, _, err := runToolLoop(context.Background(), model, baseParams(), []goai.Tool{echoTool()}, 3, loopHooks{})
+	result, _, err := runToolLoop(&agentContext{Context: context.Background()}, model, baseParams(), []goai.Tool{echoTool()}, 3, loopHooks{})
 	if err != nil {
 		t.Fatalf("runToolLoop: %v", err)
 	}
@@ -265,7 +265,7 @@ func TestRunToolLoopReasoningExcludedFromText(t *testing.T) {
 		{reasoning: "thinking hard", text: "final answer", finish: provider.FinishStop},
 	}}
 
-	result, _, err := runToolLoop(context.Background(), model, baseParams(), nil, 10, loopHooks{})
+	result, _, err := runToolLoop(&agentContext{Context: context.Background()}, model, baseParams(), nil, 10, loopHooks{})
 	if err != nil {
 		t.Fatalf("runToolLoop: %v", err)
 	}
@@ -309,7 +309,7 @@ func TestRunToolLoopOnBeforeStepReplacesHistory(t *testing.T) {
 	model.mu.Unlock()
 
 	hooks := loopHooks{
-		onBeforeStep: func(ctx context.Context, step int, messages []provider.Message) []provider.Message {
+		onBeforeStep: func(ctx Context, step int, messages []provider.Message) []provider.Message {
 			// Compact: drop everything and keep only a summary.
 			return []provider.Message{
 				{Role: provider.RoleUser, Content: []provider.Part{{Type: provider.PartText, Text: "[compacted] user asked to say hi"}}},
@@ -317,7 +317,7 @@ func TestRunToolLoopOnBeforeStepReplacesHistory(t *testing.T) {
 		},
 	}
 
-	result, _, err := runToolLoop(context.Background(), model, baseParams(), []goai.Tool{echoTool()}, 10, hooks)
+	result, _, err := runToolLoop(&agentContext{Context: context.Background()}, model, baseParams(), []goai.Tool{echoTool()}, 10, hooks)
 	if err != nil {
 		t.Fatalf("runToolLoop: %v", err)
 	}
@@ -362,7 +362,7 @@ func TestRunToolLoopOnAfterStepFiresEveryStep(t *testing.T) {
 	var firedSteps []int
 	var finalStepRoles []provider.Role
 	hooks := loopHooks{
-		onAfterStep: func(ctx context.Context, step int, messages []provider.Message, contextTokens int) []provider.Message {
+		onAfterStep: func(ctx Context, step int, messages []provider.Message, contextTokens int) []provider.Message {
 			mu.Lock()
 			firedSteps = append(firedSteps, step)
 			if step == 2 {
@@ -381,7 +381,7 @@ func TestRunToolLoopOnAfterStepFiresEveryStep(t *testing.T) {
 		},
 	}
 
-	result, _, err := runToolLoop(context.Background(), model, baseParams(), []goai.Tool{echoTool()}, 10, hooks)
+	result, _, err := runToolLoop(&agentContext{Context: context.Background()}, model, baseParams(), []goai.Tool{echoTool()}, 10, hooks)
 	if err != nil {
 		t.Fatalf("runToolLoop: %v", err)
 	}
@@ -429,7 +429,7 @@ func TestRunToolLoopOnAfterStepContextTokens(t *testing.T) {
 	var mu sync.Mutex
 	var tokens int
 	hooks := loopHooks{
-		onAfterStep: func(ctx context.Context, step int, messages []provider.Message, contextTokens int) []provider.Message {
+		onAfterStep: func(ctx Context, step int, messages []provider.Message, contextTokens int) []provider.Message {
 			mu.Lock()
 			tokens = contextTokens
 			mu.Unlock()
@@ -437,7 +437,7 @@ func TestRunToolLoopOnAfterStepContextTokens(t *testing.T) {
 		},
 	}
 
-	if _, _, err := runToolLoop(context.Background(), model, baseParams(), nil, 10, hooks); err != nil {
+	if _, _, err := runToolLoop(&agentContext{Context: context.Background()}, model, baseParams(), nil, 10, hooks); err != nil {
 		t.Fatalf("runToolLoop: %v", err)
 	}
 	mu.Lock()
@@ -477,7 +477,7 @@ func TestRunToolLoopEmitsStreamEvents(t *testing.T) {
 		},
 	}
 
-	if _, _, err := runToolLoop(context.Background(), model, baseParams(), []goai.Tool{echoTool()}, 10, hooks); err != nil {
+	if _, _, err := runToolLoop(&agentContext{Context: context.Background()}, model, baseParams(), []goai.Tool{echoTool()}, 10, hooks); err != nil {
 		t.Fatalf("runToolLoop: %v", err)
 	}
 
@@ -510,7 +510,7 @@ func TestRunToolLoopUnknownTool(t *testing.T) {
 		{text: "ok", finish: provider.FinishStop},
 	}}
 
-	result, _, err := runToolLoop(context.Background(), model, baseParams(), []goai.Tool{echoTool()}, 10, loopHooks{})
+	result, _, err := runToolLoop(&agentContext{Context: context.Background()}, model, baseParams(), []goai.Tool{echoTool()}, 10, loopHooks{})
 	if err != nil {
 		t.Fatalf("runToolLoop: %v", err)
 	}
@@ -541,7 +541,7 @@ func TestRunToolLoopOnAfterToolReplacesOutput(t *testing.T) {
 		},
 	}
 
-	result, _, err := runToolLoop(context.Background(), model, baseParams(), []goai.Tool{echoTool()}, 10, hooks)
+	result, _, err := runToolLoop(&agentContext{Context: context.Background()}, model, baseParams(), []goai.Tool{echoTool()}, 10, hooks)
 	if err != nil {
 		t.Fatalf("runToolLoop: %v", err)
 	}

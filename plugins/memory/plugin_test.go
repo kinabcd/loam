@@ -33,13 +33,13 @@ func (m *recordingModel) DoStream(ctx context.Context, params provider.GenerateP
 	return &provider.StreamResult{Stream: ch}, nil
 }
 
-// TestMemoryPluginAfterStepSeedsFlushSubAgentWithSnapshot is a regression
-// test for the switch away from Session.Clone(): afterStep no longer reads
-// any session state off *Agent (there is none), so it must seed the flush
-// sub-agent's context from info.Messages itself, via a synthetic
-// HookBuildMessages plugin, and that snapshot must be independent of the
-// caller's slice.
-func TestMemoryPluginAfterStepSeedsFlushSubAgentWithSnapshot(t *testing.T) {
+// TestMemoryPluginBeforeCompactingSeedsFlushSubAgentWithSnapshot is a
+// regression test for the switch away from Session.Clone():
+// beforeCompacting no longer reads any session state off *Agent (there is
+// none), so it must seed the flush sub-agent's context from the messages it
+// is handed, via a synthetic HookBuildMessages plugin, and that snapshot
+// must be independent of the caller's slice.
+func TestMemoryPluginBeforeCompactingSeedsFlushSubAgentWithSnapshot(t *testing.T) {
 	workspace := t.TempDir()
 	loamPath := t.TempDir()
 	model := &recordingModel{reply: "done"}
@@ -51,15 +51,7 @@ func TestMemoryPluginAfterStepSeedsFlushSubAgentWithSnapshot(t *testing.T) {
 	plugin := NewPlugin(a, workspace, loamPath)
 
 	messages := agent.Messages{goai.UserMessage("remember this"), goai.AssistantMessage("ok")}
-	// The flush only fires when the agent reports high context usage
-	// (context tokens > ContextWindow/2).
-	info := agent.AfterStepInfo{
-		Step:             1,
-		Messages:         messages,
-		ContextTokens:    40000,
-		HighContextUsage: true,
-	}
-	plugin.HookAfterStep(context.Background(), info)
+	plugin.HookBeforeCompacting(agent.NewContext(context.Background()), messages)
 
 	if len(model.calls) == 0 {
 		t.Fatalf("expected the flush sub-agent to call the model at least once")

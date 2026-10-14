@@ -18,7 +18,7 @@ type loopHooks struct {
 	// this is what lets a caller both append (image promotion) and rewrite
 	// (compaction) the conversation between steps, which goai's OnBeforeStep
 	// hook cannot do.
-	onBeforeStep func(ctx context.Context, step int, messages []provider.Message) []provider.Message
+	onBeforeStep func(ctx Context, step int, messages []provider.Message) []provider.Message
 
 	// onStreamEvent receives StreamEvents (text/thinking deltas, tool
 	// call/result, step finish) as they occur. Set only when a plugin wants
@@ -43,7 +43,7 @@ type loopHooks struct {
 	// context token usage (input + cache read + cache write + output). The
 	// returned slice REPLACES the history, so it can compact or rewrite it
 	// before the next step (or before the turn ends).
-	onAfterStep func(ctx context.Context, step int, messages []provider.Message, contextTokens int) []provider.Message
+	onAfterStep func(ctx Context, step int, messages []provider.Message, contextTokens int) []provider.Message
 }
 
 // contextTokens returns a step's context token usage (input + cache read +
@@ -66,7 +66,7 @@ func contextTokens(usage provider.Usage) int {
 // onAfterStep (e.g. compaction) - so the caller can persist exactly what the
 // model last saw.
 func runToolLoop(
-	ctx context.Context,
+	ctx Context,
 	model provider.LanguageModel,
 	params provider.GenerateParams,
 	tools []goai.Tool,

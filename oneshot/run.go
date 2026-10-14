@@ -126,7 +126,7 @@ func Run(ctx context.Context, opts Options) error {
 		out := bufio.NewWriter(os.Stdout)
 		defer out.Flush()
 		a.Plugins = append(a.Plugins, &agent.Plugin{
-			HookStreamEvent: func(ctx context.Context, ev agent.StreamEvent) {
+			HookStreamEvent: func(ctx agent.Context, ev agent.StreamEvent) {
 				printLine(out, streamEventJSON(ev))
 			},
 		})

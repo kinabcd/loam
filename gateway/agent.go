@@ -173,7 +173,7 @@ func (a *Agent) replyTo(ctx context.Context, ag *agentpkg.Agent, ch Channel, tar
 		// No throttling here: how often it's safe/useful to actually hit the
 		// draft API is a channel-specific concern (e.g. Telegram rate-limits
 		// its own draft sends internally), not the agent's.
-		replyPlugin.HookStreamEvent = func(ctx context.Context, ev agentpkg.StreamEvent) {
+		replyPlugin.HookStreamEvent = func(ctx agentpkg.Context, ev agentpkg.StreamEvent) {
 			delta, ok := ev.(agentpkg.StreamTextDeltaEvent)
 			if !ok {
 				return // only stream the final answer text; thinking_delta is not shown
@@ -183,7 +183,7 @@ func (a *Agent) replyTo(ctx context.Context, ag *agentpkg.Agent, ch Channel, tar
 				slog.Debug("gateway: draft update failed", "error", err)
 			}
 		}
-		replyPlugin.HookStepFinish = func(ctx context.Context, step goai.StepResult) {
+		replyPlugin.HookStepFinish = func(ctx agentpkg.Context, step goai.StepResult) {
 			if len(step.ToolCalls) > 0 {
 				cloneStep := step
 				steps = append(steps, &cloneStep)
@@ -201,7 +201,7 @@ func (a *Agent) replyTo(ctx context.Context, ag *agentpkg.Agent, ch Channel, tar
 	// seconds, see plugins/memory), but none of that should delay delivery
 	// to the user.
 	sent := false
-	replyPlugin.HookAnswer = func(ctx context.Context, result *goai.TextResult) {
+	replyPlugin.HookAnswer = func(ctx agentpkg.Context, result *goai.TextResult) {
 		sent = true
 		stopTyping()
 		stopTyping = func() {}

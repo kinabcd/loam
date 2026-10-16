@@ -146,6 +146,7 @@ type Messages []provider.Message // 對話歷史（含 tool_use/tool_result）
 ```
 
 - `AppendUser(text, attachments...)`：把使用者輸入與附件組成一則訊息併入歷史。
+- `LastUserText()`：回傳最近一則使用者訊息的文字；沒有時回傳空字串。
 
 ## `Process`
 

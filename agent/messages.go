@@ -1,6 +1,8 @@
 package agent
 
 import (
+	"strings"
+
 	"github.com/zendev-sh/goai/provider"
 )
 
@@ -26,4 +28,22 @@ func (m *Messages) AppendUser(text string, attachments ...Attachment) error {
 	}
 	*m = append(*m, provider.Message{Role: provider.RoleUser, Content: parts})
 	return nil
+}
+
+// LastUserText returns the text of the most recent user message, or "" when
+// the history has none.
+func (m Messages) LastUserText() string {
+	for i := len(m) - 1; i >= 0; i-- {
+		if m[i].Role != provider.RoleUser {
+			continue
+		}
+		var b strings.Builder
+		for _, p := range m[i].Content {
+			if p.Type == provider.PartText {
+				b.WriteString(p.Text)
+			}
+		}
+		return b.String()
+	}
+	return ""
 }

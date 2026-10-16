@@ -96,12 +96,13 @@ func (a *Agent) Process(parentCtx context.Context, userInput string, attachments
 	}
 
 	var result *goai.TextResult
-	var finalMessages []provider.Message
+	var finalMessages Messages
 	if resp, skip := a.Plugins.BeforeChat(ctx, messages); skip {
 		result = &goai.TextResult{
 			Text:             resp,
 			FinishReason:     provider.FinishStop,
-			ResponseMessages: []provider.Message{goai.AssistantMessage(resp)},
+			Steps:            []goai.StepResult{{Number: 1, Text: resp}},
+			ResponseMessages: Messages{goai.AssistantMessage(resp)},
 		}
 		finalMessages = append(append(Messages(nil), messages...), result.ResponseMessages...)
 	} else {
@@ -116,7 +117,7 @@ func (a *Agent) Process(parentCtx context.Context, userInput string, attachments
 		tools := a.Plugins.Tools()
 
 		params := a.Params
-		params.Messages = append([]provider.Message(nil), messages...)
+		params.Messages = append(Messages(nil), messages...)
 		params.System = a.Plugins.Prompt()
 		params.Tools = goai.ToolDefinitions(tools)
 

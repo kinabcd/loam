@@ -310,7 +310,8 @@ func (st *sharedTelegram) Send(ctx context.Context, target string, msg gateway.O
 
 // SendTyping sends a typing indicator immediately and then every
 // typingInterval until the returned cancel function is called or ctx is
-// done.
+// done. The cancel function is idempotent, so it is safe to call more than
+// once.
 func (st *sharedTelegram) SendTyping(ctx context.Context, target string) (func(), error) {
 	chatID, err := parseChatID(target)
 	if err != nil {
@@ -320,15 +321,13 @@ func (st *sharedTelegram) SendTyping(ctx context.Context, target string) (func()
 		return nil, err
 	}
 
-	stopCh := make(chan struct{})
+	typingCtx, cancel := context.WithCancel(ctx)
 	go func() {
 		ticker := time.NewTicker(typingInterval)
 		defer ticker.Stop()
 		for {
 			select {
-			case <-ctx.Done():
-				return
-			case <-stopCh:
+			case <-typingCtx.Done():
 				return
 			case <-ticker.C:
 				if _, err := st.bot.SendChatAction(ctx, &bot.SendChatActionParams{ChatID: chatID, Action: models.ChatActionTyping}); err != nil {
@@ -337,7 +336,7 @@ func (st *sharedTelegram) SendTyping(ctx context.Context, target string) (func()
 			}
 		}
 	}()
-	return func() { close(stopCh) }, nil
+	return cancel, nil
 }
 
 func (st *sharedTelegram) SendDraft(ctx context.Context, target, draftID, text string) error {

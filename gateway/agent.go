@@ -204,7 +204,6 @@ func (a *Agent) replyTo(ctx context.Context, ag *agentpkg.Agent, ch Channel, tar
 	replyPlugin.HookAnswer = func(ctx agentpkg.Context, result *goai.TextResult) {
 		sent = true
 		stopTyping()
-		stopTyping = func() {}
 		if ds != nil && draftID != "" {
 			if err := ds.ClearDraft(context.WithoutCancel(ctx), target, draftID); err != nil {
 				slog.Debug("gateway: clear draft failed", "error", err)

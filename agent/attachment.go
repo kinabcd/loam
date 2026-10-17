@@ -1,11 +1,12 @@
 package agent
 
 import (
-	"encoding/base64"
 	"fmt"
-	"os"
+	"log/slog"
 	"path/filepath"
 	"strings"
+
+	"github.com/kinabcd/loam/internal/media"
 
 	"github.com/zendev-sh/goai/provider"
 )
@@ -19,39 +20,10 @@ type Attachment struct {
 	Kind      string // "image" or "file", maps to provider.PartImage / provider.PartFile
 }
 
-// AttachmentFromDataURI builds an Attachment from a data: URI that's already
-// been base64-encoded by the caller. Unlike ParseAttachment, it skips the
-// file-read step, so it works even if the source file has since been deleted.
-func AttachmentFromDataURI(dataURI, mediaType string) Attachment {
-	kind := attachmentKindFile
-	if strings.HasPrefix(mediaType, "image/") {
-		kind = attachmentKindImage
-	}
-	return Attachment{DataURI: dataURI, MediaType: mediaType, Kind: kind}
-}
-
 const (
 	attachmentKindImage = "image"
 	attachmentKindFile  = "file"
 )
-
-var imageExtensions = map[string]string{
-	".jpg":  "image/jpeg",
-	".jpeg": "image/jpeg",
-	".png":  "image/png",
-	".gif":  "image/gif",
-	".webp": "image/webp",
-}
-
-var audioExtensions = map[string]string{
-	".mp3":  "audio/mpeg",
-	".wav":  "audio/wav",
-	".ogg":  "audio/ogg",
-	".m4a":  "audio/mp4",
-	".flac": "audio/flac",
-	".aac":  "audio/aac",
-	".wma":  "audio/x-ms-wma",
-}
 
 // ParseArgs splits CLI positional arguments into a text prompt and a list of
 // @file attachments. Arguments beginning with "@" are treated as attachments
@@ -73,29 +45,20 @@ func ParseArgs(args []string) (userInput string, attachments []Attachment, err e
 	return strings.Join(textParts, " "), attachments, nil
 }
 
-// ParseAttachment validates a single @file path: its extension must be a
-// recognized image or audio type, and the file must exist, be readable, and
-// not be a directory.
+// ParseAttachment reads a single @file path into an Attachment. The file's
+// extension must be a recognized image or audio type, and the file must
+// exist and be readable.
 func ParseAttachment(path string) (Attachment, error) {
-	ext := strings.ToLower(filepath.Ext(path))
-	var kind, mediaType string
-	if mt, ok := imageExtensions[ext]; ok {
-		kind, mediaType = attachmentKindImage, mt
-	} else if mt, ok := audioExtensions[ext]; ok {
-		kind, mediaType = attachmentKindFile, mt
-	} else {
-		return Attachment{}, fmt.Errorf("unsupported attachment type: %s", path)
-	}
-
-	info, err := os.Stat(path)
+	dataURI, err := media.LocalFileAsBase64(path)
 	if err != nil {
 		return Attachment{}, fmt.Errorf("cannot read attachment %s: %w", path, err)
 	}
-	if info.IsDir() {
-		return Attachment{}, fmt.Errorf("cannot read attachment %s: is a directory", path)
+	att, ok := MediaToAttachment(dataURI)
+	if !ok {
+		return Attachment{}, fmt.Errorf("unsupported attachment type: %s", path)
 	}
-
-	return Attachment{Path: path, MediaType: mediaType, Kind: kind}, nil
+	att.Path = path
+	return att, nil
 }
 
 // toPart builds the attachment's corresponding multi-modal provider.Part,
@@ -104,11 +67,11 @@ func ParseAttachment(path string) (Attachment, error) {
 func (a Attachment) toPart() (provider.Part, error) {
 	dataURI := a.DataURI
 	if dataURI == "" {
-		data, err := os.ReadFile(a.Path)
+		var err error
+		dataURI, err = media.LocalFileAsBase64(a.Path)
 		if err != nil {
 			return provider.Part{}, fmt.Errorf("cannot read attachment %s: %w", a.Path, err)
 		}
-		dataURI = "data:" + a.MediaType + ";base64," + base64.StdEncoding.EncodeToString(data)
 	}
 
 	switch a.Kind {
@@ -126,4 +89,32 @@ func (a Attachment) toPart() (provider.Part, error) {
 			URL:       dataURI,
 		}, nil
 	}
+}
+
+// MediaToAttachment converts a single data: URI into an Attachment.
+// ok is false if the entry isn't well-formed.
+func MediaToAttachment(media string) (Attachment, bool) {
+	mediaType, b64, ok := strings.Cut(strings.TrimPrefix(media, "data:"), ";base64,")
+	if !ok || b64 == "" {
+		return Attachment{}, false
+	}
+	kind := attachmentKindFile
+	if strings.HasPrefix(mediaType, "image/") {
+		kind = attachmentKindImage
+	}
+	return Attachment{DataURI: media, MediaType: mediaType, Kind: kind}, true
+}
+
+// MediaToAttachments skips entries that aren't well-formed data URIs
+// rather than failing the whole message over them.
+func MediaToAttachments(media []string) []Attachment {
+	var out []Attachment
+	for _, m := range media {
+		if att, ok := MediaToAttachment(m); ok {
+			out = append(out, att)
+		} else {
+			slog.Warn("agent: skipping malformed media entry")
+		}
+	}
+	return out
 }

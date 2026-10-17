@@ -1,6 +1,8 @@
 package agent
 
 import (
+	"image"
+	"image/png"
 	"os"
 	"path/filepath"
 	"strings"
@@ -9,12 +11,23 @@ import (
 	"github.com/zendev-sh/goai/provider"
 )
 
-func TestParseArgsSplitsTextAndAttachments(t *testing.T) {
-	dir := t.TempDir()
-	imgPath := filepath.Join(dir, "photo.jpg")
-	if err := os.WriteFile(imgPath, []byte("fake-jpeg-bytes"), 0o644); err != nil {
+func writeTestImage(t *testing.T, path string) {
+	t.Helper()
+	f, err := os.Create(path)
+	if err != nil {
 		t.Fatal(err)
 	}
+	if err := png.Encode(f, image.NewNRGBA(image.Rect(0, 0, 4, 4))); err != nil {
+		f.Close()
+		t.Fatal(err)
+	}
+	f.Close()
+}
+
+func TestParseArgsSplitsTextAndAttachments(t *testing.T) {
+	dir := t.TempDir()
+	imgPath := filepath.Join(dir, "photo.png")
+	writeTestImage(t, imgPath)
 
 	userInput, attachments, err := ParseArgs([]string{"@" + imgPath, "what is this"})
 	if err != nil {
@@ -31,9 +44,7 @@ func TestParseArgsSplitsTextAndAttachments(t *testing.T) {
 func TestParseArgsAttachmentPathWithSpaces(t *testing.T) {
 	dir := t.TempDir()
 	imgPath := filepath.Join(dir, "my photo.png")
-	if err := os.WriteFile(imgPath, []byte("x"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	writeTestImage(t, imgPath)
 
 	_, attachments, err := ParseArgs([]string{"@" + imgPath})
 	if err != nil {
@@ -66,7 +77,7 @@ func TestParseAttachmentUnsupportedExtension(t *testing.T) {
 	path := filepath.Join(dir, "file.xyz")
 	os.WriteFile(path, []byte("x"), 0o644)
 
-	if _, err := ParseAttachment(path); err == nil || !strings.Contains(err.Error(), "unsupported attachment type") {
+	if _, err := ParseAttachment(path); err == nil || !strings.Contains(err.Error(), "unsupported") {
 		t.Fatalf("expected unsupported attachment type error, got %v", err)
 	}
 }
@@ -91,7 +102,7 @@ func TestParseAttachmentRejectsDirectory(t *testing.T) {
 func TestAttachmentToPartImage(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "a.png")
-	os.WriteFile(path, []byte("pngdata"), 0o644)
+	writeTestImage(t, path)
 
 	att, err := ParseAttachment(path)
 	if err != nil {

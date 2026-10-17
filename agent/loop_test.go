@@ -522,34 +522,3 @@ func TestRunToolLoopUnknownTool(t *testing.T) {
 		t.Fatalf("ToolResults[0].Output = %q, want unknown-tool error listing available tools", tr.Output)
 	}
 }
-
-// TestRunToolLoopOnAfterToolReplacesOutput verifies onAfterTool can replace
-// the tool output (image stashing) and that the replacement is what gets fed
-// back to the model.
-func TestRunToolLoopOnAfterToolReplacesOutput(t *testing.T) {
-	model := &scriptedStreamModel{scripts: []streamScript{
-		{toolCalls: []provider.ToolCall{{ID: "call_1", Name: "echo", Input: json.RawMessage(`{"text":"data:image/png;base64,AAA"}`)}}, finish: provider.FinishToolCalls},
-		{text: "ok", finish: provider.FinishStop},
-	}}
-
-	hooks := loopHooks{
-		onAfterTool: func(toolCallID, toolName, output string, err error) string {
-			if err != nil {
-				return ""
-			}
-			return "[image stashed]"
-		},
-	}
-
-	result, _, err := runToolLoop(&agentContext{Context: context.Background()}, model, baseParams(), []goai.Tool{echoTool()}, 10, hooks)
-	if err != nil {
-		t.Fatalf("runToolLoop: %v", err)
-	}
-	if result.Steps[0].ToolResults[0].Output != "[image stashed]" {
-		t.Fatalf("ToolResults[0].Output = %q, want %q", result.Steps[0].ToolResults[0].Output, "[image stashed]")
-	}
-	rm := result.ResponseMessages
-	if rm[1].Content[0].ToolOutput != "[image stashed]" {
-		t.Fatalf("tool message output = %q, want %q", rm[1].Content[0].ToolOutput, "[image stashed]")
-	}
-}

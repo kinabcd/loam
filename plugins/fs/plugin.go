@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"encoding/base64"
 	"fmt"
 	"io"
 	"math"
@@ -15,6 +14,7 @@ import (
 	"github.com/zendev-sh/goai"
 
 	"github.com/kinabcd/loam/agent"
+	"github.com/kinabcd/loam/internal/media"
 )
 
 // NewPlugin returns a Plugin exposing the "read", "write" and "edit" tools,
@@ -25,14 +25,6 @@ func NewPlugin(workingDir string) *agent.Plugin {
 			return []goai.Tool{newReadTool(), newWriteTool(), newEditTool()}
 		},
 	}
-}
-
-var imageExtensions = map[string]string{
-	".jpg":  "image/jpeg",
-	".jpeg": "image/jpeg",
-	".png":  "image/png",
-	".gif":  "image/gif",
-	".webp": "image/webp",
 }
 
 func isBinaryFile(f *os.File) (bool, error) {
@@ -51,14 +43,14 @@ type readInput struct {
 }
 
 func newReadTool() goai.Tool {
-	return goai.NewTool("read", "Read the contents of a file. Supports text files and images (returned as base64). Binary files are not supported.",
+	return goai.NewTool("read", "Read the contents of a file. Supports text files, images, and audio (returned as base64). Binary files are not supported.",
 		func(ctx context.Context, in readInput) (string, error) {
-			if mediaType, ok := imageExtensions[strings.ToLower(filepath.Ext(in.Path))]; ok {
-				data, err := os.ReadFile(in.Path)
+			if _, _, ok := media.MediaTypeForExt(strings.ToLower(filepath.Ext(in.Path))); ok {
+				dataURI, err := media.LocalFileAsBase64(in.Path)
 				if err != nil {
 					return "", fmt.Errorf("failed to read %s: %w", in.Path, err)
 				}
-				return "data:" + mediaType + ";base64," + base64.StdEncoding.EncodeToString(data), nil
+				return dataURI, nil
 			}
 
 			offset := in.Offset

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"path/filepath"
 	"strings"
 	"sync"
 	"uuid"
@@ -12,6 +13,7 @@ import (
 	"github.com/zendev-sh/goai/provider"
 
 	agentpkg "github.com/kinabcd/loam/agent"
+	"github.com/kinabcd/loam/oneshot"
 	"github.com/kinabcd/loam/plugins/agentsmd"
 	"github.com/kinabcd/loam/plugins/exec"
 	"github.com/kinabcd/loam/plugins/fs"
@@ -47,6 +49,48 @@ type Agent struct {
 	// Plugins is the gateway's plugin set, consulted by newAgent to fire
 	// HookSessionAgentBuilt.
 	Plugins Plugins
+}
+
+func NewGatewayAgent(name string, ac GatewayAgentConfig, providers map[string]oneshot.ProviderConfig, plugins Plugins, channelsByName map[string]Channel) (*Agent, error) {
+	providerCfg := oneshot.Config{Providers: providers}
+	p, m, err := providerCfg.Resolve(ac.Model)
+	if err != nil {
+		return nil, err
+	}
+	model, err := oneshot.BuildModel(p, m.ID)
+	if err != nil {
+		return nil, err
+	}
+
+	loamPath := ac.LoamPath
+	if loamPath == "" {
+		loamPath = filepath.Join(ac.Workspace, ".loam")
+	}
+
+	store, err := session.NewStore(filepath.Join(loamPath, "sessions"))
+	if err != nil {
+		return nil, err
+	}
+	sessions, err := NewSessionRouter(loamPath)
+	if err != nil {
+		return nil, err
+	}
+
+	return &Agent{
+		Name:           name,
+		Channels:       ac.Channels,
+		Workspace:      ac.Workspace,
+		LoamPath:       loamPath,
+		Model:          model,
+		Params:         oneshot.BuildParams(m),
+		ContextWindow:  m.ContextWindow,
+		MaxSteps:       ac.MaxSteps,
+		Store:          store,
+		Sessions:       sessions,
+		Plugins:        plugins,
+		channelsByName: channelsByName,
+		locks:          make(map[string]*sync.Mutex),
+	}, nil
 }
 
 // Start registers this agent's Listen callback on every channel it's bound
@@ -136,7 +180,7 @@ func (a *Agent) Dispatch(ctx context.Context, msg InboundMessage) {
 		slog.Warn("gateway: failed to build agent", "agent", a.Name, "error", err)
 		return
 	}
-	a.replyTo(ctx, ag, ch, msg.Target, msg.Content, mediaToAttachments(msg.Media))
+	a.replyTo(ctx, ag, ch, msg.Target, msg.Content, agentpkg.MediaToAttachments(msg.Media))
 }
 
 func (a *Agent) replyTo(ctx context.Context, ag *agentpkg.Agent, ch Channel, target, userInput string, attachments []agentpkg.Attachment) {
@@ -239,19 +283,4 @@ func (a *Agent) replyTo(ctx context.Context, ag *agentpkg.Agent, ch Channel, tar
 	if sendErr := ch.Send(ctx, target, OutboundMessage{Content: "發生錯誤：" + err.Error()}); sendErr != nil {
 		slog.Warn("gateway: failed to send error reply", "error", sendErr)
 	}
-}
-
-// mediaToAttachments skips entries that aren't well-formed data URIs
-// rather than failing the whole message over them.
-func mediaToAttachments(media []string) []agentpkg.Attachment {
-	var out []agentpkg.Attachment
-	for _, m := range media {
-		mediaType, b64, ok := strings.Cut(strings.TrimPrefix(m, "data:"), ";base64,")
-		if !ok || b64 == "" {
-			slog.Warn("gateway: skipping malformed media entry")
-			continue
-		}
-		out = append(out, agentpkg.AttachmentFromDataURI(m, mediaType))
-	}
-	return out
 }

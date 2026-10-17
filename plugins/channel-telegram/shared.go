@@ -17,6 +17,7 @@ import (
 	"github.com/go-telegram/bot/models"
 
 	"github.com/kinabcd/loam/gateway"
+	"github.com/kinabcd/loam/internal/media"
 )
 
 // draftKeepAliveInterval is how long a draft can go unrefreshed before
@@ -214,7 +215,7 @@ func (st *sharedTelegram) handler(ctx context.Context, b *bot.Bot, update *model
 		photo := message.Photo[len(message.Photo)-1]
 		if photoPath := st.downloadFile(ctx, photo.FileID, ".jpg"); photoPath != "" {
 			localFiles = append(localFiles, photoPath)
-			if b64, err := LocalImageAsBase64(photoPath); err == nil {
+			if b64, err := media.LocalFileAsBase64(photoPath); err == nil {
 				mediaPaths = append(mediaPaths, b64)
 			}
 		}
@@ -222,7 +223,7 @@ func (st *sharedTelegram) handler(ctx context.Context, b *bot.Bot, update *model
 	if message.Voice != nil {
 		if voicePath := st.downloadFile(ctx, message.Voice.FileID, ".ogg"); voicePath != "" {
 			localFiles = append(localFiles, voicePath)
-			if b64, err := LocalFileAsBase64(voicePath, "audio/ogg"); err == nil {
+			if b64, err := media.LocalFileAsBase64(voicePath); err == nil {
 				mediaPaths = append(mediaPaths, b64)
 			}
 			content = append(content, fmt.Sprintf("[voice](%s)", voicePath))
@@ -231,7 +232,7 @@ func (st *sharedTelegram) handler(ctx context.Context, b *bot.Bot, update *model
 	if message.Audio != nil {
 		if audioPath := st.downloadFile(ctx, message.Audio.FileID, ".mp3"); audioPath != "" {
 			localFiles = append(localFiles, audioPath)
-			if b64, err := LocalFileAsBase64(audioPath, "audio/mpeg"); err == nil {
+			if b64, err := media.LocalFileAsBase64(audioPath); err == nil {
 				mediaPaths = append(mediaPaths, b64)
 			}
 			content = append(content, fmt.Sprintf("[audio](%s)", audioPath))
@@ -240,7 +241,7 @@ func (st *sharedTelegram) handler(ctx context.Context, b *bot.Bot, update *model
 	if message.Document != nil {
 		if docPath := st.downloadFile(ctx, message.Document.FileID, ""); docPath != "" {
 			localFiles = append(localFiles, docPath)
-			if b64, err := LocalImageAsBase64(docPath); err == nil {
+			if b64, err := media.LocalFileAsBase64(docPath); err == nil {
 				mediaPaths = append(mediaPaths, b64)
 			} else {
 				content = append(content, fmt.Sprintf("[file](%s)", docPath))

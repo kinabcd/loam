@@ -3,11 +3,6 @@ package gateway
 import (
 	"context"
 	"fmt"
-	"path/filepath"
-	"sync"
-
-	"github.com/kinabcd/loam/oneshot"
-	"github.com/kinabcd/loam/plugins/session"
 )
 
 type Gateway struct {
@@ -48,7 +43,7 @@ func New(cfg *GatewayConfig, plugins ...*Plugin) (*Gateway, error) {
 
 	var agents []*Agent
 	for name, ac := range cfg.Agents {
-		ga, err := newGatewayAgent(name, ac, cfg.Providers, ps, channelsByName)
+		ga, err := NewGatewayAgent(name, ac, cfg.Providers, ps, channelsByName)
 		if err != nil {
 			return nil, fmt.Errorf("gateway: agent %q: %w", name, err)
 		}
@@ -59,48 +54,6 @@ func New(cfg *GatewayConfig, plugins ...*Plugin) (*Gateway, error) {
 		channelsByName: channelsByName,
 		agents:         agents,
 		plugins:        ps,
-	}, nil
-}
-
-func newGatewayAgent(name string, ac GatewayAgentConfig, providers map[string]oneshot.ProviderConfig, plugins Plugins, channelsByName map[string]Channel) (*Agent, error) {
-	providerCfg := oneshot.Config{Providers: providers}
-	p, m, err := providerCfg.Resolve(ac.Model)
-	if err != nil {
-		return nil, err
-	}
-	model, err := oneshot.BuildModel(p, m.ID)
-	if err != nil {
-		return nil, err
-	}
-
-	loamPath := ac.LoamPath
-	if loamPath == "" {
-		loamPath = filepath.Join(ac.Workspace, ".loam")
-	}
-
-	store, err := session.NewStore(filepath.Join(loamPath, "sessions"))
-	if err != nil {
-		return nil, err
-	}
-	sessions, err := NewSessionRouter(loamPath)
-	if err != nil {
-		return nil, err
-	}
-
-	return &Agent{
-		Name:           name,
-		Channels:       ac.Channels,
-		Workspace:      ac.Workspace,
-		LoamPath:       loamPath,
-		Model:          model,
-		Params:         oneshot.BuildParams(m),
-		ContextWindow:  m.ContextWindow,
-		MaxSteps:       ac.MaxSteps,
-		Store:          store,
-		Sessions:       sessions,
-		Plugins:        plugins,
-		channelsByName: channelsByName,
-		locks:          make(map[string]*sync.Mutex),
 	}, nil
 }
 

@@ -31,13 +31,24 @@ const draftKeepAliveInterval = 3 * time.Second
 // 4s keeps it visible without gaps.
 const typingInterval = 4 * time.Second
 
+// maxMessageLen is Telegram's hard limit on a single message's length.
+const maxMessageLen = 4096
+
+// sentChunk records a chunk that has been sent as a real message, so it can
+// be edited in place when its text changes or promoted to the final message.
+type sentChunk struct {
+	messageID int
+	text      string
+}
+
 // draftKeepAlive tracks the resend loop for one in-flight draft.
 type draftKeepAlive struct {
 	ctx     context.Context
 	draftID string
 
-	mu   sync.Mutex
-	text string
+	mu     sync.Mutex
+	chunks []string
+	sent   []sentChunk // real messages sent so far; a prefix of chunks
 }
 
 // sharedTelegramCache is the process-wide registry of shared bot clients,
@@ -80,7 +91,7 @@ type sharedTelegram struct {
 	cancel    context.CancelFunc
 
 	draftsMu sync.Mutex
-	drafts   map[context.Context]*draftKeepAlive // draft ctx -> keep-alive loop
+	drafts   map[int64]*draftKeepAlive // chatID -> in-flight draft
 }
 
 // callback pairs a Listen callback with the channel name and fail-closed
@@ -96,7 +107,7 @@ func newSharedTelegram(token string) (*sharedTelegram, error) {
 	st := &sharedTelegram{
 		token:     token,
 		callbacks: make(map[int]callback),
-		drafts:    make(map[context.Context]*draftKeepAlive),
+		drafts:    make(map[int64]*draftKeepAlive),
 	}
 	b, err := bot.New(token, bot.WithDefaultHandler(st.handler))
 	if err != nil {
@@ -285,26 +296,116 @@ func (st *sharedTelegram) downloadFile(ctx context.Context, fileID, ext string) 
 	return DownloadFile(ctx, url, filename, DownloadOptions{LoggerPrefix: "telegram"})
 }
 
+// Send delivers the final message. If a draft is in flight for this chat,
+// its already-sent chunks are edited to the final content and only the
+// remaining chunks are sent fresh, so the user doesn't see the whole
+// message re-sent.
 func (st *sharedTelegram) Send(ctx context.Context, target string, msg gateway.OutboundMessage) error {
 	chatID, err := parseChatID(target)
 	if err != nil {
 		return err
 	}
 
-	text := renderOutboundMessage(msg)
-	var buf bytes.Buffer
-	tgMsg := &bot.SendMessageParams{ChatID: chatID, Text: text}
-	if err := tgmd.TGMD().Convert([]byte(text), &buf); err == nil {
-		tgMsg.Text = buf.String()
-		tgMsg.ParseMode = models.ParseModeMarkdown
+	chunks := renderOutboundMessage(msg)
+
+	st.draftsMu.Lock()
+	ka := st.drafts[chatID]
+	st.draftsMu.Unlock()
+
+	var sent []sentChunk
+	if ka != nil {
+		ka.mu.Lock()
+		sent = slices.Clone(ka.sent)
+		ka.mu.Unlock()
 	}
 
-	if _, err := st.bot.SendMessage(ctx, tgMsg); err != nil {
+	if _, err = st.syncRealMessages(ctx, chatID, chunks, sent); err != nil {
+		return err
+	}
+
+	// Consume the draft entry so it doesn't linger; a newer draft for the
+	// same chat (if any) is left untouched.
+	st.draftsMu.Lock()
+	if st.drafts[chatID] == ka {
+		delete(st.drafts, chatID)
+	}
+	st.draftsMu.Unlock()
+	return nil
+}
+
+// sendMessage sends one chunk, falling back to plain text if the markdown
+// conversion or send fails.
+func (st *sharedTelegram) sendMessage(ctx context.Context, chatID int64, text string) (*models.Message, error) {
+	var buf bytes.Buffer
+	params := &bot.SendMessageParams{ChatID: chatID, Text: text}
+	if err := tgmd.TGMD().Convert([]byte(text), &buf); err == nil {
+		params.Text = buf.String()
+		params.ParseMode = models.ParseModeMarkdown
+	}
+
+	msg, err := st.bot.SendMessage(ctx, params)
+	if err != nil {
 		slog.Info("telegram markdown send failed, falling back to plain text", tag, "error", err)
-		_, err = st.bot.SendMessage(ctx, &bot.SendMessageParams{ChatID: chatID, Text: text})
+		msg, err = st.bot.SendMessage(ctx, &bot.SendMessageParams{ChatID: chatID, Text: text})
+	}
+	return msg, err
+}
+
+// editMessage updates a previously sent chunk, falling back to plain text
+// if the markdown conversion or edit fails.
+func (st *sharedTelegram) editMessage(ctx context.Context, chatID int64, messageID int, text string) error {
+	var buf bytes.Buffer
+	params := &bot.EditMessageTextParams{ChatID: chatID, MessageID: messageID, Text: text}
+	if err := tgmd.TGMD().Convert([]byte(text), &buf); err == nil {
+		params.Text = buf.String()
+		params.ParseMode = models.ParseModeMarkdown
+	}
+
+	if _, err := st.bot.EditMessageText(ctx, params); err != nil {
+		slog.Info("telegram markdown edit failed, falling back to plain text", tag, "error", err)
+		_, err = st.bot.EditMessageText(ctx, &bot.EditMessageTextParams{ChatID: chatID, MessageID: messageID, Text: text})
 		return err
 	}
 	return nil
+}
+
+func (st *sharedTelegram) deleteMessage(ctx context.Context, chatID int64, messageID int) error {
+	_, err := st.bot.DeleteMessage(ctx, &bot.DeleteMessageParams{ChatID: chatID, MessageID: messageID})
+	return err
+}
+
+// syncRealMessages reconciles the real messages (sent) with the target
+// chunks: it edits existing messages whose text changed, sends new ones, and
+// deletes surplus messages when chunks shrink. It stops at the first
+// send/edit failure so the returned sent stays aligned with chunks.
+func (st *sharedTelegram) syncRealMessages(ctx context.Context, chatID int64, chunks []string, sent []sentChunk) ([]sentChunk, error) {
+	for i, text := range chunks {
+		if i < len(sent) {
+			if sent[i].text != text {
+				if err := st.editMessage(ctx, chatID, sent[i].messageID, text); err != nil {
+					return sent, err
+				}
+				sent[i].text = text
+			}
+			continue
+		}
+		msg, err := st.sendMessage(ctx, chatID, text)
+		if err != nil {
+			return sent, err
+		}
+		sent = append(sent, sentChunk{messageID: msg.ID, text: text})
+	}
+
+	// Delete surplus messages from the end so sent stays a contiguous
+	// prefix; a failed delete keeps the rest for the next call to retry.
+	for i := len(sent) - 1; i >= len(chunks); i-- {
+		if err := st.deleteMessage(ctx, chatID, sent[i].messageID); err != nil {
+			slog.Debug("telegram failed to delete surplus draft chunk", tag, "error", err)
+			break
+		}
+		sent = sent[:i]
+	}
+	return sent, nil
 }
 
 // SendDraft updates the draft for this ctx, creating it on the first call.
@@ -318,39 +419,39 @@ func (st *sharedTelegram) SendDraft(ctx context.Context, target string, msg gate
 	}
 
 	st.draftsMu.Lock()
-	ka, ok := st.drafts[ctx]
+	ka, ok := st.drafts[chatID]
 	if !ok {
 		ka = &draftKeepAlive{ctx: ctx, draftID: fmt.Sprintf("%d", time.Now().UnixNano())}
-		st.drafts[ctx] = ka
+		st.drafts[chatID] = ka
 		go st.runDraftKeepAlive(chatID, ka)
 	}
 	st.draftsMu.Unlock()
 
 	ka.mu.Lock()
-	ka.text = renderOutboundMessage(msg)
+	ka.chunks = renderOutboundMessage(msg)
 	ka.mu.Unlock()
 	return nil
 }
 
-// runDraftKeepAlive resends ka's current text every draftKeepAliveInterval
-// of silence and refreshes the typing hint every typingInterval, until
-// ka.ctx ends.
+// runDraftKeepAlive keeps ka's chunks in sync until ka.ctx ends. All chunks
+// except the last are real messages (sent once, edited when their text
+// changes); the last chunk is the draft, resent every
+// draftKeepAliveInterval of silence. Real-message sends/edits/deletes run
+// only when the chunks actually change; the typing hint is refreshed every
+// typingInterval.
 func (st *sharedTelegram) runDraftKeepAlive(chatID int64, ka *draftKeepAlive) {
-	defer func() {
-		st.draftsMu.Lock()
-		if st.drafts[ka.ctx] == ka {
-			delete(st.drafts, ka.ctx)
-		}
-		st.draftsMu.Unlock()
-	}()
-
+	// The map entry is removed by Send (which consumes the draft's sent
+	// chunks) or by the next SendDraft (which replaces it), not here: Send
+	// runs after ka.ctx is cancelled and still needs the entry.
 	lastSent := time.Time{}
 	lastSentText := ""
 	lastTyping := time.Time{}
 	onTick := func() {
 		ka.mu.Lock()
-		text := ka.text
+		chunks := slices.Clone(ka.chunks)
+		sent := slices.Clone(ka.sent)
 		ka.mu.Unlock()
+
 		if time.Since(lastTyping) >= typingInterval {
 			if err := st.sendTyping(ka.ctx, chatID); err != nil {
 				slog.Debug("telegram typing refresh failed", tag, "error", err)
@@ -358,15 +459,31 @@ func (st *sharedTelegram) runDraftKeepAlive(chatID int64, ka *draftKeepAlive) {
 				lastTyping = time.Now()
 			}
 		}
-		if text != lastSentText || time.Since(lastSent) >= draftKeepAliveInterval {
-			if err := st.sendMessageDraft(ka.ctx, chatID, ka.draftID, text); err != nil {
-				slog.Debug("telegram draft keep-alive failed", tag, "error", err)
+		sentRealChunks := []string{}
+		for _, c := range sent {
+			sentRealChunks = append(sentRealChunks, c.text)
+		}
+		realDraftChunks := []string{}
+		draftText := ""
+		if len(chunks) > 0 {
+			realDraftChunks = chunks[:len(chunks)-1]
+			draftText = chunks[len(chunks)-1]
+		}
+		if draftText != lastSentText || time.Since(lastSent) >= draftKeepAliveInterval || !slices.Equal(realDraftChunks, sentRealChunks) {
+			if sent, err := st.syncRealMessages(ka.ctx, chatID, realDraftChunks, sent); err != nil {
+				slog.Debug("telegram draft chunk sync failed", tag, "error", err)
 			} else {
-				lastSent = time.Now()
-				lastSentText = text
+				ka.mu.Lock()
+				ka.sent = sent
+				ka.mu.Unlock()
+				if err := st.sendMessageDraft(ka.ctx, chatID, ka.draftID, draftText); err != nil {
+					slog.Debug("telegram draft keep-alive failed", tag, "error", err)
+				} else {
+					lastSent = time.Now()
+					lastSentText = draftText
+				}
 			}
 		}
-
 	}
 
 	ticker := time.NewTicker(time.Second)
@@ -406,15 +523,114 @@ func parseChatID(target string) (int64, error) {
 	return id, nil
 }
 
-func renderOutboundMessage(msg gateway.OutboundMessage) string {
-	var b strings.Builder
-	for _, step := range msg.Content {
-		if step.Text != "" {
-			fmt.Fprintf(&b, "\n%s\n", strings.TrimSpace(step.Text))
-		}
-		for _, t := range step.ToolCalls {
-			fmt.Fprintf(&b, "- *🛠️ %s*\n", t.Name)
+// renderOutboundMessage renders the message into chunks, each at most
+// maxMessageLen. Steps are packed in order; a step that exceeds the limit
+// is split (by "# " paragraph, then by newline) and each piece becomes its
+// own chunk.
+func renderOutboundMessage(msg gateway.OutboundMessage) []string {
+	var chunks []string
+	var cur strings.Builder
+	flush := func() {
+		if cur.Len() > 0 {
+			chunks = append(chunks, cur.String())
+			cur.Reset()
 		}
 	}
+	for _, step := range msg.Content {
+		s := renderStep(step)
+		if len(s) <= maxMessageLen {
+			if cur.Len()+len(s) <= maxMessageLen {
+				cur.WriteString(s)
+			} else {
+				flush()
+				cur.WriteString(s)
+			}
+		} else {
+			flush()
+			for _, piece := range splitStep(s) {
+				chunks = append(chunks, piece)
+			}
+		}
+	}
+	flush()
+	return chunks
+}
+
+func renderStep(step gateway.StepMessage) string {
+	var b strings.Builder
+	if step.Text != "" {
+		fmt.Fprintf(&b, "\n%s\n", strings.TrimSpace(step.Text))
+	}
+	for _, t := range step.ToolCalls {
+		fmt.Fprintf(&b, "- *🛠️ %s*\n", t.Name)
+	}
 	return b.String()
+}
+
+// splitStep splits s into pieces of at most maxMessageLen, first by "# "
+// paragraph and then by newline for any paragraph that still exceeds the
+// limit.
+func splitStep(s string) []string {
+	var pieces []string
+	for _, para := range splitByParagraph(s) {
+		if para == "" {
+			continue
+		}
+		if len(para) <= maxMessageLen {
+			pieces = append(pieces, para)
+		} else {
+			pieces = append(pieces, splitByNewline(para)...)
+		}
+	}
+	return pieces
+}
+
+// splitByParagraph splits s into paragraphs, each starting at a line that
+// begins with "# ". Content before the first such line is its own paragraph.
+func splitByParagraph(s string) []string {
+	var paras []string
+	var cur []string
+	for _, line := range strings.Split(s, "\n") {
+		if strings.HasPrefix(line, "# ") && len(cur) > 0 {
+			paras = append(paras, strings.Join(cur, "\n"))
+			cur = nil
+		}
+		cur = append(cur, line)
+	}
+	if len(cur) > 0 {
+		paras = append(paras, strings.Join(cur, "\n"))
+	}
+	return paras
+}
+
+// splitByNewline greedily groups the lines of s into pieces of at most
+// maxMessageLen. A single line longer than the limit is hard-split.
+func splitByNewline(s string) []string {
+	var pieces []string
+	var cur strings.Builder
+	flush := func() {
+		if cur.Len() > 0 {
+			pieces = append(pieces, cur.String())
+			cur.Reset()
+		}
+	}
+	for _, line := range strings.Split(s, "\n") {
+		if len(line) > maxMessageLen {
+			flush()
+			for i := 0; i < len(line); i += maxMessageLen {
+				end := min(i+maxMessageLen, len(line))
+				pieces = append(pieces, line[i:end])
+			}
+			continue
+		}
+		if cur.Len() > 0 && cur.Len()+len(line)+1 > maxMessageLen {
+			flush()
+		}
+		if cur.Len() > 0 {
+			cur.WriteString("\n")
+		}
+		cur.WriteString(line)
+	}
+	flush()
+	return pieces
 }

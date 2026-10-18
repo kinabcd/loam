@@ -9,6 +9,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/kinabcd/loam/gateway"
 )
@@ -24,6 +25,9 @@ type ConsoleChannel struct {
 	name string
 	out  io.Writer
 	sc   *scanner
+
+	draftsMu sync.Mutex
+	drafts   map[context.Context]string // draft ctx -> draft ID
 }
 
 func (c *ConsoleChannel) Name() string { return c.name }
@@ -38,23 +42,40 @@ func (c *ConsoleChannel) Listen(ctx context.Context, fn func(gateway.InboundMess
 }
 
 func (c *ConsoleChannel) Send(ctx context.Context, target string, msg gateway.OutboundMessage) error {
-	fmt.Fprintf(c.out, "[%s -> %s] %s\n", c.name, target, msg.Content)
+	fmt.Fprintf(c.out, "[%s -> %s] %s\n", c.name, target, renderOutboundMessage(msg))
 	return nil
 }
 
-func (c *ConsoleChannel) SendTyping(ctx context.Context, target string) (func(), error) {
-	slog.Debug("console typing", "channel", c.name, "target", target)
-	return func() {}, nil
-}
+// SendDraft overwrites a single line with the current draft text. The ctx
+// controls the draft's lifetime: when it is done the line is cleared. The
+// channel generates its own draft ID, stable for the lifetime of the ctx.
+func (c *ConsoleChannel) SendDraft(ctx context.Context, target string, msg gateway.OutboundMessage) error {
+	c.draftsMu.Lock()
+	if c.drafts == nil {
+		c.drafts = make(map[context.Context]string)
+	}
+	draftID, ok := c.drafts[ctx]
+	if !ok {
+		draftID = fmt.Sprintf("%d", time.Now().UnixNano())
+		c.drafts[ctx] = draftID
+		go c.clearDraftLine(ctx)
+	}
+	c.draftsMu.Unlock()
 
-func (c *ConsoleChannel) SendDraft(ctx context.Context, target, draftID, text string) error {
-	fmt.Fprintf(c.out, "\r[%s -> %s draft %s] %s", c.name, target, draftID, text)
+	fmt.Fprintf(c.out, "\r[%s -> %s draft %s] %s", c.name, target, draftID, renderOutboundMessage(msg))
 	return nil
 }
 
-func (c *ConsoleChannel) ClearDraft(ctx context.Context, target, draftID string) error {
+// clearDraftLine waits for ctx to be done, then clears the draft line. It
+// sleeps briefly first so the final message (sent right after the ctx is
+// cancelled) is written before the line is cleared.
+func (c *ConsoleChannel) clearDraftLine(ctx context.Context) {
+	<-ctx.Done()
+	time.Sleep(50 * time.Millisecond)
 	fmt.Fprintf(c.out, "\r%s\r", strings.Repeat(" ", 80))
-	return nil
+	c.draftsMu.Lock()
+	delete(c.drafts, ctx)
+	c.draftsMu.Unlock()
 }
 
 // Inject feeds a synthetic InboundMessage directly to every callback
@@ -185,4 +206,17 @@ func (s *scanner) inject(msg gateway.InboundMessage) {
 	for _, cb := range cbs {
 		cb.fn(msg)
 	}
+}
+
+func renderOutboundMessage(msg gateway.OutboundMessage) string {
+	var b strings.Builder
+	for _, s := range msg.Content {
+		if s.Text != "" {
+			fmt.Fprintf(&b, "\n%s\n", strings.TrimSpace(s.Text))
+		}
+		for _, t := range s.ToolCalls {
+			fmt.Fprintf(&b, "- *🛠️ %s*\n", t.Name)
+		}
+	}
+	return strings.TrimSpace(b.String())
 }

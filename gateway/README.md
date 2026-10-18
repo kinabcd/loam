@@ -16,18 +16,13 @@
 | `Listen` | 接收訊息；必須非阻塞（立刻回傳、內部自行起 goroutine）；必須可多次呼叫（每次註冊一個 callback，該次 ctx done 時移除，全部移除後可自行停止內部資源） |
 | `Send` | 送出訊息給指定 target |
 
-**`TypingIndicator`**（可選）：
-
-| 方法 | 說明 |
-|---|---|
-| `SendTyping` | 顯示「處理中」提示，回傳 cancel 取消 |
-
 **`DraftSender`**（可選）：
 
 | 方法 | 說明 |
 |---|---|
-| `SendDraft` | 串流／逐步更新一則還沒送出的訊息 |
-| `ClearDraft` | 清除 draft |
+| `SendDraft` | 串流／逐步更新一則還沒送出的訊息；ctx done 時 draft 結束（channel 自行產生 draft ID） |
+
+gateway 在開始處理時會先送一個空的 `SendDraft` 當作「處理中」提示。
 
 不實作 `DraftSender` 就退化成等 Process 完全結束才 `Send` 一次。
 

@@ -124,6 +124,9 @@ func (a *Agent) Process(parentCtx context.Context, userInput string, attachments
 				slog.Debug("using tool", "tool", info.ToolName, "step", info.Step)
 				a.Plugins.ToolCall(ctx, info)
 			},
+			onAfterToolCall: func(result provider.ToolResult) {
+				a.Plugins.AfterToolCall(ctx, result)
+			},
 			onAfterStep: func(ctx Context, step int, msgs []provider.Message, contextTokens int) []provider.Message {
 				info := AfterStepInfo{
 					Step:             step,

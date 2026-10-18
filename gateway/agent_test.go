@@ -3,6 +3,7 @@ package gateway
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -148,5 +149,39 @@ func TestAgentStartDifferentChatsGetIndependentSessions(t *testing.T) {
 	bobID, _ := ga.Sessions.Lookup("test", "bob")
 	if aliceID == bobID {
 		t.Fatalf("expected independent sessions per chat, both got %q", aliceID)
+	}
+}
+
+// TestAgentStartDraftShowsToolOutput verifies that while the agent is working,
+// the draft (not the final message) shows each tool call's output. The fake
+// model emits an exec tool call whose output carries a distinctive marker;
+// only the draft renderer includes tool output, so finding the marker in the
+// output proves the draft showed the tool result.
+func TestAgentStartDraftShowsToolOutput(t *testing.T) {
+	const marker = "DRAFT_TOOL_OUTPUT_MARKER"
+	execInput, _ := json.Marshal(map[string]string{"command": "echo " + marker})
+	model := &fakeModel{
+		reply:    "done",
+		toolCall: &provider.ToolCall{ID: "call_1", Name: "exec", Input: execInput},
+	}
+	ga := newTestGatewayAgent(t, model)
+	out := &syncBuffer{}
+	ch := newFakeConsoleChannel("test", "tester", strings.NewReader(""), out)
+	ga.channelsByName = map[string]Channel{"test": ch}
+
+	if err := ga.Start(context.Background()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	ch.Inject(InboundMessage{ChannelName: "test", Sender: "tester", Target: "tester", Content: "run it"})
+
+	// The marker only ever appears in a draft: the final message renderer
+	// (renderTestMessage) prints tool names, not their output. So waiting for
+	// the marker proves the draft showed the tool result.
+	waitFor(t, 5*time.Second, func() bool { return strings.Contains(out.String(), marker) })
+
+	s := out.String()
+	if !strings.Contains(s, "done") {
+		t.Fatalf("expected final reply in output, got %q", s)
 	}
 }

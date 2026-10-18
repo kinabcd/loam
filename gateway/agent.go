@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"uuid"
 
 	"github.com/zendev-sh/goai"
 	"github.com/zendev-sh/goai/provider"
@@ -163,7 +162,7 @@ func (a *Agent) Dispatch(ctx context.Context, msg InboundMessage) {
 	ctx = WithChannelContext(ctx, msg.ChannelName, msg.Target)
 
 	if out, skip := a.Plugins.HookInboundMessage(ctx, a, &msg); skip {
-		if err := ch.Send(ctx, msg.Target, OutboundMessage{Content: out}); err != nil {
+		if err := ch.Send(ctx, msg.Target, OutboundMessage{Content: []StepMessage{{Text: out}}}); err != nil {
 			slog.Warn("gateway: failed to send plugin reply", "agent", a.Name, "error", err)
 		}
 		return
@@ -184,36 +183,48 @@ func (a *Agent) Dispatch(ctx context.Context, msg InboundMessage) {
 }
 
 func (a *Agent) replyTo(ctx context.Context, ag *agentpkg.Agent, ch Channel, target, userInput string, attachments []agentpkg.Attachment) {
-	stopTyping := func() {}
-	if ti, ok := ch.(TypingIndicator); ok {
-		stopTyping, _ = ti.SendTyping(ctx, target)
-	}
-	defer stopTyping()
-
-	var ds DraftSender
-	var draftID string
-	if d, ok := ch.(DraftSender); ok {
-		ds = d
-		draftID = uuid.NewV7().String()
-	}
-
 	replyPlugin := &agentpkg.Plugin{}
-	steps := []*goai.StepResult{}
+	steps := []goai.StepResult{}
 	var unfinishedStepText strings.Builder
-	renderSteps := func() string {
-		var b strings.Builder
+	renderSteps := func(steps []goai.StepResult) OutboundMessage {
+		var content []StepMessage
 		for _, s := range steps {
-			if s.Text != "" {
-				fmt.Fprintf(&b, "\n%s\n", strings.TrimSpace(s.Text))
+			toolCallsMap := map[string]*ToolCall{}
+			toolCalls := make([]ToolCall, len(s.ToolCalls))
+			for i, t := range s.ToolCalls {
+				toolCalls[i] = ToolCall{Name: t.Name, Input: t.Input, ID: t.ID}
+				toolCallsMap[t.ID] = &toolCalls[i]
 			}
-			for _, t := range s.ToolCalls {
-				fmt.Fprintf(&b, "- *🛠️ %s*\n", t.Name)
+			for _, t := range s.ToolResults {
+				if call := toolCallsMap[t.ToolCallID]; call != nil {
+					call.Output = t.Output
+					call.Error = t.Error
+					call.IsError = t.IsError
+				}
 			}
+			content = append(content, StepMessage{Text: s.Text, ToolCalls: toolCalls})
 		}
-		return strings.TrimSpace(b.String())
+		// Text streamed since the last step finished belongs to the step in
+		// progress; show it as a trailing step so the draft tracks it.
+		if unfinishedStepText.Len() > 0 {
+			content = append(content, StepMessage{Text: unfinishedStepText.String()})
+		}
+		return OutboundMessage{Content: content}
 	}
 
-	if ds != nil && draftID != "" {
+	var cancelDraft context.CancelFunc = func() {}
+	var draftCtx context.Context
+	if ds, ok := ch.(DraftSender); ok {
+		draftCtx, cancelDraft = context.WithCancel(ctx)
+		defer cancelDraft()
+		// An empty draft doubles as the "processing" hint.
+		if err := ds.SendDraft(draftCtx, target, OutboundMessage{}); err != nil {
+			slog.Debug("gateway: initial draft failed", "error", err)
+		}
+		// pendingToolCalls maps each ToolCallID without a result yet to the index
+		// of the step that requested it. Index rather than pointer: append may
+		// reallocate steps.
+		pendingToolCalls := map[string]int{}
 		// No throttling here: how often it's safe/useful to actually hit the
 		// draft API is a channel-specific concern (e.g. Telegram rate-limits
 		// its own draft sends internally), not the agent's.
@@ -223,18 +234,29 @@ func (a *Agent) replyTo(ctx context.Context, ag *agentpkg.Agent, ch Channel, tar
 				return // only stream the final answer text; thinking_delta is not shown
 			}
 			unfinishedStepText.WriteString(delta.Delta)
-			if err := ds.SendDraft(ctx, target, draftID, renderSteps()); err != nil {
+			if err := ds.SendDraft(draftCtx, target, renderSteps(steps)); err != nil {
 				slog.Debug("gateway: draft update failed", "error", err)
 			}
 		}
 		replyPlugin.HookStepFinish = func(ctx agentpkg.Context, step goai.StepResult) {
-			if len(step.ToolCalls) > 0 {
-				cloneStep := step
-				steps = append(steps, &cloneStep)
-				unfinishedStepText.Reset()
-				if err := ds.SendDraft(ctx, target, draftID, renderSteps()); err != nil {
-					slog.Debug("gateway: draft update failed", "error", err)
-				}
+			steps = append(steps, step)
+			for _, tc := range step.ToolCalls {
+				pendingToolCalls[tc.ID] = len(steps) - 1
+			}
+			unfinishedStepText.Reset()
+			if err := ds.SendDraft(draftCtx, target, renderSteps(steps)); err != nil {
+				slog.Debug("gateway: draft update failed", "error", err)
+			}
+		}
+		replyPlugin.HookAfterToolCall = func(ctx agentpkg.Context, result provider.ToolResult) {
+			i, ok := pendingToolCalls[result.ToolCallID]
+			if !ok {
+				return
+			}
+			delete(pendingToolCalls, result.ToolCallID)
+			steps[i].ToolResults = append(steps[i].ToolResults, result)
+			if err := ds.SendDraft(draftCtx, target, renderSteps(steps)); err != nil {
+				slog.Debug("gateway: draft update failed", "error", err)
 			}
 		}
 	}
@@ -247,18 +269,15 @@ func (a *Agent) replyTo(ctx context.Context, ag *agentpkg.Agent, ch Channel, tar
 	sent := false
 	replyPlugin.HookAnswer = func(ctx agentpkg.Context, result *goai.TextResult) {
 		sent = true
-		stopTyping()
-		if ds != nil && draftID != "" {
-			if err := ds.ClearDraft(context.WithoutCancel(ctx), target, draftID); err != nil {
-				slog.Debug("gateway: clear draft failed", "error", err)
+		cancelDraft()
+		if len(result.Steps) > 0 {
+			if err := ch.Send(ctx, target, renderSteps(result.Steps)); err != nil {
+				slog.Warn("gateway: failed to send reply", "error", err)
 			}
-		}
-		if len(steps) > 0 {
-			ch.Send(ctx, target, OutboundMessage{Content: renderSteps()})
-		}
-		step := result.Steps[len(result.Steps)-1]
-		if err := ch.Send(ctx, target, OutboundMessage{Content: step.Text}); err != nil {
-			slog.Warn("gateway: failed to send reply", "error", err)
+		} else {
+			if err := ch.Send(ctx, target, OutboundMessage{Content: []StepMessage{{Text: "（沒有回應）"}}}); err != nil {
+				slog.Warn("gateway: failed to send empty-reply fallback", "error", err)
+			}
 		}
 	}
 
@@ -277,10 +296,8 @@ func (a *Agent) replyTo(ctx context.Context, ag *agentpkg.Agent, ch Channel, tar
 		return
 	}
 
-	if ds != nil && draftID != "" {
-		ds.ClearDraft(context.WithoutCancel(ctx), target, draftID)
-	}
-	if sendErr := ch.Send(ctx, target, OutboundMessage{Content: "發生錯誤：" + err.Error()}); sendErr != nil {
+	cancelDraft()
+	if sendErr := ch.Send(ctx, target, OutboundMessage{Content: []StepMessage{{Text: "發生錯誤：" + err.Error()}}}); sendErr != nil {
 		slog.Warn("gateway: failed to send error reply", "error", sendErr)
 	}
 }

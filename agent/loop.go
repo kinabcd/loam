@@ -33,6 +33,10 @@ type loopHooks struct {
 	// Always fired, regardless of onStreamEvent.
 	onToolCall func(goai.ToolCallStartInfo)
 
+	// onAfterToolCall runs right after each tool finishes, with the full
+	// ToolResult (including Error). Always fired, regardless of onStreamEvent.
+	onAfterToolCall func(provider.ToolResult)
+
 	// onAfterStep runs after each step's round-trip is appended to the
 	// history, including the final no-tool step. contextTokens is the step's
 	// context token usage (input + cache read + cache write + output). The
@@ -409,6 +413,9 @@ func executeToolsSequential(
 
 		if hooks.onStreamEvent != nil {
 			hooks.onStreamEvent(StreamToolResultEvent{Step: step, ToolCallID: tc.ID, ToolName: tc.Name, Output: output, IsError: err != nil})
+		}
+		if hooks.onAfterToolCall != nil {
+			hooks.onAfterToolCall(results[len(results)-1])
 		}
 	}
 

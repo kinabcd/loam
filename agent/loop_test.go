@@ -522,3 +522,40 @@ func TestRunToolLoopUnknownTool(t *testing.T) {
 		t.Fatalf("ToolResults[0].Output = %q, want unknown-tool error listing available tools", tr.Output)
 	}
 }
+
+// TestRunToolLoopOnAfterToolCall verifies onAfterToolCall fires once per
+// tool with the full ToolResult, including the error case.
+func TestRunToolLoopOnAfterToolCall(t *testing.T) {
+	model := &scriptedStreamModel{scripts: []streamScript{
+		{toolCalls: []provider.ToolCall{
+			{ID: "call_1", Name: "echo", Input: json.RawMessage(`{"text":"hi"}`)},
+			{ID: "call_2", Name: "nope", Input: json.RawMessage(`{}`)},
+		}, finish: provider.FinishToolCalls},
+		{text: "ok", finish: provider.FinishStop},
+	}}
+
+	var got []provider.ToolResult
+	hooks := loopHooks{
+		onAfterToolCall: func(result provider.ToolResult) {
+			got = append(got, result)
+		},
+	}
+
+	result, _, err := runToolLoop(&agentContext{Context: context.Background()}, model, baseParams(), []goai.Tool{echoTool()}, 10, hooks)
+	if err != nil {
+		t.Fatalf("runToolLoop: %v", err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("onAfterToolCall fired %d times, want 2", len(got))
+	}
+	if got[0].ToolCallID != "call_1" || got[0].ToolName != "echo" || got[0].Output != "hi" || got[0].IsError {
+		t.Fatalf("got[0] = %+v, want successful echo result", got[0])
+	}
+	if got[1].ToolCallID != "call_2" || !got[1].IsError || got[1].Error == nil {
+		t.Fatalf("got[1] = %+v, want error result with Error set", got[1])
+	}
+	// The hook must observe the same results that end up on the step.
+	if len(result.Steps[0].ToolResults) != 2 {
+		t.Fatalf("Steps[0].ToolResults = %d, want 2", len(result.Steps[0].ToolResults))
+	}
+}

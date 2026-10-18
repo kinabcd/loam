@@ -19,6 +19,10 @@ import (
 type fakeModel struct {
 	reply string
 
+	// toolCall, when set, makes the first DoStream call emit this tool call
+	// (which the agent's loop then executes) before the reply.
+	toolCall *provider.ToolCall
+
 	mu  sync.Mutex
 	all []provider.GenerateParams
 }
@@ -44,11 +48,23 @@ func (m *fakeModel) DoGenerate(ctx context.Context, params provider.GeneratePara
 
 func (m *fakeModel) DoStream(ctx context.Context, params provider.GenerateParams) (*provider.StreamResult, error) {
 	m.mu.Lock()
+	n := len(m.all)
 	m.all = append(m.all, params)
 	m.mu.Unlock()
-	ch := make(chan provider.StreamChunk, 2)
+	tc := m.toolCall
+	ch := make(chan provider.StreamChunk, 4)
 	go func() {
 		defer close(ch)
+		if tc != nil && n == 0 {
+			ch <- provider.StreamChunk{
+				Type:       provider.ChunkToolCall,
+				ToolCallID: tc.ID,
+				ToolName:   tc.Name,
+				ToolInput:  string(tc.Input),
+			}
+			ch <- provider.StreamChunk{Type: provider.ChunkFinish, FinishReason: provider.FinishToolCalls}
+			return
+		}
 		ch <- provider.StreamChunk{Type: provider.ChunkText, Text: m.reply}
 		ch <- provider.StreamChunk{
 			Type:         provider.ChunkFinish,

@@ -26,21 +26,18 @@ import (
 // (observed ~4s).
 const draftKeepAliveInterval = 3 * time.Second
 
-// typingInterval is how often the typing indicator is re-sent while a
-// message is being processed. Telegram's typing hint expires after ~5s,
-// so re-sending every 4s keeps it visible without gaps.
+// typingInterval is how often the typing hint is re-sent while a draft is
+// in flight. Telegram's typing hint expires after ~5s, so re-sending every
+// 4s keeps it visible without gaps.
 const typingInterval = 4 * time.Second
 
 // draftKeepAlive tracks the resend loop for one in-flight draft.
 type draftKeepAlive struct {
-	ctx context.Context
+	ctx     context.Context
+	draftID string
 
-	mu       sync.Mutex
-	text     string
-	lastSent time.Time
-
-	stop chan struct{}
-	done chan struct{}
+	mu   sync.Mutex
+	text string
 }
 
 // sharedTelegramCache is the process-wide registry of shared bot clients,
@@ -83,7 +80,7 @@ type sharedTelegram struct {
 	cancel    context.CancelFunc
 
 	draftsMu sync.Mutex
-	drafts   map[string]*draftKeepAlive // draftID -> keep-alive loop
+	drafts   map[context.Context]*draftKeepAlive // draft ctx -> keep-alive loop
 }
 
 // callback pairs a Listen callback with the channel name and fail-closed
@@ -99,7 +96,7 @@ func newSharedTelegram(token string) (*sharedTelegram, error) {
 	st := &sharedTelegram{
 		token:     token,
 		callbacks: make(map[int]callback),
-		drafts:    make(map[string]*draftKeepAlive),
+		drafts:    make(map[context.Context]*draftKeepAlive),
 	}
 	b, err := bot.New(token, bot.WithDefaultHandler(st.handler))
 	if err != nil {
@@ -294,111 +291,100 @@ func (st *sharedTelegram) Send(ctx context.Context, target string, msg gateway.O
 		return err
 	}
 
+	text := renderOutboundMessage(msg)
 	var buf bytes.Buffer
-	tgMsg := &bot.SendMessageParams{ChatID: chatID, Text: msg.Content}
-	if err := tgmd.TGMD().Convert([]byte(msg.Content), &buf); err == nil {
+	tgMsg := &bot.SendMessageParams{ChatID: chatID, Text: text}
+	if err := tgmd.TGMD().Convert([]byte(text), &buf); err == nil {
 		tgMsg.Text = buf.String()
 		tgMsg.ParseMode = models.ParseModeMarkdown
 	}
 
 	if _, err := st.bot.SendMessage(ctx, tgMsg); err != nil {
 		slog.Info("telegram markdown send failed, falling back to plain text", tag, "error", err)
-		_, err = st.bot.SendMessage(ctx, &bot.SendMessageParams{ChatID: chatID, Text: msg.Content})
+		_, err = st.bot.SendMessage(ctx, &bot.SendMessageParams{ChatID: chatID, Text: text})
 		return err
 	}
 	return nil
 }
 
-// SendTyping sends a typing indicator immediately and then every
-// typingInterval until the returned cancel function is called or ctx is
-// done. The cancel function is idempotent, so it is safe to call more than
-// once.
-func (st *sharedTelegram) SendTyping(ctx context.Context, target string) (func(), error) {
-	chatID, err := parseChatID(target)
-	if err != nil {
-		return nil, err
-	}
-	if _, err := st.bot.SendChatAction(ctx, &bot.SendChatActionParams{ChatID: chatID, Action: models.ChatActionTyping}); err != nil {
-		return nil, err
-	}
-
-	typingCtx, cancel := context.WithCancel(ctx)
-	go func() {
-		ticker := time.NewTicker(typingInterval)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-typingCtx.Done():
-				return
-			case <-ticker.C:
-				if _, err := st.bot.SendChatAction(ctx, &bot.SendChatActionParams{ChatID: chatID, Action: models.ChatActionTyping}); err != nil {
-					slog.Warn("telegram typing refresh failed", tag, "error", err)
-				}
-			}
-		}
-	}()
-	return cancel, nil
-}
-
-func (st *sharedTelegram) SendDraft(ctx context.Context, target, draftID, text string) error {
+// SendDraft updates the draft for this ctx, creating it on the first call.
+// The channel generates its own draft ID, stable for the lifetime of the
+// ctx; when the ctx is done the keep-alive loop stops and the draft is
+// dropped.
+func (st *sharedTelegram) SendDraft(ctx context.Context, target string, msg gateway.OutboundMessage) error {
 	chatID, err := parseChatID(target)
 	if err != nil {
 		return err
 	}
 
 	st.draftsMu.Lock()
-	ka, ok := st.drafts[draftID]
+	ka, ok := st.drafts[ctx]
 	if !ok {
-		ka = &draftKeepAlive{ctx: ctx, stop: make(chan struct{}), done: make(chan struct{})}
-		st.drafts[draftID] = ka
-		go st.runDraftKeepAlive(chatID, draftID, ka)
+		ka = &draftKeepAlive{ctx: ctx, draftID: fmt.Sprintf("%d", time.Now().UnixNano())}
+		st.drafts[ctx] = ka
+		go st.runDraftKeepAlive(chatID, ka)
 	}
 	st.draftsMu.Unlock()
 
 	ka.mu.Lock()
-	ka.text = text
-	ka.lastSent = time.Time{}
+	ka.text = renderOutboundMessage(msg)
 	ka.mu.Unlock()
 	return nil
 }
 
 // runDraftKeepAlive resends ka's current text every draftKeepAliveInterval
-// of silence, until ClearDraft(draftID) stops it or ka.ctx ends.
-func (st *sharedTelegram) runDraftKeepAlive(chatID int64, draftID string, ka *draftKeepAlive) {
-	defer close(ka.done)
+// of silence and refreshes the typing hint every typingInterval, until
+// ka.ctx ends.
+func (st *sharedTelegram) runDraftKeepAlive(chatID int64, ka *draftKeepAlive) {
 	defer func() {
 		st.draftsMu.Lock()
-		if st.drafts[draftID] == ka {
-			delete(st.drafts, draftID)
+		if st.drafts[ka.ctx] == ka {
+			delete(st.drafts, ka.ctx)
 		}
 		st.draftsMu.Unlock()
 	}()
 
+	lastSent := time.Time{}
+	lastSentText := ""
+	lastTyping := time.Time{}
+	onTick := func() {
+		ka.mu.Lock()
+		text := ka.text
+		ka.mu.Unlock()
+		if time.Since(lastTyping) >= typingInterval {
+			if err := st.sendTyping(ka.ctx, chatID); err != nil {
+				slog.Debug("telegram typing refresh failed", tag, "error", err)
+			} else {
+				lastTyping = time.Now()
+			}
+		}
+		if text != lastSentText || time.Since(lastSent) >= draftKeepAliveInterval {
+			if err := st.sendMessageDraft(ka.ctx, chatID, ka.draftID, text); err != nil {
+				slog.Debug("telegram draft keep-alive failed", tag, "error", err)
+			} else {
+				lastSent = time.Now()
+				lastSentText = text
+			}
+		}
+
+	}
+
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
+	onTick()
 	for {
 		select {
 		case <-ka.ctx.Done():
 			return
-		case <-ka.stop:
-			return
 		case <-ticker.C:
-			ka.mu.Lock()
-			idle := time.Since(ka.lastSent) >= draftKeepAliveInterval
-			text := ka.text
-			ka.mu.Unlock()
-			if !idle {
-				continue
-			}
-			if err := st.sendMessageDraft(ka.ctx, chatID, draftID, text); err != nil {
-				slog.Debug("telegram draft keep-alive failed", tag, "error", err)
-				continue
-			}
-			ka.mu.Lock()
-			ka.lastSent = time.Now()
-			ka.mu.Unlock()
+			onTick()
 		}
 	}
+}
+
+func (st *sharedTelegram) sendTyping(ctx context.Context, chatID int64) error {
+	_, err := st.bot.SendChatAction(ctx, &bot.SendChatActionParams{ChatID: chatID, Action: models.ChatActionTyping})
+	return err
 }
 
 func (st *sharedTelegram) sendMessageDraft(ctx context.Context, chatID int64, draftID, text string) error {
@@ -412,29 +398,23 @@ func (st *sharedTelegram) sendMessageDraft(ctx context.Context, chatID int64, dr
 	return err
 }
 
-// ClearDraft stops this draft's keep-alive resend loop. It does not call
-// the Bot API: an empty-text SendMessageDraft renders as a bare "..."
-// placeholder instead of disappearing, so the real answer sent via Send
-// supersedes the draft on its own once the keep-alive loop stops
-// refreshing it.
-func (st *sharedTelegram) ClearDraft(ctx context.Context, target, draftID string) error {
-	st.draftsMu.Lock()
-	ka, ok := st.drafts[draftID]
-	if ok {
-		delete(st.drafts, draftID)
-	}
-	st.draftsMu.Unlock()
-	if ok {
-		close(ka.stop)
-		<-ka.done
-	}
-	return nil
-}
-
 func parseChatID(target string) (int64, error) {
 	id, err := strconv.ParseInt(target, 10, 64)
 	if err != nil {
 		return 0, fmt.Errorf("invalid telegram target %q: %w", target, err)
 	}
 	return id, nil
+}
+
+func renderOutboundMessage(msg gateway.OutboundMessage) string {
+	var b strings.Builder
+	for _, step := range msg.Content {
+		if step.Text != "" {
+			fmt.Fprintf(&b, "\n%s\n", strings.TrimSpace(step.Text))
+		}
+		for _, t := range step.ToolCalls {
+			fmt.Fprintf(&b, "- *🛠️ %s*\n", t.Name)
+		}
+	}
+	return b.String()
 }

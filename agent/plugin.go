@@ -84,6 +84,11 @@ type Plugin struct {
 	// user-facing counterpart of the "using tool" debug log.
 	HookToolCall func(ctx Context, info goai.ToolCallStartInfo)
 
+	// HookAfterToolCall runs right after each tool finishes, with the full
+	// ToolResult (including Error). It is observational: the result has
+	// already been built and cannot be modified.
+	HookAfterToolCall func(ctx Context, result provider.ToolResult)
+
 	// HookAfterStep runs after each step's round-trip is appended to the
 	// history, including the final no-tool step. The returned slice
 	// REPLACES the history, so it can compact or rewrite it before the next
@@ -178,6 +183,17 @@ func (ps Plugins) ToolCall(ctx Context, info goai.ToolCallStartInfo) {
 	for _, p := range ps {
 		if p.HookToolCall != nil {
 			p.HookToolCall(ctx, info)
+		}
+	}
+}
+
+// AfterToolCall runs every plugin's HookAfterToolCall in order, right after
+// a tool finishes. Plugins with no HookAfterToolCall set are skipped, so
+// calling this when none are interested is a no-op.
+func (ps Plugins) AfterToolCall(ctx Context, result provider.ToolResult) {
+	for _, p := range ps {
+		if p.HookAfterToolCall != nil {
+			p.HookAfterToolCall(ctx, result)
 		}
 	}
 }

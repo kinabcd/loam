@@ -89,6 +89,7 @@ type Plugin struct {
     HookStreamEvent   func(ctx context.Context, ev StreamEvent)
     HookStepFinish    func(ctx context.Context, step goai.StepResult)
     HookToolCall      func(ctx context.Context, info goai.ToolCallStartInfo)
+    HookAfterToolCall func(ctx context.Context, result provider.ToolResult)
     HookAfterStep     func(ctx context.Context, info AfterStepInfo) []provider.Message
     HookAnswer        func(ctx context.Context, result *goai.TextResult)
     HookAfterChat     func(ctx context.Context, messages Messages, result *goai.TextResult)
@@ -123,6 +124,7 @@ type AfterStepInfo struct {
 | `HookStreamEvent` | `Process` 一律走 `DoStream`；任一 plugin 設定後，每個事件都會餵給所有設定的 hook |
 | `HookStepFinish` | 每個 generation step 完成後觸發 |
 | `HookToolCall` | 每個工具執行前觸發 |
+| `HookAfterToolCall` | 每個工具執行完、`ToolResult` 建好後觸發；純觀察用，無法修改結果。provider 端執行的工具（如 Anthropic web_search）不會觸發 |
 | `HookAfterStep` | 每個 step 的 round-trip 併入歷史後觸發（含最後一個無 tool 的 step）；收到 `AfterStepInfo`（step、messages、`ContextTokens`、`HighContextUsage`），回傳值取代歷史，可用來壓縮／改寫 |
 | `HookAnswer` | 模型答案併入歷史後、`HookAfterChat` 之前觸發 |
 | `HookAfterChat` | 接收本輪最終 `Messages`（loop 的最終歷史，可能已被 `HookAfterStep` 壓縮／改寫）與 `*goai.TextResult`，供持久化／記憶類 plugin 使用 |

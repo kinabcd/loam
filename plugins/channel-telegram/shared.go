@@ -333,11 +333,16 @@ func (st *sharedTelegram) Send(ctx context.Context, target string, msg gateway.O
 	return nil
 }
 
+var (
+	linkPreviewOffTrue = true
+	linkPreviewOff     = &models.LinkPreviewOptions{IsDisabled: &linkPreviewOffTrue}
+)
+
 // sendMessage sends one chunk, falling back to plain text if the markdown
 // conversion or send fails.
 func (st *sharedTelegram) sendMessage(ctx context.Context, chatID int64, text string) (*models.Message, error) {
 	var buf bytes.Buffer
-	params := &bot.SendMessageParams{ChatID: chatID, Text: text}
+	params := &bot.SendMessageParams{ChatID: chatID, Text: text, LinkPreviewOptions: linkPreviewOff}
 	if err := tgmd.TGMD().Convert([]byte(text), &buf); err == nil {
 		params.Text = buf.String()
 		params.ParseMode = models.ParseModeMarkdown
@@ -346,7 +351,7 @@ func (st *sharedTelegram) sendMessage(ctx context.Context, chatID int64, text st
 	msg, err := st.bot.SendMessage(ctx, params)
 	if err != nil {
 		slog.Info("telegram markdown send failed, falling back to plain text", tag, "error", err)
-		msg, err = st.bot.SendMessage(ctx, &bot.SendMessageParams{ChatID: chatID, Text: text})
+		msg, err = st.bot.SendMessage(ctx, &bot.SendMessageParams{ChatID: chatID, Text: text, LinkPreviewOptions: linkPreviewOff})
 	}
 	return msg, err
 }
@@ -355,7 +360,7 @@ func (st *sharedTelegram) sendMessage(ctx context.Context, chatID int64, text st
 // if the markdown conversion or edit fails.
 func (st *sharedTelegram) editMessage(ctx context.Context, chatID int64, messageID int, text string) error {
 	var buf bytes.Buffer
-	params := &bot.EditMessageTextParams{ChatID: chatID, MessageID: messageID, Text: text}
+	params := &bot.EditMessageTextParams{ChatID: chatID, MessageID: messageID, Text: text, LinkPreviewOptions: linkPreviewOff}
 	if err := tgmd.TGMD().Convert([]byte(text), &buf); err == nil {
 		params.Text = buf.String()
 		params.ParseMode = models.ParseModeMarkdown
@@ -363,7 +368,7 @@ func (st *sharedTelegram) editMessage(ctx context.Context, chatID int64, message
 
 	if _, err := st.bot.EditMessageText(ctx, params); err != nil {
 		slog.Info("telegram markdown edit failed, falling back to plain text", tag, "error", err)
-		_, err = st.bot.EditMessageText(ctx, &bot.EditMessageTextParams{ChatID: chatID, MessageID: messageID, Text: text})
+		_, err = st.bot.EditMessageText(ctx, &bot.EditMessageTextParams{ChatID: chatID, MessageID: messageID, Text: text, LinkPreviewOptions: linkPreviewOff})
 		return err
 	}
 	return nil

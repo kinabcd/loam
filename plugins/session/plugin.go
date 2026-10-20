@@ -2,6 +2,7 @@ package session
 
 import (
 	"log/slog"
+	"strings"
 
 	"github.com/kinabcd/loam/agent"
 	"github.com/zendev-sh/goai"
@@ -32,9 +33,34 @@ func (sp *SessionPlugin) BuildMessages(ctx agent.Context, messages agent.Message
 	return sess.Messages
 }
 
+// BeforeChat intercepts the "/compact" command: it compacts the history
+// unconditionally (ignoring HighContextUsage) and returns the compacted
+// history, which Process persists as this turn's final history, so the next
+// turn starts from it. Any other input is passed through unchanged.
+func (sp *SessionPlugin) BeforeChat(ctx agent.Context, messages agent.Messages) (agent.Messages, string, bool) {
+	if !isCompactCommand(messages.LastText()) {
+		return messages, "", false
+	}
+	compacted, err := sp.compact(ctx, sp.session.Messages)
+	if err != nil {
+		return messages, "壓縮失敗：" + err.Error(), true
+	}
+	// Re-append the "/compact" user message so the compacted history keeps
+	// alternating roles; otherwise the confirmation reply would sit right
+	// after the filler assistant message.
+	compacted = append(compacted, messages[len(messages)-1])
+	sp.session.Messages = compacted
+	return compacted, "已壓縮對話歷史。", true
+}
+
+// isCompactCommand reports whether input is the "/compact" command.
+func isCompactCommand(input string) bool {
+	return strings.TrimSpace(input) == "/compact"
+}
+
 // AfterChat updates sp.session with this turn's final messages (the loop's
-// final history, already compacted if HookAfterStep fired), generates the
-// Session Summary, then persists it.
+// final history, already compacted if HookAfterStep or a "/compact" command
+// fired), generates the Session Summary, then persists it.
 func (sp *SessionPlugin) AfterChat(ctx agent.Context, messages agent.Messages, result *goai.TextResult) {
 	sp.session.Messages = messages
 	sp.generateSummary(ctx)
@@ -70,34 +96,44 @@ func (sp *SessionPlugin) AfterStep(ctx agent.Context, info agent.AfterStepInfo) 
 		return info.Messages
 	}
 	slog.Debug("compacting session", "session", sp.session.ID, "context_tokens", info.ContextTokens)
-	ctx.EmitBeforeCompacting(info.Messages)
+	compacted, err := sp.compact(ctx, info.Messages)
+	if err != nil {
+		slog.Warn("session compaction failed, keeping uncompacted history", "session", sp.session.ID, "error", err)
+		return info.Messages
+	}
+	sp.session.Messages = compacted
+	return compacted
+}
+
+// compact summarizes messages into a compacted history via one extra LLM
+// call. When the history ends on a tool result, the last assistant message
+// and everything after it are kept verbatim - the model is mid tool round
+// and must not lose the round-trip it is about to answer.
+func (sp *SessionPlugin) compact(ctx agent.Context, messages agent.Messages) (agent.Messages, error) {
+	ctx.EmitBeforeCompacting(messages)
 
 	// The real history usually ends on an assistant/tool turn. Without a
 	// trailing user message actually requesting the summary, some models
 	// just continue that last turn instead of following the system prompt
 	// (same issue found in generateSummary) - so a live user turn is
 	// appended here too, built from a fresh slice so it never aliases
-	// info.Messages' backing array.
-	messages := append(append(agent.Messages(nil), info.Messages...), goai.UserMessage(compactionUserPrompt))
+	// messages' backing array.
+	req := append(append(agent.Messages(nil), messages...), goai.UserMessage(compactionUserPrompt))
 	summary, err := goai.GenerateText(ctx, sp.model,
 		goai.WithSystem(compactionSystemPrompt),
-		goai.WithMessages(messages...),
+		goai.WithMessages(req...),
 		goai.WithMaxSteps(1),
 		disableThinkingOption,
 	)
 	if err != nil {
-		slog.Warn("session compaction failed, keeping uncompacted history", "session", sp.session.ID, "error", err)
-		return info.Messages
+		return nil, err
 	}
 
-	// When the history ends on a tool result, keep the last assistant
-	// message and everything after it: the model is mid tool round and must
-	// not lose the round-trip it is about to answer.
 	tail := agent.Messages(nil)
-	if n := len(info.Messages); n > 0 && info.Messages[n-1].Role == provider.RoleTool {
+	if n := len(messages); n > 0 && messages[n-1].Role == provider.RoleTool {
 		for i := n - 1; i >= 0; i-- {
-			if info.Messages[i].Role == provider.RoleAssistant {
-				tail = info.Messages[i:]
+			if messages[i].Role == provider.RoleAssistant {
+				tail = messages[i:]
 				break
 			}
 		}
@@ -111,8 +147,7 @@ func (sp *SessionPlugin) AfterStep(ctx agent.Context, info agent.AfterStepInfo) 
 	} else {
 		compacted = append(compacted, tail...)
 	}
-	sp.session.Messages = compacted
-	return compacted
+	return compacted, nil
 }
 
 // stripToText reduces messages to a lightweight, text-only transcript: plain

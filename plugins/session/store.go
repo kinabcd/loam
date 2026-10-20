@@ -39,6 +39,7 @@ func (st *Store) NewPlugin(sessionID string, model provider.LanguageModel) *agen
 	sp := &SessionPlugin{model: model, store: st, session: &Session{ID: sessionID}}
 	return &agent.Plugin{
 		HookBuildMessages: sp.BuildMessages,
+		HookBeforeChat:    sp.BeforeChat,
 		HookAfterStep:     sp.AfterStep,
 		HookAfterChat:     sp.AfterChat,
 	}

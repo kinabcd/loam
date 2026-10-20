@@ -111,8 +111,8 @@ func TestProcessBeforeChatSkipAfterChatGetsFullHistory(t *testing.T) {
 
 	var got Messages
 	a.Plugins = Plugins{{
-		HookBeforeChat: func(ctx Context, messages Messages) (string, bool) {
-			return "skipped reply", true
+		HookBeforeChat: func(ctx Context, messages Messages) (Messages, string, bool) {
+			return messages, "skipped reply", true
 		},
 		HookAfterChat: func(ctx Context, messages Messages, result *goai.TextResult) {
 			got = messages

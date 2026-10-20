@@ -41,3 +41,4 @@ func (s *Store) NewPlugin(sessionID string, model provider.LanguageModel) *agent
 - **持久化**：每輪對話結束後把 loop 的最終歷史（若觸發過壓縮，即壓縮後的歷史）存回磁碟。
 - **Summary**：每輪結束後自動產生一句話摘要（≤20 字），存入 `Session.Summary`，供 `-r` 列出 session 時顯示。
 - **壓縮**：在 `HookAfterStep` 中，當 agent 回報 `HighContextUsage` 時，自動把完整歷史改寫成一份摘要，避免 context 無限累積。若歷史結尾是 tool result（模型正在 tool round 中），最後一則 assistant 訊息及其後的訊息會原樣保留。壓縮是破壞性操作，原始對話內容不會保留。
+- **`/compact` 指令**：在 `HookBeforeChat` 中攔截，無條件壓縮（不看 `HighContextUsage`）並立即存檔，跳過 LLM 呼叫；下一輪從壓縮後的歷史開始。

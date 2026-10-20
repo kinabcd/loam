@@ -301,3 +301,127 @@ func TestAfterChatReceivesCompactedHistory(t *testing.T) {
 		t.Fatalf("expected persisted history to start with the compacted summary, got %+v", sess.Messages[0])
 	}
 }
+
+func TestIsCompactCommand(t *testing.T) {
+	tests := []struct {
+		input string
+		want  bool
+	}{
+		{"/compact", true},
+		{"  /compact  ", true},
+		{"/compact extra", false},
+		{"/compactx", false},
+		{"hello", false},
+		{"", false},
+	}
+	for _, tt := range tests {
+		if got := isCompactCommand(tt.input); got != tt.want {
+			t.Fatalf("isCompactCommand(%q) = %v, want %v", tt.input, got, tt.want)
+		}
+	}
+}
+
+// TestBeforeChatCompact verifies that "/compact" compacts the session
+// unconditionally and saves it, so the next turn starts from the compacted
+// history. The model is called only for the compaction, not for a reply.
+func TestBeforeChatCompact(t *testing.T) {
+	loamPath := t.TempDir()
+	sessionID := NewSessionID()
+
+	store, err := NewStore(filepath.Join(loamPath, "sessions"))
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+
+	model := &recordingModel{reply: "the summary"}
+	a, err := agent.New(agent.AgentConfig{Name: "test", LoamPath: loamPath, Model: model})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	a.Plugins = agent.Plugins{store.NewPlugin(sessionID, a.Model)}
+
+	// Seed a multi-message history.
+	if _, err := a.Process(context.Background(), "first"); err != nil {
+		t.Fatalf("Process (seed): %v", err)
+	}
+	if _, err := a.Process(context.Background(), "second"); err != nil {
+		t.Fatalf("Process (seed 2): %v", err)
+	}
+
+	// Reset the call count so we can count only the /compact turn's calls.
+	model.calls = nil
+
+	result, err := a.Process(context.Background(), "/compact")
+	if err != nil {
+		t.Fatalf("Process (/compact): %v", err)
+	}
+	if !strings.Contains(result.Text, "已壓縮") {
+		t.Fatalf("expected a compaction confirmation reply, got %q", result.Text)
+	}
+	// Two LLM calls: the compaction itself, plus AfterChat's summary
+	// generation (the /compact turn is persisted like any other turn).
+	if len(model.calls) != 2 {
+		t.Fatalf("expected 2 LLM calls (compaction + summary), got %d", len(model.calls))
+	}
+
+	sess, err := store.Load(sessionID)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	// [user summary, assistant filler, user "/compact", assistant reply]
+	if len(sess.Messages) != 4 {
+		t.Fatalf("expected persisted compacted history of 4 messages, got %d: %+v", len(sess.Messages), sess.Messages)
+	}
+	if !strings.Contains(sess.Messages[0].Content[0].Text, "the summary") {
+		t.Fatalf("expected persisted history to start with the compacted summary, got %+v", sess.Messages[0])
+	}
+	// The "/compact" user message is re-appended so the confirmation reply
+	// doesn't sit right after the filler assistant message.
+	for i := 1; i < len(sess.Messages); i++ {
+		if sess.Messages[i].Role == provider.RoleAssistant && sess.Messages[i-1].Role == provider.RoleAssistant {
+			t.Fatalf("expected no two adjacent assistant messages, got %+v", sess.Messages)
+		}
+	}
+
+	// The next turn must start from the compacted history, not the full one.
+	model.calls = nil
+	if _, err := a.Process(context.Background(), "next"); err != nil {
+		t.Fatalf("Process (next): %v", err)
+	}
+	if len(model.calls) == 0 {
+		t.Fatalf("expected a model call for the next turn")
+	}
+	got := model.calls[0]
+	if len(got) != 5 {
+		t.Fatalf("expected compacted history (4) + this turn's message (1) = 5, got %d: %+v", len(got), got)
+	}
+	if !strings.Contains(got[0].Content[0].Text, "the summary") {
+		t.Fatalf("expected next turn to start from the compacted summary, got %+v", got[0])
+	}
+}
+
+// TestBeforeChatNonCompactPassesThrough verifies that non-command input is
+// not intercepted: no compaction happens and the model is called normally.
+func TestBeforeChatNonCompactPassesThrough(t *testing.T) {
+	loamPath := t.TempDir()
+	sessionID := NewSessionID()
+
+	store, err := NewStore(filepath.Join(loamPath, "sessions"))
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+
+	model := &recordingModel{reply: "hi"}
+	a, err := agent.New(agent.AgentConfig{Name: "test", LoamPath: loamPath, Model: model})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	a.Plugins = agent.Plugins{store.NewPlugin(sessionID, a.Model)}
+
+	if _, err := a.Process(context.Background(), "hello"); err != nil {
+		t.Fatalf("Process: %v", err)
+	}
+	if len(model.calls) == 0 {
+		t.Fatalf("expected the model to be called for a normal message")
+	}
+}

@@ -95,7 +95,10 @@ func (a *Agent) Process(parentCtx context.Context, userInput string, attachments
 
 	var result *goai.TextResult
 	var finalMessages Messages
-	if resp, skip := a.Plugins.BeforeChat(ctx, messages); skip {
+	// BeforeChat may rewrite the history (e.g. compaction); the returned
+	// messages replace it for both the model call and the persisted history.
+	messages, resp, skip := a.Plugins.BeforeChat(ctx, messages)
+	if skip {
 		result = &goai.TextResult{
 			Text:             resp,
 			FinishReason:     provider.FinishStop,

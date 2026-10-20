@@ -47,3 +47,18 @@ func (m Messages) LastUserText() string {
 	}
 	return ""
 }
+
+// LastText returns the text of the last message, or "" when the history is
+// empty or the last message carries no text.
+func (m Messages) LastText() string {
+	if n := len(m); n > 0 {
+		var b strings.Builder
+		for _, p := range m[n-1].Content {
+			if p.Type == provider.PartText {
+				b.WriteString(p.Text)
+			}
+		}
+		return b.String()
+	}
+	return ""
+}

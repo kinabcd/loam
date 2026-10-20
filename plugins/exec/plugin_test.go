@@ -44,9 +44,9 @@ func TestHookBeforeChat(t *testing.T) {
 	ctx := agent.NewContext(context.Background())
 
 	tests := []struct {
-		name    string
-		input   string
-		want    string
+		name     string
+		input    string
+		want     string
 		wantSkip bool
 	}{
 		{"plain text passes through", "hello", "", false},
@@ -62,7 +62,7 @@ func TestHookBeforeChat(t *testing.T) {
 				Role:    provider.RoleUser,
 				Content: []provider.Part{{Type: provider.PartText, Text: tt.input}},
 			}}
-			resp, skip := p.HookBeforeChat(ctx, msgs)
+			_, resp, skip := p.HookBeforeChat(ctx, msgs)
 			if skip != tt.wantSkip {
 				t.Fatalf("skip = %v, want %v (resp %q)", skip, tt.wantSkip, resp)
 			}

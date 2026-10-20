@@ -26,15 +26,15 @@ func NewPlugin(workingDir string) *agent.Plugin {
 		Tools: func() []goai.Tool {
 			return []goai.Tool{newExecTool(workingDir)}
 		},
-		HookBeforeChat: func(ctx agent.Context, messages agent.Messages) (string, bool) {
-			cmd, wd, timeout, ok := parseExecCommand(messages.LastUserText())
+		HookBeforeChat: func(ctx agent.Context, messages agent.Messages) (agent.Messages, string, bool) {
+			cmd, wd, timeout, ok := parseExecCommand(messages.LastText())
 			if !ok {
-				return "", false
+				return messages, "", false
 			}
 			if cmd == "" {
-				return "usage: /exec [-wd <path>] [-t <sec>] cmd", true
+				return messages, "usage: /exec [-wd <path>] [-t <sec>] cmd", true
 			}
-			return formatRaw(runCommand(ctx, cmd, wd, timeout, workingDir)), true
+			return messages, formatRaw(runCommand(ctx, cmd, wd, timeout, workingDir)), true
 		},
 	}
 }

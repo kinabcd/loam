@@ -59,10 +59,14 @@ type Plugin struct {
 	// transform or augment the outgoing message list.
 	HookBuildMessages func(ctx Context, messages Messages) Messages
 
-	// HookBeforeChat runs before a chat request is sent. If it returns
-	// skip=true, the returned string is used as the response and the chat
-	// call is skipped; if skip=false, the string is ignored.
-	HookBeforeChat func(ctx Context, messages Messages) (response string, skip bool)
+	// HookBeforeChat runs before a chat request is sent. The returned
+	// messages REPLACE the turn's message history (whether or not skip is
+	// set), so a hook that rewrites the history (e.g. compaction) must
+	// return the rewritten slice; a hook that leaves it alone returns the
+	// input unchanged. If skip=true, the returned string is used as the
+	// response and the chat call is skipped; if skip=false, the string is
+	// ignored.
+	HookBeforeChat func(ctx Context, messages Messages) (Messages, string, bool)
 
 	// HookBeforeStep runs before every step's model call, including the
 	// first. The returned slice REPLACES the message history for the next
@@ -234,19 +238,23 @@ func (ps Plugins) BuildMessages(ctx Context, messages Messages) Messages {
 	return messages
 }
 
-// BeforeChat runs every plugin's HookBeforeChat in order. The first plugin
-// that returns skip=true wins: its response is returned and the remaining
-// plugins are not consulted.
-func (ps Plugins) BeforeChat(ctx Context, messages Messages) (response string, skip bool) {
+// BeforeChat runs every plugin's HookBeforeChat in order, threading the
+// message list through each one. The first plugin that returns skip=true
+// wins: its response is returned and the remaining plugins are not
+// consulted. The returned messages are the (possibly rewritten) history.
+func (ps Plugins) BeforeChat(ctx Context, messages Messages) (Messages, string, bool) {
 	for _, p := range ps {
 		if p.HookBeforeChat == nil {
 			continue
 		}
-		if resp, skip := p.HookBeforeChat(ctx, messages); skip {
-			return resp, true
+		var resp string
+		var skip bool
+		messages, resp, skip = p.HookBeforeChat(ctx, messages)
+		if skip {
+			return messages, resp, true
 		}
 	}
-	return "", false
+	return messages, "", false
 }
 
 // Answer runs every plugin's HookAnswer in order.

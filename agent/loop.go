@@ -359,10 +359,11 @@ func executeToolsSequential(
 	msgs := make(Messages, 0, len(calls))
 	results := make([]ToolResult, 0, len(calls))
 
-	for _, tc := range calls {
+	for i := range calls {
+		tc := &calls[i]
 		// Server-executed calls (e.g. Anthropic web_search) already ran on the
 		// provider side; their result is inline on the assistant turn.
-		if isProviderExecuted(tc) {
+		if isProviderExecuted(*tc) {
 			continue
 		}
 
@@ -373,8 +374,13 @@ func executeToolsSequential(
 			// Surface the valid tool list so the model can self-correct.
 			err = fmt.Errorf("unknown tool %q; available tools: %s", tc.Name, toolNames(toolMap))
 		} else {
+			if tool.ResolveInput != nil {
+				if s, rerr := tool.ResolveInput(ctx, tc.Input); rerr == nil {
+					tc.InputString = s
+				}
+			}
 			if hooks.onToolCall != nil {
-				hooks.onToolCall(step, tc)
+				hooks.onToolCall(step, *tc)
 			}
 			output, err = runTool(ctx, tool, tc.Input)
 		}

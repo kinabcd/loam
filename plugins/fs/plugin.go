@@ -41,7 +41,7 @@ type readInput struct {
 }
 
 func newReadTool() agent.Tool {
-	return agent.NewTool("read", "Read the contents of a file. Supports text files, images, and audio (returned as base64). Binary files are not supported.",
+	tool := agent.NewTool("read", "Read the contents of a file. Supports text files, images, and audio (returned as base64). Binary files are not supported.", "📖",
 		func(ctx context.Context, in readInput) (string, error) {
 			if _, _, ok := media.MediaTypeForExt(strings.ToLower(filepath.Ext(in.Path))); ok {
 				dataURI, err := media.LocalFileAsBase64(in.Path)
@@ -89,6 +89,10 @@ func newReadTool() agent.Tool {
 			}
 			return s.String(), scanner.Err()
 		})
+	tool.ResolveInput = agent.ResolveInputThen("read", func(ctx context.Context, in readInput) (string, error) {
+		return in.Path, nil
+	})
+	return tool
 }
 
 type writeInput struct {
@@ -97,7 +101,7 @@ type writeInput struct {
 }
 
 func newWriteTool() agent.Tool {
-	return agent.NewTool("write", "Write content to a file, creating it (and any parent directories) if it does not exist, or overwriting it if it does.",
+	tool := agent.NewTool("write", "Write content to a file, creating it (and any parent directories) if it does not exist, or overwriting it if it does.", "📝",
 		func(ctx context.Context, in writeInput) (string, error) {
 			if in.Path == "" {
 				return "", fmt.Errorf("path is required")
@@ -112,6 +116,10 @@ func newWriteTool() agent.Tool {
 			}
 			return fmt.Sprintf("Wrote %d bytes to %s", len(in.Content), in.Path), nil
 		})
+	tool.ResolveInput = agent.ResolveInputThen("write", func(ctx context.Context, in writeInput) (string, error) {
+		return in.Path, nil
+	})
+	return tool
 }
 
 type editInput struct {
@@ -122,7 +130,7 @@ type editInput struct {
 }
 
 func newEditTool() agent.Tool {
-	return agent.NewTool("edit", "Replace an exact string match in a file. By default old_string must match exactly once; set replace_all to replace every occurrence.",
+	tool := agent.NewTool("edit", "Replace an exact string match in a file. By default old_string must match exactly once; set replace_all to replace every occurrence.", "✏️",
 		func(ctx context.Context, in editInput) (string, error) {
 			if in.OldString == in.NewString {
 				return "", fmt.Errorf("old_string and new_string must differ")
@@ -151,4 +159,8 @@ func newEditTool() agent.Tool {
 			}
 			return fmt.Sprintf("Replaced %d occurrence(s) in %s", count, in.Path), nil
 		})
+	tool.ResolveInput = agent.ResolveInputThen("edit", func(ctx context.Context, in editInput) (string, error) {
+		return in.Path, nil
+	})
+	return tool
 }

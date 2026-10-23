@@ -16,6 +16,9 @@ type ToolCall struct {
 	Name string
 	// Input is the JSON-encoded arguments.
 	Input json.RawMessage
+	// InputString is a human-readable rendering of Input, filled by the
+	// tool's ResolveInput before HookToolCall fires.
+	InputString string
 	// Metadata carries provider-specific data that must be preserved across
 	// tool round-trips (e.g., Google's thoughtSignature).
 	Metadata map[string]any
@@ -27,6 +30,8 @@ type Tool struct {
 	Name string
 	// Description explains what the tool does.
 	Description string
+	// Emoji is a short icon for display (e.g. "✏️").
+	Emoji string
 	// InputSchema is the JSON Schema for the tool's input parameters.
 	InputSchema json.RawMessage
 	// DeferLoading marks this tool for on-demand loading via a tool search
@@ -36,6 +41,9 @@ type Tool struct {
 	// text. Both the return value and error string are forwarded to the model
 	// as a tool result message.
 	Execute func(ctx context.Context, input json.RawMessage) (string, error)
+	// ResolveInput renders the raw JSON input as a human-readable string for
+	// display (e.g. in HookToolCall). Nil leaves ToolCall.InputString empty.
+	ResolveInput func(ctx context.Context, input json.RawMessage) (string, error)
 }
 
 // NewTool builds a Tool from a typed input struct and a typed execute
@@ -44,20 +52,27 @@ type Tool struct {
 //
 // In is typically a struct whose exported fields carry json and jsonschema
 // tags. Use struct{} for a tool that takes no parameters.
-func NewTool[In any](name, description string, execute func(ctx context.Context, input In) (string, error)) Tool {
+func NewTool[In any](name, description, emoji string, execute func(ctx context.Context, input In) (string, error)) Tool {
 	return Tool{
 		Name:        name,
 		Description: description,
+		Emoji:       emoji,
 		InputSchema: goai.SchemaFrom[In](),
-		Execute: func(ctx context.Context, raw json.RawMessage) (string, error) {
-			var in In
-			if len(raw) > 0 {
-				if err := json.Unmarshal(raw, &in); err != nil {
-					return "", fmt.Errorf("tool %q: invalid input: %w", name, err)
-				}
+		Execute:     ResolveInputThen(name, execute),
+	}
+}
+
+func ResolveInputThen[In any](
+	name string, execute func(ctx context.Context, input In) (string, error),
+) func(ctx context.Context, raw json.RawMessage) (string, error) {
+	return func(ctx context.Context, raw json.RawMessage) (string, error) {
+		var in In
+		if len(raw) > 0 {
+			if err := json.Unmarshal(raw, &in); err != nil {
+				return "", fmt.Errorf("tool %q: invalid input: %w", name, err)
 			}
-			return execute(ctx, in)
-		},
+		}
+		return execute(ctx, in)
 	}
 }
 

@@ -196,7 +196,7 @@ func TestProcessToolCallHookFires(t *testing.T) {
 	a.Plugins = Plugins{
 		{
 			Tools: func() []Tool {
-				return []Tool{NewTool("echo", "echo back",
+				return []Tool{NewTool("echo", "echo back", "",
 					func(ctx context.Context, in struct {
 						Text string `json:"text"`
 					}) (string, error) {
@@ -232,6 +232,43 @@ func TestProcessToolCallHookFires(t *testing.T) {
 	}
 }
 
+// TestProcessStepResultToolCallInputString verifies that ResolveInput's
+// output lands on StepResult.ToolCalls (not just the HookToolCall copy).
+func TestProcessStepResultToolCallInputString(t *testing.T) {
+	model := &toolCallFakeModel{}
+	a := newTestAgent(t, model)
+
+	tool := NewTool("echo", "echo back", "",
+		func(ctx context.Context, in struct {
+			Text string `json:"text"`
+		}) (string, error) {
+			return in.Text, nil
+		})
+	tool.ResolveInput = ResolveInputThen("echo", func(ctx context.Context, in struct {
+		Text string `json:"text"`
+	}) (string, error) {
+		return in.Text, nil
+	})
+
+	a.Plugins = Plugins{
+		{
+			Tools: func() []Tool { return []Tool{tool} },
+		},
+	}
+
+	result, err := a.Process(context.Background(), "say hi")
+	if err != nil {
+		t.Fatalf("Process: %v", err)
+	}
+
+	if len(result.Steps) < 1 || len(result.Steps[0].ToolCalls) != 1 {
+		t.Fatalf("step 1 has %d tool calls, want 1: %+v", len(result.Steps[0].ToolCalls), result.Steps)
+	}
+	if got := result.Steps[0].ToolCalls[0].InputString; got != "hi" {
+		t.Fatalf("InputString = %q, want %q", got, "hi")
+	}
+}
+
 // TestProcessStepFinishHookFires verifies that a plugin's HookStepFinish is
 // invoked once per generation step, on the non-streaming path. toolCallFakeModel
 // produces two steps (a tool-call step, then a final-text step), so the hook
@@ -245,7 +282,7 @@ func TestProcessStepFinishHookFires(t *testing.T) {
 	a.Plugins = Plugins{
 		{
 			Tools: func() []Tool {
-				return []Tool{NewTool("echo", "echo back",
+				return []Tool{NewTool("echo", "echo back", "",
 					func(ctx context.Context, in struct {
 						Text string `json:"text"`
 					}) (string, error) {

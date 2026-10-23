@@ -215,7 +215,11 @@ func renderOutboundMessage(msg gateway.OutboundMessage) string {
 			fmt.Fprintf(&b, "\n%s\n", strings.TrimSpace(s.Text))
 		}
 		for _, t := range s.ToolCalls {
-			fmt.Fprintf(&b, "- *🛠️ %s*\n", t.Name)
+			emoji := t.Emoji
+			if emoji == "" {
+				emoji = "🛠️"
+			}
+			fmt.Fprintf(&b, "- *%s %s*\n", emoji, t.Name)
 		}
 	}
 	return strings.TrimSpace(b.String())

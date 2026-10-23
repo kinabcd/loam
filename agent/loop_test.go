@@ -70,7 +70,7 @@ func (m *scriptedStreamModel) DoStream(ctx context.Context, params provider.Gene
 }
 
 func echoTool() Tool {
-	return NewTool("echo", "echo back",
+	return NewTool("echo", "echo back", "",
 		func(ctx context.Context, in struct {
 			Text string `json:"text"`
 		}) (string, error) {
@@ -173,7 +173,7 @@ func TestRunToolLoopSequentialOrder(t *testing.T) {
 	var mu sync.Mutex
 	var order []string
 	tools := []Tool{
-		NewTool("echo", "echo back",
+		NewTool("echo", "echo back", "",
 			func(ctx context.Context, in struct {
 				Text string `json:"text"`
 			}) (string, error) {
@@ -203,7 +203,7 @@ func TestRunToolLoopErrorTruncation(t *testing.T) {
 	}}
 	longErr := strings.Repeat("x", 600)
 	tools := []Tool{
-		NewTool("boom", "always fails",
+		NewTool("boom", "always fails", "",
 			func(ctx context.Context, in struct{}) (string, error) {
 				return "", fmt.Errorf("%s", longErr)
 			})}

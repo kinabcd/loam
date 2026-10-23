@@ -564,7 +564,14 @@ func renderStep(step gateway.StepMessage) string {
 		fmt.Fprintf(&b, "\n%s  \n", strings.TrimSpace(step.Text))
 	}
 	for _, t := range step.ToolCalls {
-		fmt.Fprintf(&b, "**🛠️ %s**  \n", t.Name)
+		emoji := t.Emoji
+		if emoji == "" {
+			emoji = "🛠️"
+		}
+		fmt.Fprintf(&b, "%s **%s**  \n", emoji, t.Name)
+		if t.Input != "" {
+			fmt.Fprintf(&b, "▫️```%s```  \n", strings.TrimSpace(t.Input))
+		}
 	}
 	return b.String()
 }

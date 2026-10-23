@@ -128,10 +128,11 @@ func (a *Agent) Process(parentCtx context.Context, userInput string, attachments
 				a.Plugins.StepFinish(ctx, step)
 			},
 			onToolCall: func(step int, toolCall ToolCall) {
-				slog.Debug("using tool", "tool", toolCall.Name, "step", step)
+				slog.Debug("using tool", "tool", toolCall.Name, "step", step, "input", toolCall.InputString)
 				a.Plugins.ToolCall(ctx, step, toolCall)
 			},
 			onAfterToolCall: func(step int, result ToolResult) {
+				slog.Debug("finished tool", "tool", result.ToolName, "step", step, "output", truncateRunes(result.Output, 100))
 				a.Plugins.AfterToolCall(ctx, step, result)
 			},
 			onAfterStep: func(ctx Context, step int, msgs Messages, contextTokens int) Messages {

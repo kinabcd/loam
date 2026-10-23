@@ -74,7 +74,7 @@ type execResult struct {
 }
 
 func newExecTool(workingDir string) agent.Tool {
-	return agent.NewTool("exec", "Execute a shell command and return its output. Use with caution.",
+	tool := agent.NewTool("exec", "Execute a shell command and return its output. Use with caution.", "💻",
 		func(ctx context.Context, in execInput) (string, error) {
 			if in.Command == "" {
 				return "", fmt.Errorf("command is required")
@@ -83,6 +83,10 @@ func newExecTool(workingDir string) agent.Tool {
 			out, _ := xml.Marshal(ret)
 			return string(out), nil
 		})
+	tool.ResolveInput = agent.ResolveInputThen("exec", func(ctx context.Context, in execInput) (string, error) {
+		return in.Command, nil
+	})
+	return tool
 }
 
 // runCommand executes command in dir (falling back to defaultDir) with a

@@ -151,7 +151,7 @@ type cronAddInput struct {
 }
 
 func newCronAddTool(store *CronStore) agent.Tool {
-	return agent.NewTool("cron_add", "Schedule a recurring reminder or task. It is bound to the current chat and only replies there.",
+	return agent.NewTool("cron_add", "Schedule a recurring reminder or task. It is bound to the current chat and only replies there.", "⏰",
 		func(ctx context.Context, in cronAddInput) (string, error) {
 			return addJob(ctx, store, in.Schedule, in.Prompt)
 		})
@@ -176,7 +176,7 @@ type cronDeleteInput struct {
 }
 
 func newCronDeleteTool(store *CronStore) agent.Tool {
-	return agent.NewTool("cron_delete", "Delete a scheduled job by ID. Any job belonging to this agent can be deleted, regardless of which chat created it.",
+	return agent.NewTool("cron_delete", "Delete a scheduled job by ID. Any job belonging to this agent can be deleted, regardless of which chat created it.", "🗑️",
 		func(ctx context.Context, in cronDeleteInput) (string, error) {
 			if err := store.Delete(in.ID); err != nil {
 				return "", err
@@ -186,7 +186,7 @@ func newCronDeleteTool(store *CronStore) agent.Tool {
 }
 
 func newCronListTool(store *CronStore) agent.Tool {
-	return agent.NewTool("cron_list", "List every scheduled job for this agent, including ones created from other chats.",
+	return agent.NewTool("cron_list", "List every scheduled job for this agent, including ones created from other chats.", "📋",
 		func(ctx context.Context, _ struct{}) (string, error) {
 			return listJobs(store), nil
 		})

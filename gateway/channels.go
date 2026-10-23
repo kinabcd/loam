@@ -2,7 +2,6 @@ package gateway
 
 import (
 	"context"
-	"encoding/json"
 )
 
 // A single Channel instance may serve many senders/chats; Send takes an
@@ -31,7 +30,8 @@ type StepMessage struct {
 type ToolCall struct {
 	ID      string
 	Name    string
-	Input   json.RawMessage
+	Emoji   string
+	Input   string
 	Output  string
 	Error   error
 	IsError bool

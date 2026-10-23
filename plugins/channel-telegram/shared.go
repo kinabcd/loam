@@ -530,8 +530,7 @@ func parseChatID(target string) (int64, error) {
 
 // renderOutboundMessage renders the message into chunks, each at most
 // maxMessageLen. Steps are packed in order; a step that exceeds the limit
-// is split (by "# " paragraph, then by newline) and each piece becomes its
-// own chunk.
+// is split (see splitStep) and its pieces are packed the same way.
 func renderOutboundMessage(msg gateway.OutboundMessage) []string {
 	var chunks []string
 	var cur strings.Builder
@@ -552,9 +551,7 @@ func renderOutboundMessage(msg gateway.OutboundMessage) []string {
 			}
 		} else {
 			flush()
-			for _, piece := range splitStep(s) {
-				chunks = append(chunks, piece)
-			}
+			chunks = append(chunks, splitStep(s)...)
 		}
 	}
 	flush()
@@ -572,70 +569,76 @@ func renderStep(step gateway.StepMessage) string {
 	return b.String()
 }
 
-// splitStep splits s into pieces of at most maxMessageLen, first by "# "
-// paragraph and then by newline for any paragraph that still exceeds the
-// limit.
+// splitStep splits s (a single step that exceeds maxMessageLen) into chunks
+// of at most maxMessageLen. It tries, in order, to break the text at "# "
+// lines, "## " lines, "### " lines, blank lines, and finally every newline;
+// a method is rejected if any of its pieces still exceeds the limit, in which
+// case the original text is retried with the next method. The pieces of the
+// first successful method are packed to fill each chunk as much as possible.
+// If every method fails (a single line exceeds the limit), the text is
+// hard-split by byte offset.
 func splitStep(s string) []string {
-	var pieces []string
-	for _, para := range splitByParagraph(s) {
-		if para == "" {
-			continue
-		}
-		if len(para) <= maxMessageLen {
-			pieces = append(pieces, para)
-		} else {
-			pieces = append(pieces, splitByNewline(para)...)
+	methods := []func(line, prev string) bool{
+		func(line, _ string) bool { return strings.HasPrefix(line, "# ") },
+		func(line, _ string) bool { return strings.HasPrefix(line, "## ") },
+		func(line, _ string) bool { return strings.HasPrefix(line, "### ") },
+		func(_, prev string) bool { return prev == "" },
+		func(_, _ string) bool { return true },
+	}
+	for _, brk := range methods {
+		if chunks := splitAndPack(s, brk); chunks != nil {
+			return chunks
 		}
 	}
-	return pieces
+	var chunks []string
+	for i := 0; i < len(s); i += maxMessageLen {
+		chunks = append(chunks, s[i:min(i+maxMessageLen, len(s))])
+	}
+	return chunks
 }
 
-// splitByParagraph splits s into paragraphs, each starting at a line that
-// begins with "# ". Content before the first such line is its own paragraph.
-func splitByParagraph(s string) []string {
-	var paras []string
+// splitAndPack splits s into pieces at the lines where brk reports a break,
+// and packs the pieces (joined by "\n") into chunks of at most maxMessageLen.
+// It returns nil if any piece exceeds the limit, so the caller can fall back
+// to a coarser method.
+func splitAndPack(s string, brk func(line, prev string) bool) []string {
+	lines := strings.Split(s, "\n")
+	var pieces []string
 	var cur []string
-	for _, line := range strings.Split(s, "\n") {
-		if strings.HasPrefix(line, "# ") && len(cur) > 0 {
-			paras = append(paras, strings.Join(cur, "\n"))
+	prev := ""
+	for i, line := range lines {
+		if i > 0 && brk(line, prev) {
+			pieces = append(pieces, strings.Join(cur, "\n"))
 			cur = nil
 		}
 		cur = append(cur, line)
+		prev = line
 	}
-	if len(cur) > 0 {
-		paras = append(paras, strings.Join(cur, "\n"))
-	}
-	return paras
-}
+	pieces = append(pieces, strings.Join(cur, "\n"))
 
-// splitByNewline greedily groups the lines of s into pieces of at most
-// maxMessageLen. A single line longer than the limit is hard-split.
-func splitByNewline(s string) []string {
-	var pieces []string
-	var cur strings.Builder
-	flush := func() {
-		if cur.Len() > 0 {
-			pieces = append(pieces, cur.String())
-			cur.Reset()
+	for _, p := range pieces {
+		if len(p) > maxMessageLen {
+			return nil
 		}
 	}
-	for _, line := range strings.Split(s, "\n") {
-		if len(line) > maxMessageLen {
+
+	var chunks []string
+	var b strings.Builder
+	flush := func() {
+		if b.Len() > 0 {
+			chunks = append(chunks, b.String())
+			b.Reset()
+		}
+	}
+	for _, p := range pieces {
+		if b.Len() > 0 && b.Len()+len(p)+1 > maxMessageLen {
 			flush()
-			for i := 0; i < len(line); i += maxMessageLen {
-				end := min(i+maxMessageLen, len(line))
-				pieces = append(pieces, line[i:end])
-			}
-			continue
 		}
-		if cur.Len() > 0 && cur.Len()+len(line)+1 > maxMessageLen {
-			flush()
+		if b.Len() > 0 {
+			b.WriteString("\n")
 		}
-		if cur.Len() > 0 {
-			cur.WriteString("\n")
-		}
-		cur.WriteString(line)
+		b.WriteString(p)
 	}
 	flush()
-	return pieces
+	return chunks
 }

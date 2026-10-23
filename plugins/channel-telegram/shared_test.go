@@ -51,26 +51,26 @@ func TestRenderOutboundMessageSplitsWhenFull(t *testing.T) {
 }
 
 func TestRenderOutboundMessageSplitsOversizedStep(t *testing.T) {
-	// A single step over the limit is split by "# " paragraph, each piece
-	// its own chunk, and it cannot merge with a preceding step.
+	// A single step over the limit is split by "# " paragraph and the pieces
+	// are packed; it cannot merge with a preceding step.
 	para := func(h string, body int) string { return h + "\n" + strings.Repeat("y", body) }
 	msg := gateway.OutboundMessage{Content: []gateway.StepMessage{
 		stepText("lead"),
 		stepText(para("# one", maxMessageLen-100) + "\n" + para("# two", maxMessageLen-100)),
 	}}
 	chunks := renderOutboundMessage(msg)
-	// "lead" alone, then one chunk per paragraph.
+	// "lead" alone, then the two paragraphs (too big to pack together).
 	if len(chunks) != 3 {
 		t.Fatalf("expected 3 chunks, got %d: %q", len(chunks), chunks)
 	}
 	if !strings.Contains(chunks[0], "lead") {
 		t.Fatalf("chunk 0 should be the lead step, got %q", chunks[0])
 	}
-	if !strings.HasPrefix(chunks[1], "# one") {
-		t.Fatalf("chunk 1 should start with '# one', got %q", chunks[1])
+	if !strings.Contains(chunks[1], "# one") {
+		t.Fatalf("chunk 1 should contain '# one', got %q", chunks[1])
 	}
-	if !strings.HasPrefix(chunks[2], "# two") {
-		t.Fatalf("chunk 2 should start with '# two', got %q", chunks[2])
+	if !strings.Contains(chunks[2], "# two") {
+		t.Fatalf("chunk 2 should contain '# two', got %q", chunks[2])
 	}
 	for _, c := range chunks {
 		if len(c) > maxMessageLen {
@@ -79,50 +79,75 @@ func TestRenderOutboundMessageSplitsOversizedStep(t *testing.T) {
 	}
 }
 
-func TestSplitByNewline(t *testing.T) {
-	// A paragraph over the limit with no "# " headings is split by newline.
+func TestSplitStepPacksSmallPieces(t *testing.T) {
+	// Pieces that individually fit the limit are packed to fill each chunk.
+	para := func(h string, body int) string { return h + "\n" + strings.Repeat("y", body) }
+	s := para("# one", 100) + "\n" + para("# two", 100) + "\n" + para("# three", 100)
+	chunks := splitStep(s)
+	// All three paragraphs fit in one chunk.
+	if len(chunks) != 1 {
+		t.Fatalf("expected 1 chunk, got %d: %q", len(chunks), chunks)
+	}
+	for _, h := range []string{"# one", "# two", "# three"} {
+		if !strings.Contains(chunks[0], h) {
+			t.Fatalf("chunk should contain %q, got %q", h, chunks[0])
+		}
+	}
+}
+
+func TestSplitStepFallsBackToNewline(t *testing.T) {
+	// No headings and no blank lines: falls back to splitting at every
+	// newline, and the pieces are packed.
 	lines := make([]string, 0, 200)
 	for i := 0; i < 200; i++ {
 		lines = append(lines, strings.Repeat("z", 100))
 	}
-	pieces := splitByNewline(strings.Join(lines, "\n"))
-	if len(pieces) == 0 {
-		t.Fatal("expected pieces")
+	s := strings.Join(lines, "\n")
+	chunks := splitStep(s)
+	if len(chunks) == 0 {
+		t.Fatal("expected chunks")
 	}
-	for _, p := range pieces {
-		if len(p) > maxMessageLen {
-			t.Fatalf("piece exceeds limit: %d", len(p))
+	for _, c := range chunks {
+		if len(c) > maxMessageLen {
+			t.Fatalf("chunk exceeds limit: %d", len(c))
 		}
 	}
 	// No content lost.
-	if strings.Join(pieces, "\n") != strings.Join(lines, "\n") {
-		t.Fatal("splitByNewline lost or reordered content")
+	if strings.Join(chunks, "\n") != s {
+		t.Fatal("splitStep lost or reordered content")
 	}
 }
 
-func TestSplitByNewlineHardSplitsLongLine(t *testing.T) {
+func TestSplitStepHardSplitsLongLine(t *testing.T) {
+	// A single line longer than the limit cannot be split by any method, so
+	// it is hard-split by byte offset.
 	long := strings.Repeat("q", maxMessageLen+10)
-	pieces := splitByNewline(long)
-	if len(pieces) != 2 {
-		t.Fatalf("expected 2 pieces, got %d", len(pieces))
+	chunks := splitStep(long)
+	if len(chunks) != 2 {
+		t.Fatalf("expected 2 chunks, got %d", len(chunks))
 	}
-	for _, p := range pieces {
-		if len(p) > maxMessageLen {
-			t.Fatalf("piece exceeds limit: %d", len(p))
+	for _, c := range chunks {
+		if len(c) > maxMessageLen {
+			t.Fatalf("chunk exceeds limit: %d", len(c))
 		}
 	}
 }
 
-func TestSplitByParagraph(t *testing.T) {
-	s := "intro\n# a\nbody a\n# b\nbody b"
-	paras := splitByParagraph(s)
-	want := []string{"intro", "# a\nbody a", "# b\nbody b"}
-	if len(paras) != len(want) {
-		t.Fatalf("expected %d paragraphs, got %d: %q", len(want), len(paras), paras)
+func TestSplitStepBlankLineBreak(t *testing.T) {
+	// No headings, but blank lines separate the blocks: the blank-line method
+	// is used (methods 1-3 fail), and content is preserved.
+	block := strings.Repeat("b", 1500)
+	s := block + "\n\n" + block + "\n\n" + block
+	chunks := splitStep(s)
+	if len(chunks) == 0 {
+		t.Fatal("expected chunks")
 	}
-	for i := range want {
-		if paras[i] != want[i] {
-			t.Fatalf("paragraph %d = %q, want %q", i, paras[i], want[i])
+	for _, c := range chunks {
+		if len(c) > maxMessageLen {
+			t.Fatalf("chunk exceeds limit: %d", len(c))
 		}
+	}
+	if strings.Join(chunks, "\n") != s {
+		t.Fatal("splitStep lost or reordered content")
 	}
 }

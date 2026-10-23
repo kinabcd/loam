@@ -561,10 +561,10 @@ func renderOutboundMessage(msg gateway.OutboundMessage) []string {
 func renderStep(step gateway.StepMessage) string {
 	var b strings.Builder
 	if step.Text != "" {
-		fmt.Fprintf(&b, "\n%s\n", strings.TrimSpace(step.Text))
+		fmt.Fprintf(&b, "\n%s  \n", strings.TrimSpace(step.Text))
 	}
 	for _, t := range step.ToolCalls {
-		fmt.Fprintf(&b, "- *🛠️ %s*\n", t.Name)
+		fmt.Fprintf(&b, "**🛠️ %s**  \n", t.Name)
 	}
 	return b.String()
 }

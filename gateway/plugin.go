@@ -3,7 +3,7 @@ package gateway
 import (
 	"context"
 
-	agentpkg "github.com/kinabcd/loam/agent"
+	"github.com/kinabcd/loam/agent"
 )
 
 type ChannelProvider interface {
@@ -43,7 +43,7 @@ type Plugin struct {
 	// HookSessionAgentBuilt runs every time a fresh *agent.Agent is built
 	// for a session (Agent.newAgent), just before it is returned. ga is
 	// the gateway agent that owns the session, ag the newly built agent.
-	HookSessionAgentBuilt func(ga *Agent, ag *agentpkg.Agent)
+	HookSessionAgentBuilt func(ga *Agent, ag *agent.Agent)
 }
 
 // Plugins is the ordered set of plugins a Gateway runs. All methods skip
@@ -91,7 +91,7 @@ func (ps Plugins) HookInboundMessage(ctx context.Context, ga *Agent, msg *Inboun
 	return "", false
 }
 
-func (ps Plugins) HookSessionAgentBuilt(ga *Agent, ag *agentpkg.Agent) {
+func (ps Plugins) HookSessionAgentBuilt(ga *Agent, ag *agent.Agent) {
 	for _, p := range ps {
 		if p.HookSessionAgentBuilt != nil {
 			p.HookSessionAgentBuilt(ga, ag)

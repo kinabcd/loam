@@ -8,7 +8,6 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/zendev-sh/goai"
 	"github.com/zendev-sh/goai/provider"
 )
 
@@ -16,7 +15,7 @@ import (
 type streamScript struct {
 	reasoning string
 	text      string
-	toolCalls []provider.ToolCall
+	toolCalls []ToolCall
 	finish    provider.FinishReason
 	usage     provider.Usage
 }
@@ -29,7 +28,7 @@ type scriptedStreamModel struct {
 	mu           sync.Mutex
 	calls        int
 	scripts      []streamScript
-	seenMessages [][]provider.Message
+	seenMessages []Messages
 }
 
 func (m *scriptedStreamModel) ModelID() string { return "fake-scripted" }
@@ -42,7 +41,7 @@ func (m *scriptedStreamModel) DoStream(ctx context.Context, params provider.Gene
 	m.mu.Lock()
 	n := m.calls
 	m.calls++
-	m.seenMessages = append(m.seenMessages, append([]provider.Message(nil), params.Messages...))
+	m.seenMessages = append(m.seenMessages, append(Messages(nil), params.Messages...))
 	m.mu.Unlock()
 	if n >= len(m.scripts) {
 		return nil, fmt.Errorf("scriptedStreamModel: no script for call %d", n+1)
@@ -70,8 +69,8 @@ func (m *scriptedStreamModel) DoStream(ctx context.Context, params provider.Gene
 	return &provider.StreamResult{Stream: ch}, nil
 }
 
-func echoTool() goai.Tool {
-	return goai.NewTool("echo", "echo back",
+func echoTool() Tool {
+	return NewTool("echo", "echo back",
 		func(ctx context.Context, in struct {
 			Text string `json:"text"`
 		}) (string, error) {
@@ -92,11 +91,11 @@ func baseParams() provider.GenerateParams {
 // final answer.
 func TestRunToolLoopMultiStep(t *testing.T) {
 	model := &scriptedStreamModel{scripts: []streamScript{
-		{toolCalls: []provider.ToolCall{{ID: "call_1", Name: "echo", Input: json.RawMessage(`{"text":"hi"}`)}}, finish: provider.FinishToolCalls, usage: provider.Usage{InputTokens: 10, OutputTokens: 5}},
+		{toolCalls: []ToolCall{{ID: "call_1", Name: "echo", Input: json.RawMessage(`{"text":"hi"}`)}}, finish: provider.FinishToolCalls, usage: provider.Usage{InputTokens: 10, OutputTokens: 5}},
 		{text: "done", finish: provider.FinishStop, usage: provider.Usage{InputTokens: 20, OutputTokens: 2}},
 	}}
 
-	result, final, err := runToolLoop(&agentContext{Context: context.Background()}, model, baseParams(), []goai.Tool{echoTool()}, 10, loopHooks{})
+	result, final, err := runToolLoop(&agentContext{Context: context.Background()}, model, baseParams(), []Tool{echoTool()}, 10, loopHooks{})
 	if err != nil {
 		t.Fatalf("runToolLoop: %v", err)
 	}
@@ -164,7 +163,7 @@ func TestRunToolLoopMultiStep(t *testing.T) {
 // (always-sequential decision).
 func TestRunToolLoopSequentialOrder(t *testing.T) {
 	model := &scriptedStreamModel{scripts: []streamScript{
-		{toolCalls: []provider.ToolCall{
+		{toolCalls: []ToolCall{
 			{ID: "call_a", Name: "echo", Input: json.RawMessage(`{"text":"a"}`)},
 			{ID: "call_b", Name: "echo", Input: json.RawMessage(`{"text":"b"}`)},
 		}, finish: provider.FinishToolCalls},
@@ -173,8 +172,8 @@ func TestRunToolLoopSequentialOrder(t *testing.T) {
 
 	var mu sync.Mutex
 	var order []string
-	tools := []goai.Tool{
-		goai.NewTool("echo", "echo back",
+	tools := []Tool{
+		NewTool("echo", "echo back",
 			func(ctx context.Context, in struct {
 				Text string `json:"text"`
 			}) (string, error) {
@@ -199,12 +198,12 @@ func TestRunToolLoopSequentialOrder(t *testing.T) {
 // runes with an ellipsis before being fed back to the model.
 func TestRunToolLoopErrorTruncation(t *testing.T) {
 	model := &scriptedStreamModel{scripts: []streamScript{
-		{toolCalls: []provider.ToolCall{{ID: "call_1", Name: "boom", Input: json.RawMessage(`{}`)}}, finish: provider.FinishToolCalls},
+		{toolCalls: []ToolCall{{ID: "call_1", Name: "boom", Input: json.RawMessage(`{}`)}}, finish: provider.FinishToolCalls},
 		{text: "ok", finish: provider.FinishStop},
 	}}
 	longErr := strings.Repeat("x", 600)
-	tools := []goai.Tool{
-		goai.NewTool("boom", "always fails",
+	tools := []Tool{
+		NewTool("boom", "always fails",
 			func(ctx context.Context, in struct{}) (string, error) {
 				return "", fmt.Errorf("%s", longErr)
 			})}
@@ -237,12 +236,12 @@ func TestRunToolLoopErrorTruncation(t *testing.T) {
 // StepsExhausted when the last step still requested tools.
 func TestRunToolLoopStepsExhausted(t *testing.T) {
 	model := &scriptedStreamModel{scripts: []streamScript{
-		{toolCalls: []provider.ToolCall{{ID: "c1", Name: "echo", Input: json.RawMessage(`{"text":"1"}`)}}, finish: provider.FinishToolCalls},
-		{toolCalls: []provider.ToolCall{{ID: "c2", Name: "echo", Input: json.RawMessage(`{"text":"2"}`)}}, finish: provider.FinishToolCalls},
-		{toolCalls: []provider.ToolCall{{ID: "c3", Name: "echo", Input: json.RawMessage(`{"text":"3"}`)}}, finish: provider.FinishToolCalls},
+		{toolCalls: []ToolCall{{ID: "c1", Name: "echo", Input: json.RawMessage(`{"text":"1"}`)}}, finish: provider.FinishToolCalls},
+		{toolCalls: []ToolCall{{ID: "c2", Name: "echo", Input: json.RawMessage(`{"text":"2"}`)}}, finish: provider.FinishToolCalls},
+		{toolCalls: []ToolCall{{ID: "c3", Name: "echo", Input: json.RawMessage(`{"text":"3"}`)}}, finish: provider.FinishToolCalls},
 	}}
 
-	result, _, err := runToolLoop(&agentContext{Context: context.Background()}, model, baseParams(), []goai.Tool{echoTool()}, 3, loopHooks{})
+	result, _, err := runToolLoop(&agentContext{Context: context.Background()}, model, baseParams(), []Tool{echoTool()}, 3, loopHooks{})
 	if err != nil {
 		t.Fatalf("runToolLoop: %v", err)
 	}
@@ -299,25 +298,25 @@ func TestRunToolLoopReasoningExcludedFromText(t *testing.T) {
 // ResponseMessages delta is unaffected by the replacement.
 func TestRunToolLoopOnBeforeStepReplacesHistory(t *testing.T) {
 	model := &scriptedStreamModel{scripts: []streamScript{
-		{toolCalls: []provider.ToolCall{{ID: "call_1", Name: "echo", Input: json.RawMessage(`{"text":"hi"}`)}}, finish: provider.FinishToolCalls},
+		{toolCalls: []ToolCall{{ID: "call_1", Name: "echo", Input: json.RawMessage(`{"text":"hi"}`)}}, finish: provider.FinishToolCalls},
 		{text: "done", finish: provider.FinishStop},
 	}}
 
 	// Capture the messages the model actually receives on each call.
 	model.mu.Lock()
-	model.seenMessages = make([][]provider.Message, 0, 2)
+	model.seenMessages = make([]Messages, 0, 2)
 	model.mu.Unlock()
 
 	hooks := loopHooks{
-		onBeforeStep: func(ctx Context, step int, messages []provider.Message) []provider.Message {
+		onBeforeStep: func(ctx Context, step int, messages Messages) Messages {
 			// Compact: drop everything and keep only a summary.
-			return []provider.Message{
+			return Messages{
 				{Role: provider.RoleUser, Content: []provider.Part{{Type: provider.PartText, Text: "[compacted] user asked to say hi"}}},
 			}
 		},
 	}
 
-	result, _, err := runToolLoop(&agentContext{Context: context.Background()}, model, baseParams(), []goai.Tool{echoTool()}, 10, hooks)
+	result, _, err := runToolLoop(&agentContext{Context: context.Background()}, model, baseParams(), []Tool{echoTool()}, 10, hooks)
 	if err != nil {
 		t.Fatalf("runToolLoop: %v", err)
 	}
@@ -350,19 +349,19 @@ func TestRunToolLoopOnBeforeStepReplacesHistory(t *testing.T) {
 // the history for the next step.
 func TestRunToolLoopOnAfterStepFiresEveryStep(t *testing.T) {
 	model := &scriptedStreamModel{scripts: []streamScript{
-		{toolCalls: []provider.ToolCall{{ID: "call_1", Name: "echo", Input: json.RawMessage(`{"text":"hi"}`)}}, finish: provider.FinishToolCalls},
+		{toolCalls: []ToolCall{{ID: "call_1", Name: "echo", Input: json.RawMessage(`{"text":"hi"}`)}}, finish: provider.FinishToolCalls},
 		{text: "done", finish: provider.FinishStop},
 	}}
 
 	model.mu.Lock()
-	model.seenMessages = make([][]provider.Message, 0, 2)
+	model.seenMessages = make([]Messages, 0, 2)
 	model.mu.Unlock()
 
 	var mu sync.Mutex
 	var firedSteps []int
 	var finalStepRoles []provider.Role
 	hooks := loopHooks{
-		onAfterStep: func(ctx Context, step int, messages []provider.Message, contextTokens int) []provider.Message {
+		onAfterStep: func(ctx Context, step int, messages Messages, contextTokens int) Messages {
 			mu.Lock()
 			firedSteps = append(firedSteps, step)
 			if step == 2 {
@@ -373,7 +372,7 @@ func TestRunToolLoopOnAfterStepFiresEveryStep(t *testing.T) {
 			mu.Unlock()
 			// Compact on the tool step: the next step must see this instead.
 			if step == 1 {
-				return []provider.Message{
+				return Messages{
 					{Role: provider.RoleUser, Content: []provider.Part{{Type: provider.PartText, Text: "[compacted]"}}},
 				}
 			}
@@ -381,7 +380,7 @@ func TestRunToolLoopOnAfterStepFiresEveryStep(t *testing.T) {
 		},
 	}
 
-	result, _, err := runToolLoop(&agentContext{Context: context.Background()}, model, baseParams(), []goai.Tool{echoTool()}, 10, hooks)
+	result, _, err := runToolLoop(&agentContext{Context: context.Background()}, model, baseParams(), []Tool{echoTool()}, 10, hooks)
 	if err != nil {
 		t.Fatalf("runToolLoop: %v", err)
 	}
@@ -429,7 +428,7 @@ func TestRunToolLoopOnAfterStepContextTokens(t *testing.T) {
 	var mu sync.Mutex
 	var tokens int
 	hooks := loopHooks{
-		onAfterStep: func(ctx Context, step int, messages []provider.Message, contextTokens int) []provider.Message {
+		onAfterStep: func(ctx Context, step int, messages Messages, contextTokens int) Messages {
 			mu.Lock()
 			tokens = contextTokens
 			mu.Unlock()
@@ -447,37 +446,42 @@ func TestRunToolLoopOnAfterStepContextTokens(t *testing.T) {
 	mu.Unlock()
 }
 
-// TestRunToolLoopEmitsStreamEvents verifies the onStreamEvent callback
-// receives the full event sequence in order: text deltas, step finish, tool
-// call, tool result.
-func TestRunToolLoopEmitsStreamEvents(t *testing.T) {
+// TestRunToolLoopEmitsStepDeltas verifies the onStepDelta callback and the
+// tool hooks receive the full event sequence in order: text deltas, step
+// finish, tool call, tool result.
+func TestRunToolLoopEmitsStepDeltas(t *testing.T) {
 	model := &scriptedStreamModel{scripts: []streamScript{
-		{reasoning: "think", text: "let me check", toolCalls: []provider.ToolCall{{ID: "call_1", Name: "echo", Input: json.RawMessage(`{"text":"hi"}`)}}, finish: provider.FinishToolCalls},
+		{reasoning: "think", text: "let me check", toolCalls: []ToolCall{{ID: "call_1", Name: "echo", Input: json.RawMessage(`{"text":"hi"}`)}}, finish: provider.FinishToolCalls},
 		{text: "done", finish: provider.FinishStop},
 	}}
 
 	var mu sync.Mutex
 	var events []string
+	record := func(s string) {
+		mu.Lock()
+		events = append(events, s)
+		mu.Unlock()
+	}
 	hooks := loopHooks{
-		onStreamEvent: func(ev StreamEvent) {
-			mu.Lock()
-			switch e := ev.(type) {
-			case StreamTextDeltaEvent:
-				events = append(events, "text:"+e.Delta)
-			case StreamThinkingDeltaEvent:
-				events = append(events, "thinking:"+e.Delta)
-			case StreamToolCallEvent:
-				events = append(events, "toolcall:"+e.ToolName)
-			case StreamToolResultEvent:
-				events = append(events, "toolresult:"+e.Output)
-			case StreamStepFinishEvent:
-				events = append(events, "stepfinish:"+e.FinishReason)
+		onStepDelta: func(step int, thinking string, text string) {
+			if thinking != "" {
+				record("thinking:" + thinking)
+			} else {
+				record("text:" + text)
 			}
-			mu.Unlock()
+		},
+		onStepFinish: func(sr StepResult) {
+			record("stepfinish:" + string(sr.FinishReason))
+		},
+		onToolCall: func(step int, tc ToolCall) {
+			record("toolcall:" + tc.Name)
+		},
+		onAfterToolCall: func(step int, tr ToolResult) {
+			record("toolresult:" + tr.Output)
 		},
 	}
 
-	if _, _, err := runToolLoop(&agentContext{Context: context.Background()}, model, baseParams(), []goai.Tool{echoTool()}, 10, hooks); err != nil {
+	if _, _, err := runToolLoop(&agentContext{Context: context.Background()}, model, baseParams(), []Tool{echoTool()}, 10, hooks); err != nil {
 		t.Fatalf("runToolLoop: %v", err)
 	}
 
@@ -506,11 +510,11 @@ func TestRunToolLoopEmitsStreamEvents(t *testing.T) {
 // tool result (so the model can self-correct) instead of aborting the loop.
 func TestRunToolLoopUnknownTool(t *testing.T) {
 	model := &scriptedStreamModel{scripts: []streamScript{
-		{toolCalls: []provider.ToolCall{{ID: "call_1", Name: "nope", Input: json.RawMessage(`{}`)}}, finish: provider.FinishToolCalls},
+		{toolCalls: []ToolCall{{ID: "call_1", Name: "nope", Input: json.RawMessage(`{}`)}}, finish: provider.FinishToolCalls},
 		{text: "ok", finish: provider.FinishStop},
 	}}
 
-	result, _, err := runToolLoop(&agentContext{Context: context.Background()}, model, baseParams(), []goai.Tool{echoTool()}, 10, loopHooks{})
+	result, _, err := runToolLoop(&agentContext{Context: context.Background()}, model, baseParams(), []Tool{echoTool()}, 10, loopHooks{})
 	if err != nil {
 		t.Fatalf("runToolLoop: %v", err)
 	}
@@ -527,21 +531,21 @@ func TestRunToolLoopUnknownTool(t *testing.T) {
 // tool with the full ToolResult, including the error case.
 func TestRunToolLoopOnAfterToolCall(t *testing.T) {
 	model := &scriptedStreamModel{scripts: []streamScript{
-		{toolCalls: []provider.ToolCall{
+		{toolCalls: []ToolCall{
 			{ID: "call_1", Name: "echo", Input: json.RawMessage(`{"text":"hi"}`)},
 			{ID: "call_2", Name: "nope", Input: json.RawMessage(`{}`)},
 		}, finish: provider.FinishToolCalls},
 		{text: "ok", finish: provider.FinishStop},
 	}}
 
-	var got []provider.ToolResult
+	var got []ToolResult
 	hooks := loopHooks{
-		onAfterToolCall: func(result provider.ToolResult) {
+		onAfterToolCall: func(step int, result ToolResult) {
 			got = append(got, result)
 		},
 	}
 
-	result, _, err := runToolLoop(&agentContext{Context: context.Background()}, model, baseParams(), []goai.Tool{echoTool()}, 10, hooks)
+	result, _, err := runToolLoop(&agentContext{Context: context.Background()}, model, baseParams(), []Tool{echoTool()}, 10, hooks)
 	if err != nil {
 		t.Fatalf("runToolLoop: %v", err)
 	}

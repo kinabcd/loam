@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	agentpkg "github.com/kinabcd/loam/agent"
+	"github.com/kinabcd/loam/agent"
 	"github.com/kinabcd/loam/plugins/session"
 )
 
@@ -91,7 +91,7 @@ func TestPluginHookSessionAgentBuiltFires(t *testing.T) {
 
 	var mu sync.Mutex
 	var gotGa *Agent
-	var gotAg *agentpkg.Agent
+	var gotAg *agent.Agent
 	ga := &Agent{
 		Name:          "test-agent",
 		Workspace:     workspace,
@@ -101,7 +101,7 @@ func TestPluginHookSessionAgentBuiltFires(t *testing.T) {
 		Store:         store,
 		Sessions:      sessions,
 		Plugins: Plugins{&Plugin{
-			HookSessionAgentBuilt: func(g *Agent, ag *agentpkg.Agent) {
+			HookSessionAgentBuilt: func(g *Agent, ag *agent.Agent) {
 				mu.Lock()
 				gotGa, gotAg = g, ag
 				mu.Unlock()

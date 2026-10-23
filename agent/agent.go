@@ -80,7 +80,7 @@ func New(cfg AgentConfig) (*Agent, error) {
 // Process runs one conversational turn: builds the prompt and tool set from
 // all Plugins, appends the user's message, calls the model, appends the
 // response, and runs the AfterChat hooks.
-func (a *Agent) Process(parentCtx context.Context, userInput string, attachments ...Attachment) (*goai.TextResult, error) {
+func (a *Agent) Process(parentCtx context.Context, userInput string, attachments ...Attachment) (*TextResult, error) {
 	ctx := &agentContext{Context: parentCtx, agent: a}
 	// messages exists only for the duration of this call - it's a plain
 	// carrier for building the turn's initial history, not persisted state.
@@ -93,17 +93,19 @@ func (a *Agent) Process(parentCtx context.Context, userInput string, attachments
 		return nil, err
 	}
 
-	var result *goai.TextResult
+	var result *TextResult
 	var finalMessages Messages
 	// BeforeChat may rewrite the history (e.g. compaction); the returned
 	// messages replace it for both the model call and the persisted history.
 	messages, resp, skip := a.Plugins.BeforeChat(ctx, messages)
 	if skip {
-		result = &goai.TextResult{
+		var respMsgs Messages
+		respMsgs.AppendAssistant(resp)
+		result = &TextResult{
 			Text:             resp,
 			FinishReason:     provider.FinishStop,
-			Steps:            []goai.StepResult{{Number: 1, Text: resp}},
-			ResponseMessages: Messages{goai.AssistantMessage(resp)},
+			Steps:            []StepResult{{Number: 1, Text: resp}},
+			ResponseMessages: respMsgs,
 		}
 		finalMessages = append(append(Messages(nil), messages...), result.ResponseMessages...)
 	} else {
@@ -112,25 +114,27 @@ func (a *Agent) Process(parentCtx context.Context, userInput string, attachments
 		params := a.Params
 		params.Messages = append(Messages(nil), messages...)
 		params.System = a.Plugins.Prompt()
-		params.Tools = goai.ToolDefinitions(tools)
+		params.Tools = goai.ToolDefinitions(toolsToGoAITools(tools))
 
 		var err error
 		result, finalMessages, err = runToolLoop(ctx, a.Model, params, tools, a.MaxSteps, loopHooks{
-			onBeforeStep: func(ctx Context, step int, msgs []provider.Message) []provider.Message {
+			onBeforeStep: func(ctx Context, step int, msgs Messages) Messages {
 				return a.Plugins.BeforeStep(ctx, step, msgs)
 			},
-			onStreamEvent: func(ev StreamEvent) { a.Plugins.StreamEvent(ctx, ev) },
-			onStepFinish: func(step goai.StepResult) {
+			onStepDelta: func(step int, thinking string, text string) {
+				a.Plugins.StepDelta(ctx, step, thinking, text)
+			},
+			onStepFinish: func(step StepResult) {
 				a.Plugins.StepFinish(ctx, step)
 			},
-			onToolCall: func(info goai.ToolCallStartInfo) {
-				slog.Debug("using tool", "tool", info.ToolName, "step", info.Step)
-				a.Plugins.ToolCall(ctx, info)
+			onToolCall: func(step int, toolCall ToolCall) {
+				slog.Debug("using tool", "tool", toolCall.Name, "step", step)
+				a.Plugins.ToolCall(ctx, step, toolCall)
 			},
-			onAfterToolCall: func(result provider.ToolResult) {
-				a.Plugins.AfterToolCall(ctx, result)
+			onAfterToolCall: func(step int, result ToolResult) {
+				a.Plugins.AfterToolCall(ctx, step, result)
 			},
-			onAfterStep: func(ctx Context, step int, msgs []provider.Message, contextTokens int) []provider.Message {
+			onAfterStep: func(ctx Context, step int, msgs Messages, contextTokens int) Messages {
 				info := AfterStepInfo{
 					Step:             step,
 					Messages:         attachImageToolResults(msgs),
@@ -156,14 +160,14 @@ func (a *Agent) Process(parentCtx context.Context, userInput string, attachments
 // attachments: the tool output is replaced with a short placeholder and the
 // image is re-attached as a synthetic user message, which is the only shape
 // providers serialize as an image.
-func attachImageToolResults(msgs []provider.Message) []provider.Message {
-	var out []provider.Message
+func attachImageToolResults(msgs Messages) Messages {
+	var out Messages
 	for _, msg := range msgs {
 		if msg.Role != provider.RoleTool {
 			out = append(out, msg)
 			continue
 		}
-		var promoted []provider.Message
+		var promoted Messages
 		for i, part := range msg.Content {
 			if part.Type != provider.PartToolResult {
 				continue
@@ -172,16 +176,11 @@ func attachImageToolResults(msgs []provider.Message) []provider.Message {
 			if !ok {
 				continue
 			}
-			p, err := att.toPart()
-			if err != nil {
+			if err := promoted.AppendUser("", att); err != nil {
 				slog.Warn("agent: failed to build attachment part", "error", err)
 				continue
 			}
 			msg.Content[i].ToolOutput = fmt.Sprintf("[%s read successfully; it is attached as an image in the next message]", att.MediaType)
-			promoted = append(promoted, provider.Message{
-				Role:    provider.RoleUser,
-				Content: []provider.Part{p},
-			})
 		}
 		out = append(out, msg)
 		out = append(out, promoted...)

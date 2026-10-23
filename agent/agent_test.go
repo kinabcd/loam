@@ -6,7 +6,6 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/zendev-sh/goai"
 	"github.com/zendev-sh/goai/provider"
 )
 
@@ -61,7 +60,7 @@ func TestProcessStreamStripsReasoningFromResultText(t *testing.T) {
 	}
 	a := newTestAgent(t, model)
 	a.Plugins = Plugins{{
-		HookStreamEvent: func(Context, StreamEvent) {},
+		HookStepDelta: func(Context, int, string, string) {},
 	}}
 
 	result, err := a.Process(context.Background(), "hello")
@@ -86,10 +85,10 @@ func TestProcessAnswerHookFiresBeforeAfterChat(t *testing.T) {
 
 	var order []string
 	a.Plugins = Plugins{{
-		HookAnswer: func(ctx Context, result *goai.TextResult) {
+		HookAnswer: func(ctx Context, result *TextResult) {
 			order = append(order, "answer_hook:"+result.Text)
 		},
-		HookAfterChat: func(ctx Context, messages Messages, result *goai.TextResult) {
+		HookAfterChat: func(ctx Context, messages Messages, result *TextResult) {
 			order = append(order, "after_chat")
 		},
 	}}
@@ -114,7 +113,7 @@ func TestProcessBeforeChatSkipAfterChatGetsFullHistory(t *testing.T) {
 		HookBeforeChat: func(ctx Context, messages Messages) (Messages, string, bool) {
 			return messages, "skipped reply", true
 		},
-		HookAfterChat: func(ctx Context, messages Messages, result *goai.TextResult) {
+		HookAfterChat: func(ctx Context, messages Messages, result *TextResult) {
 			got = messages
 		},
 	}}
@@ -192,20 +191,22 @@ func TestProcessToolCallHookFires(t *testing.T) {
 	a := newTestAgent(t, model)
 
 	var mu sync.Mutex
-	var got []goai.ToolCallStartInfo
+	var gotSteps []int
+	var gotCalls []ToolCall
 	a.Plugins = Plugins{
 		{
-			Tools: func() []goai.Tool {
-				return []goai.Tool{goai.NewTool("echo", "echo back",
+			Tools: func() []Tool {
+				return []Tool{NewTool("echo", "echo back",
 					func(ctx context.Context, in struct {
 						Text string `json:"text"`
 					}) (string, error) {
 						return in.Text, nil
 					})}
 			},
-			HookToolCall: func(ctx Context, info goai.ToolCallStartInfo) {
+			HookToolCall: func(ctx Context, step int, toolCall ToolCall) {
 				mu.Lock()
-				got = append(got, info)
+				gotSteps = append(gotSteps, step)
+				gotCalls = append(gotCalls, toolCall)
 				mu.Unlock()
 			},
 		},
@@ -217,14 +218,17 @@ func TestProcessToolCallHookFires(t *testing.T) {
 
 	mu.Lock()
 	defer mu.Unlock()
-	if len(got) != 1 {
-		t.Fatalf("HookToolCall fired %d times, want 1: %+v", len(got), got)
+	if len(gotCalls) != 1 {
+		t.Fatalf("HookToolCall fired %d times, want 1: %+v", len(gotCalls), gotCalls)
 	}
-	if got[0].ToolName != "echo" {
-		t.Fatalf("ToolName = %q, want %q", got[0].ToolName, "echo")
+	if gotSteps[0] != 1 {
+		t.Fatalf("Step = %d, want 1", gotSteps[0])
 	}
-	if string(got[0].Input) != `{"text":"hi"}` {
-		t.Fatalf("Input = %s, want %s", got[0].Input, `{"text":"hi"}`)
+	if gotCalls[0].Name != "echo" {
+		t.Fatalf("Name = %q, want %q", gotCalls[0].Name, "echo")
+	}
+	if string(gotCalls[0].Input) != `{"text":"hi"}` {
+		t.Fatalf("Input = %s, want %s", gotCalls[0].Input, `{"text":"hi"}`)
 	}
 }
 
@@ -237,18 +241,18 @@ func TestProcessStepFinishHookFires(t *testing.T) {
 	a := newTestAgent(t, model)
 
 	var mu sync.Mutex
-	var steps []goai.StepResult
+	var steps []StepResult
 	a.Plugins = Plugins{
 		{
-			Tools: func() []goai.Tool {
-				return []goai.Tool{goai.NewTool("echo", "echo back",
+			Tools: func() []Tool {
+				return []Tool{NewTool("echo", "echo back",
 					func(ctx context.Context, in struct {
 						Text string `json:"text"`
 					}) (string, error) {
 						return in.Text, nil
 					})}
 			},
-			HookStepFinish: func(ctx Context, step goai.StepResult) {
+			HookStepFinish: func(ctx Context, step StepResult) {
 				mu.Lock()
 				steps = append(steps, step)
 				mu.Unlock()

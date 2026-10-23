@@ -4,7 +4,6 @@ import (
 	"context"
 	"testing"
 
-	"github.com/zendev-sh/goai"
 	"github.com/zendev-sh/goai/provider"
 
 	"github.com/kinabcd/loam/agent"
@@ -14,18 +13,18 @@ import (
 // records the Messages it was called with, in call order.
 type recordingModel struct {
 	reply string
-	calls [][]provider.Message
+	calls []agent.Messages
 }
 
 func (m *recordingModel) ModelID() string { return "fake-record" }
 
 func (m *recordingModel) DoGenerate(ctx context.Context, params provider.GenerateParams) (*provider.GenerateResult, error) {
-	m.calls = append(m.calls, params.Messages)
+	m.calls = append(m.calls, agent.Messages(params.Messages))
 	return &provider.GenerateResult{Text: m.reply, FinishReason: provider.FinishStop}, nil
 }
 
 func (m *recordingModel) DoStream(ctx context.Context, params provider.GenerateParams) (*provider.StreamResult, error) {
-	m.calls = append(m.calls, params.Messages)
+	m.calls = append(m.calls, agent.Messages(params.Messages))
 	ch := make(chan provider.StreamChunk, 2)
 	ch <- provider.StreamChunk{Type: provider.ChunkText, Text: m.reply}
 	ch <- provider.StreamChunk{Type: provider.ChunkFinish, FinishReason: provider.FinishStop}
@@ -50,7 +49,9 @@ func TestMemoryPluginBeforeCompactingSeedsFlushSubAgentWithSnapshot(t *testing.T
 	}
 	plugin := NewPlugin(a, workspace, loamPath)
 
-	messages := agent.Messages{goai.UserMessage("remember this"), goai.AssistantMessage("ok")}
+	var messages agent.Messages
+	messages.AppendUser("remember this")
+	messages.AppendAssistant("ok")
 	plugin.HookBeforeCompacting(agent.NewContext(context.Background()), messages)
 
 	if len(model.calls) == 0 {
@@ -63,7 +64,7 @@ func TestMemoryPluginBeforeCompactingSeedsFlushSubAgentWithSnapshot(t *testing.T
 
 	// Mutating the caller's slice afterward must never reach the sub-agent's
 	// already-captured snapshot.
-	messages[0] = goai.UserMessage("mutated")
+	messages[0] = provider.Message{Role: provider.RoleUser, Content: []provider.Part{{Type: provider.PartText, Text: "mutated"}}}
 	if got[0].Content[0].Text != "remember this" {
 		t.Fatalf("snapshot aliased the caller's messages slice: %+v", got[0])
 	}

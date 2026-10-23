@@ -5,7 +5,6 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/zendev-sh/goai"
 	"github.com/zendev-sh/goai/provider"
 )
 
@@ -103,7 +102,7 @@ func TestSessionMetaFallsBackToFirstUserMessage(t *testing.T) {
 	store, _ := NewStore(t.TempDir())
 	sess := &Session{ID: NewSessionID()}
 	sess.Messages.AppendUser("what is the weather like today")
-	sess.Messages = append(sess.Messages, goai.AssistantMessage("sunny"))
+	sess.Messages.AppendAssistant("sunny")
 	if err := store.Save(sess); err != nil {
 		t.Fatal(err)
 	}

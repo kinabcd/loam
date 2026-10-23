@@ -8,8 +8,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/zendev-sh/goai"
-
 	"github.com/kinabcd/loam/agent"
 	"github.com/kinabcd/loam/gateway"
 )
@@ -141,8 +139,8 @@ func listJobs(cs *CronStore) string {
 // agent (not per channel/chat); cron_add always binds to the current chat.
 func newAgentPlugin(store *CronStore) *agent.Plugin {
 	return &agent.Plugin{
-		Tools: func() []goai.Tool {
-			return []goai.Tool{newCronAddTool(store), newCronDeleteTool(store), newCronListTool(store)}
+		Tools: func() []agent.Tool {
+			return []agent.Tool{newCronAddTool(store), newCronDeleteTool(store), newCronListTool(store)}
 		},
 	}
 }
@@ -152,8 +150,8 @@ type cronAddInput struct {
 	Prompt   string `json:"prompt" jsonschema:"description=What to tell the agent to do when this job fires"`
 }
 
-func newCronAddTool(store *CronStore) goai.Tool {
-	return goai.NewTool("cron_add", "Schedule a recurring reminder or task. It is bound to the current chat and only replies there.",
+func newCronAddTool(store *CronStore) agent.Tool {
+	return agent.NewTool("cron_add", "Schedule a recurring reminder or task. It is bound to the current chat and only replies there.",
 		func(ctx context.Context, in cronAddInput) (string, error) {
 			return addJob(ctx, store, in.Schedule, in.Prompt)
 		})
@@ -177,8 +175,8 @@ type cronDeleteInput struct {
 	ID string `json:"id" jsonschema:"description=ID of the cron job to delete"`
 }
 
-func newCronDeleteTool(store *CronStore) goai.Tool {
-	return goai.NewTool("cron_delete", "Delete a scheduled job by ID. Any job belonging to this agent can be deleted, regardless of which chat created it.",
+func newCronDeleteTool(store *CronStore) agent.Tool {
+	return agent.NewTool("cron_delete", "Delete a scheduled job by ID. Any job belonging to this agent can be deleted, regardless of which chat created it.",
 		func(ctx context.Context, in cronDeleteInput) (string, error) {
 			if err := store.Delete(in.ID); err != nil {
 				return "", err
@@ -187,8 +185,8 @@ func newCronDeleteTool(store *CronStore) goai.Tool {
 		})
 }
 
-func newCronListTool(store *CronStore) goai.Tool {
-	return goai.NewTool("cron_list", "List every scheduled job for this agent, including ones created from other chats.",
+func newCronListTool(store *CronStore) agent.Tool {
+	return agent.NewTool("cron_list", "List every scheduled job for this agent, including ones created from other chats.",
 		func(ctx context.Context, _ struct{}) (string, error) {
 			return listJobs(store), nil
 		})

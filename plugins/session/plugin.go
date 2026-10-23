@@ -61,7 +61,7 @@ func isCompactCommand(input string) bool {
 // AfterChat updates sp.session with this turn's final messages (the loop's
 // final history, already compacted if HookAfterStep or a "/compact" command
 // fired), generates the Session Summary, then persists it.
-func (sp *SessionPlugin) AfterChat(ctx agent.Context, messages agent.Messages, result *goai.TextResult) {
+func (sp *SessionPlugin) AfterChat(ctx agent.Context, messages agent.Messages, result *agent.TextResult) {
 	sp.session.Messages = messages
 	sp.generateSummary(ctx)
 	if err := sp.store.Save(sp.session); err != nil {
@@ -91,7 +91,7 @@ var disableThinkingOption = goai.WithProviderOptions(map[string]any{
 //
 // This is destructive and irreversible by design: on success the original
 // per-turn history is discarded in favor of the summary text.
-func (sp *SessionPlugin) AfterStep(ctx agent.Context, info agent.AfterStepInfo) []provider.Message {
+func (sp *SessionPlugin) AfterStep(ctx agent.Context, info agent.AfterStepInfo) agent.Messages {
 	if !info.HighContextUsage {
 		return info.Messages
 	}
@@ -118,7 +118,8 @@ func (sp *SessionPlugin) compact(ctx agent.Context, messages agent.Messages) (ag
 	// (same issue found in generateSummary) - so a live user turn is
 	// appended here too, built from a fresh slice so it never aliases
 	// messages' backing array.
-	req := append(append(agent.Messages(nil), messages...), goai.UserMessage(compactionUserPrompt))
+	req := append(agent.Messages(nil), messages...)
+	req.AppendUser(compactionUserPrompt)
 	summary, err := goai.GenerateText(ctx, sp.model,
 		goai.WithSystem(compactionSystemPrompt),
 		goai.WithMessages(req...),
@@ -139,11 +140,10 @@ func (sp *SessionPlugin) compact(ctx agent.Context, messages agent.Messages) (ag
 		}
 	}
 
-	compacted := agent.Messages{
-		goai.UserMessage("[之前的對話已自動壓縮，以下是摘要]\n" + summary.Text),
-	}
+	var compacted agent.Messages
+	compacted.AppendUser("[之前的對話已自動壓縮，以下是摘要]\n" + summary.Text)
 	if len(tail) == 0 {
-		compacted = append(compacted, goai.AssistantMessage("好的，我會依據這份摘要的內容繼續協助。"))
+		compacted.AppendAssistant("好的，我會依據這份摘要的內容繼續協助。")
 	} else {
 		compacted = append(compacted, tail...)
 	}
@@ -208,7 +208,8 @@ func (sp *SessionPlugin) generateSummary(ctx agent.Context) {
 	// found by testing: the "summary" came back as the start of the
 	// model's own previous long answer. Appending an explicit user request
 	// gives the model a live turn to respond to.
-	messages := append(lightMessages, goai.UserMessage(summaryUserPrompt))
+	messages := agent.Messages(lightMessages)
+	messages.AppendUser(summaryUserPrompt)
 	result, err := goai.GenerateText(ctx, sp.model,
 		goai.WithSystem(summarySystemPrompt),
 		goai.WithMessages(messages...),

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/zendev-sh/goai"
 	"github.com/zendev-sh/goai/provider"
 )
 
@@ -18,31 +17,31 @@ type loopHooks struct {
 	// this is what lets a caller both append (image promotion) and rewrite
 	// (compaction) the conversation between steps, which goai's OnBeforeStep
 	// hook cannot do.
-	onBeforeStep func(ctx Context, step int, messages []provider.Message) []provider.Message
+	onBeforeStep func(ctx Context, step int, messages Messages) Messages
 
-	// onStreamEvent receives StreamEvents (text/thinking deltas, tool
-	// call/result, step finish) as they occur. Set only when a plugin wants
-	// them; nil otherwise.
-	onStreamEvent func(StreamEvent)
+	// onStepDelta receives text/thinking deltas as they occur. Set only
+	// when a plugin wants them; nil otherwise. Exactly one of thinking and
+	// text is non-empty per call.
+	onStepDelta func(step int, thinking string, text string)
 
 	// onStepFinish runs after each step's stream is drained, BEFORE that step's
-	// tool calls execute (goai's OnStepFinish). Always fired.
-	onStepFinish func(goai.StepResult)
+	// tool calls execute. Always fired.
+	onStepFinish func(StepResult)
 
-	// onToolCall runs right before each tool executes (goai's OnToolCallStart).
-	// Always fired, regardless of onStreamEvent.
-	onToolCall func(goai.ToolCallStartInfo)
+	// onToolCall runs right before each tool executes. Always fired,
+	// regardless of onStepDelta.
+	onToolCall func(step int, toolCall ToolCall)
 
 	// onAfterToolCall runs right after each tool finishes, with the full
-	// ToolResult (including Error). Always fired, regardless of onStreamEvent.
-	onAfterToolCall func(provider.ToolResult)
+	// ToolResult (including Error). Always fired, regardless of onStepDelta.
+	onAfterToolCall func(step int, result ToolResult)
 
 	// onAfterStep runs after each step's round-trip is appended to the
 	// history, including the final no-tool step. contextTokens is the step's
 	// context token usage (input + cache read + cache write + output). The
 	// returned slice REPLACES the history, so it can compact or rewrite it
 	// before the next step (or before the turn ends).
-	onAfterStep func(ctx Context, step int, messages []provider.Message, contextTokens int) []provider.Message
+	onAfterStep func(ctx Context, step int, messages Messages, contextTokens int) Messages
 }
 
 // contextTokens returns a step's context token usage (input + cache read +
@@ -58,34 +57,31 @@ func contextTokens(usage provider.Usage) int {
 // sequentially (in call order) and the round trip is appended to the message
 // history before the next step.
 //
-// The returned *goai.TextResult mirrors the shape goai's own tool loop
-// produces (Steps, TotalUsage, ResponseMessages, ...), so existing consumers
-// (gateway, oneshot, session/memory plugins) work unchanged. The second
-// return value is the loop's final message history - possibly rewritten by
-// onAfterStep (e.g. compaction) - so the caller can persist exactly what the
-// model last saw.
+// The second return value is the loop's final message history - possibly
+// rewritten by onAfterStep (e.g. compaction) - so the caller can persist
+// exactly what the model last saw.
 func runToolLoop(
 	ctx Context,
 	model provider.LanguageModel,
 	params provider.GenerateParams,
-	tools []goai.Tool,
+	tools []Tool,
 	maxSteps int,
 	hooks loopHooks,
-) (*goai.TextResult, []provider.Message, error) {
+) (*TextResult, Messages, error) {
 	toolMap, err := buildToolMap(tools)
 	if err != nil {
 		return nil, nil, err
 	}
 
 	// Clone so the loop's appends never mutate the caller's slice.
-	msgs := append([]provider.Message(nil), params.Messages...)
+	msgs := append(Messages(nil), params.Messages...)
 	// delta accumulates the assistant/tool round-trips produced by the loop;
 	// it is independent of msgs so an onBeforeStep that replaces the history
 	// (compaction) cannot corrupt the ResponseMessages delta.
-	var delta []provider.Message
+	var delta Messages
 
 	var (
-		steps           []goai.StepResult
+		steps           []StepResult
 		totalUsage      provider.Usage
 		lastFinish      provider.FinishReason
 		lastResponse    provider.ResponseMetadata
@@ -103,7 +99,7 @@ func runToolLoop(
 		if err != nil {
 			return nil, nil, err
 		}
-		ds := drainStep(sr.Stream, hooks.onStreamEvent, step)
+		ds := drainStep(sr.Stream, hooks.onStepDelta, step)
 		if ds.err != nil {
 			return nil, nil, ds.err
 		}
@@ -113,7 +109,7 @@ func runToolLoop(
 			break
 		}
 
-		stepResult := goai.StepResult{
+		stepResult := StepResult{
 			Content:          ds.content,
 			Number:           step,
 			Text:             ds.text,
@@ -133,9 +129,6 @@ func runToolLoop(
 		if hooks.onStepFinish != nil {
 			hooks.onStepFinish(stepResult)
 		}
-		if hooks.onStreamEvent != nil {
-			hooks.onStreamEvent(StreamStepFinishEvent{Step: step, FinishReason: string(ds.finishReason), Usage: ds.usage})
-		}
 
 		// Normalize: some providers emit an empty/wrong finish_reason alongside
 		// tool calls; the presence of tool calls is authoritative.
@@ -144,11 +137,8 @@ func runToolLoop(
 		}
 		lastFinish = ds.finishReason
 
-		// Exit when the model stopped requesting tools. Provider-defined
-		// (server-executed) tools may return finish_reason=tool-calls with no
-		// client tool calls; keep looping so the model can finish.
-		if ds.finishReason != provider.FinishToolCalls ||
-			(len(ds.toolCalls) == 0 && !hasProviderDefinedTools(tools)) {
+		// Exit when the model stopped requesting tools.
+		if ds.finishReason != provider.FinishToolCalls || len(ds.toolCalls) == 0 {
 			// Append the final assistant message so the returned history
 			// (and onAfterStep, when set) observes the complete history. It
 			// is not added to delta because buildResponseMessages appends it
@@ -181,11 +171,11 @@ func runToolLoop(
 	return result, msgs, nil
 }
 
-// drainStep consumes one step's chunk stream and accumulates the same state
-// goai's drainStep does: text (ChunkText only), reasoning parts, complete tool
-// calls, usage, finish reason, response metadata, and sources. It also
-// forwards text/thinking deltas to onStreamEvent as they arrive.
-func drainStep(source <-chan provider.StreamChunk, onStreamEvent func(StreamEvent), step int) drainResult {
+// drainStep consumes one step's chunk stream and accumulates text (ChunkText
+// only), reasoning parts, complete tool calls, usage, finish reason, response
+// metadata, and sources. It also forwards text/thinking deltas to
+// onStepDelta as they arrive.
+func drainStep(source <-chan provider.StreamChunk, onStepDelta func(step int, thinking string, text string), step int) drainResult {
 	var (
 		textBuf   strings.Builder
 		reasoning reasoningAccumulator
@@ -196,16 +186,16 @@ func drainStep(source <-chan provider.StreamChunk, onStreamEvent func(StreamEven
 		switch chunk.Type {
 		case provider.ChunkText:
 			textBuf.WriteString(chunk.Text)
-			if chunk.Text != "" && onStreamEvent != nil {
-				onStreamEvent(StreamTextDeltaEvent{Step: step, Delta: chunk.Text})
+			if chunk.Text != "" && onStepDelta != nil {
+				onStepDelta(step, "", chunk.Text)
 			}
 			if s, ok := chunk.Metadata["source"].(provider.Source); ok {
 				dr.sources = append(dr.sources, s)
 			}
 		case provider.ChunkReasoning:
 			reasoning.add(chunk)
-			if chunk.Text != "" && onStreamEvent != nil {
-				onStreamEvent(StreamThinkingDeltaEvent{Step: step, Delta: chunk.Text})
+			if chunk.Text != "" && onStepDelta != nil {
+				onStepDelta(step, chunk.Text, "")
 			}
 			if s, ok := chunk.Metadata["source"].(provider.Source); ok {
 				dr.sources = append(dr.sources, s)
@@ -213,7 +203,7 @@ func drainStep(source <-chan provider.StreamChunk, onStreamEvent func(StreamEven
 		case provider.ChunkToolCall:
 			// Providers emit a final complete ChunkToolCall after all deltas;
 			// deltas (ChunkToolCallDelta) are ignored here.
-			dr.toolCalls = append(dr.toolCalls, provider.ToolCall{
+			dr.toolCalls = append(dr.toolCalls, ToolCall{
 				ID:       chunk.ToolCallID,
 				Name:     chunk.ToolName,
 				Input:    json.RawMessage(chunk.ToolInput),
@@ -246,7 +236,7 @@ func drainStep(source <-chan provider.StreamChunk, onStreamEvent func(StreamEven
 }
 
 // mergeChunkMetadata copies sources / providerMetadata / flat metadata keys
-// from a terminal chunk into the drain result, matching goai's handling.
+// from a terminal chunk into the drain result.
 func mergeChunkMetadata(dr *drainResult, metadata map[string]any) {
 	if sources, ok := metadata["sources"].([]provider.Source); ok {
 		dr.sources = append(dr.sources, sources...)
@@ -270,7 +260,7 @@ type drainResult struct {
 	text             string
 	reasoning        []provider.Part
 	reasoningText    string
-	toolCalls        []provider.ToolCall
+	toolCalls        []ToolCall
 	usage            provider.Usage
 	finishReason     provider.FinishReason
 	sources          []provider.Source
@@ -340,11 +330,11 @@ func addUsage(a, b provider.Usage) provider.Usage {
 }
 
 // buildToolMap indexes executable tools by name, rejecting duplicates.
-func buildToolMap(tools []goai.Tool) (map[string]goai.Tool, error) {
+func buildToolMap(tools []Tool) (map[string]Tool, error) {
 	if len(tools) == 0 {
 		return nil, nil
 	}
-	m := make(map[string]goai.Tool, len(tools))
+	m := make(map[string]Tool, len(tools))
 	for _, t := range tools {
 		if t.Name == "" {
 			continue
@@ -361,13 +351,13 @@ func buildToolMap(tools []goai.Tool) (map[string]goai.Tool, error) {
 // the tool-result messages plus one ToolResult per call (for StepResult).
 func executeToolsSequential(
 	ctx context.Context,
-	calls []provider.ToolCall,
-	toolMap map[string]goai.Tool,
+	calls []ToolCall,
+	toolMap map[string]Tool,
 	step int,
 	hooks loopHooks,
-) ([]provider.Message, []provider.ToolResult) {
-	msgs := make([]provider.Message, 0, len(calls))
-	results := make([]provider.ToolResult, 0, len(calls))
+) (Messages, []ToolResult) {
+	msgs := make(Messages, 0, len(calls))
+	results := make([]ToolResult, 0, len(calls))
 
 	for _, tc := range calls {
 		// Server-executed calls (e.g. Anthropic web_search) already ran on the
@@ -384,38 +374,33 @@ func executeToolsSequential(
 			err = fmt.Errorf("unknown tool %q; available tools: %s", tc.Name, toolNames(toolMap))
 		} else {
 			if hooks.onToolCall != nil {
-				hooks.onToolCall(goai.ToolCallStartInfo{ToolCallID: tc.ID, ToolName: tc.Name, Step: step, Input: tc.Input})
-			}
-			if hooks.onStreamEvent != nil {
-				hooks.onStreamEvent(StreamToolCallEvent{Step: step, ToolCallID: tc.ID, ToolName: tc.Name, Input: tc.Input})
+				hooks.onToolCall(step, tc)
 			}
 			output, err = runTool(ctx, tool, tc.Input)
 		}
 
+		var result ToolResult
 		if err != nil {
 			errStr := truncateRunes(err.Error(), 500)
-			results = append(results, provider.ToolResult{
+			result = ToolResult{
 				ToolCallID: tc.ID,
 				ToolName:   tc.Name,
 				Output:     "error: " + errStr,
 				Error:      err,
 				IsError:    true,
-			})
-			msgs = append(msgs, goai.ToolMessage(tc.ID, tc.Name, "error: "+errStr))
+			}
 		} else {
-			results = append(results, provider.ToolResult{
+			result = ToolResult{
 				ToolCallID: tc.ID,
 				ToolName:   tc.Name,
 				Output:     output,
-			})
-			msgs = append(msgs, goai.ToolMessage(tc.ID, tc.Name, output))
+			}
 		}
+		results = append(results, result)
+		msgs.AppendTool(result)
 
-		if hooks.onStreamEvent != nil {
-			hooks.onStreamEvent(StreamToolResultEvent{Step: step, ToolCallID: tc.ID, ToolName: tc.Name, Output: output, IsError: err != nil})
-		}
 		if hooks.onAfterToolCall != nil {
-			hooks.onAfterToolCall(results[len(results)-1])
+			hooks.onAfterToolCall(step, result)
 		}
 	}
 
@@ -424,7 +409,7 @@ func executeToolsSequential(
 
 // runTool invokes a tool's Execute, converting a panic into an error so a
 // misbehaving tool cannot crash the loop.
-func runTool(ctx context.Context, tool goai.Tool, input json.RawMessage) (output string, err error) {
+func runTool(ctx context.Context, tool Tool, input json.RawMessage) (output string, err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			output = ""
@@ -434,7 +419,7 @@ func runTool(ctx context.Context, tool goai.Tool, input json.RawMessage) (output
 	return tool.Execute(ctx, input)
 }
 
-func toolNames(m map[string]goai.Tool) string {
+func toolNames(m map[string]Tool) string {
 	names := make([]string, 0, len(m))
 	for name := range m {
 		names = append(names, name)
@@ -452,15 +437,15 @@ func truncateRunes(s string, n int) string {
 
 // appendAssistantRoundTrip appends the assistant message (reasoning parts
 // first, then text, then tool-call parts) followed by the tool-result
-// messages, matching goai's appendToolRoundTrip.
+// messages.
 func appendAssistantRoundTrip(
-	msgs []provider.Message,
+	msgs Messages,
 	text string,
 	reasoning []provider.Part,
-	toolCalls []provider.ToolCall,
-	toolMsgs []provider.Message,
+	toolCalls []ToolCall,
+	toolMsgs Messages,
 	content []provider.Part,
-) []provider.Message {
+) Messages {
 	if content != nil {
 		msgs = append(msgs, provider.Message{Role: provider.RoleAssistant, Content: cloneParts(content)})
 		return append(msgs, toolMsgs...)
@@ -489,11 +474,10 @@ func appendAssistantRoundTrip(
 	return append(msgs, toolMsgs...)
 }
 
-// mergeToolMessages merges consecutive tool-role messages into one, matching
-// goai's mergeToolMessages (callers expect parallel tool results grouped per
-// round-trip).
-func mergeToolMessages(msgs []provider.Message) []provider.Message {
-	out := make([]provider.Message, 0, len(msgs))
+// mergeToolMessages merges consecutive tool-role messages into one (callers
+// expect parallel tool results grouped per round-trip).
+func mergeToolMessages(msgs Messages) Messages {
+	out := make(Messages, 0, len(msgs))
 	for _, m := range msgs {
 		if m.Role == provider.RoleTool && len(out) > 0 && out[len(out)-1].Role == provider.RoleTool {
 			out[len(out)-1].Content = append(out[len(out)-1].Content, m.Content...)
@@ -507,7 +491,7 @@ func mergeToolMessages(msgs []provider.Message) []provider.Message {
 // buildResponseMessages returns the assistant/tool messages produced by the
 // loop. When the last step had tool calls the round-trip delta already
 // contains everything; otherwise the final assistant message is appended.
-func buildResponseMessages(roundTripDelta []provider.Message, lastStepHadTool bool, lastText string, lastToolCalls []provider.ToolCall, lastReasoning []provider.Part) []provider.Message {
+func buildResponseMessages(roundTripDelta Messages, lastStepHadTool bool, lastText string, lastToolCalls []ToolCall, lastReasoning []provider.Part) Messages {
 	if lastStepHadTool {
 		return roundTripDelta
 	}
@@ -537,19 +521,18 @@ func buildResponseMessages(roundTripDelta []provider.Message, lastStepHadTool bo
 	return append(roundTripDelta, provider.Message{Role: provider.RoleAssistant, Content: parts})
 }
 
-// assembleTextResult builds the final *goai.TextResult from accumulated
-// steps, mirroring goai's buildTextResult.
+// assembleTextResult builds the final *TextResult from accumulated steps.
 func assembleTextResult(
-	steps []goai.StepResult,
+	steps []StepResult,
 	totalUsage provider.Usage,
 	lastFinish provider.FinishReason,
 	lastResponse provider.ResponseMetadata,
-	roundTripDelta []provider.Message,
+	roundTripDelta Messages,
 	lastReasoning []provider.Part,
 	stepsExhausted bool,
-) *goai.TextResult {
+) *TextResult {
 	if len(steps) == 0 {
-		return &goai.TextResult{TotalUsage: totalUsage, StepsExhausted: stepsExhausted}
+		return &TextResult{TotalUsage: totalUsage, StepsExhausted: stepsExhausted}
 	}
 	last := steps[len(steps)-1]
 
@@ -561,7 +544,7 @@ func assembleTextResult(
 		sources = append(sources, s.Sources...)
 	}
 
-	return &goai.TextResult{
+	return &TextResult{
 		Text:             text.String(),
 		Reasoning:        reasoning.String(),
 		ToolCalls:        last.ToolCalls,
@@ -576,16 +559,7 @@ func assembleTextResult(
 	}
 }
 
-func hasProviderDefinedTools(tools []goai.Tool) bool {
-	for _, t := range tools {
-		if t.ProviderDefinedType != "" {
-			return true
-		}
-	}
-	return false
-}
-
-func isProviderExecuted(tc provider.ToolCall) bool {
+func isProviderExecuted(tc ToolCall) bool {
 	if tc.Metadata == nil {
 		return false
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"sync"
 
+	"github.com/kinabcd/loam/agent"
 	"github.com/zendev-sh/goai/provider"
 )
 
@@ -21,7 +22,7 @@ type fakeModel struct {
 
 	// toolCall, when set, makes the first DoStream call emit this tool call
 	// (which the agent's loop then executes) before the reply.
-	toolCall *provider.ToolCall
+	toolCall *agent.ToolCall
 
 	mu  sync.Mutex
 	all []provider.GenerateParams

@@ -13,8 +13,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/zendev-sh/goai"
-
 	"github.com/kinabcd/loam/agent"
 )
 
@@ -23,8 +21,8 @@ import (
 // intercepts the user's "/exec" command via HookBeforeChat.
 func NewPlugin(workingDir string) *agent.Plugin {
 	return &agent.Plugin{
-		Tools: func() []goai.Tool {
-			return []goai.Tool{newExecTool(workingDir)}
+		Tools: func() []agent.Tool {
+			return []agent.Tool{newExecTool(workingDir)}
 		},
 		HookBeforeChat: func(ctx agent.Context, messages agent.Messages) (agent.Messages, string, bool) {
 			cmd, wd, timeout, ok := parseExecCommand(messages.LastText())
@@ -75,8 +73,8 @@ type execResult struct {
 	Stderr   string   `xml:"stderr,omitempty"`
 }
 
-func newExecTool(workingDir string) goai.Tool {
-	return goai.NewTool("exec", "Execute a shell command and return its output. Use with caution.",
+func newExecTool(workingDir string) agent.Tool {
+	return agent.NewTool("exec", "Execute a shell command and return its output. Use with caution.",
 		func(ctx context.Context, in execInput) (string, error) {
 			if in.Command == "" {
 				return "", fmt.Errorf("command is required")

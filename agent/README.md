@@ -82,17 +82,17 @@ fmt.Println(result.Text)
 ```go
 type Plugin struct {
     Prompt            func() string
-    Tools             func() []goai.Tool
+    Tools             func() []Tool
     HookBuildMessages func(ctx context.Context, messages Messages) Messages
     HookBeforeChat    func(ctx context.Context, messages Messages) (response string, skip bool)
-    HookBeforeStep    func(ctx context.Context, step int, messages []provider.Message) []provider.Message
-    HookStreamEvent   func(ctx context.Context, ev StreamEvent)
-    HookStepFinish    func(ctx context.Context, step goai.StepResult)
-    HookToolCall      func(ctx context.Context, info goai.ToolCallStartInfo)
-    HookAfterToolCall func(ctx context.Context, result provider.ToolResult)
-    HookAfterStep     func(ctx context.Context, info AfterStepInfo) []provider.Message
-    HookAnswer        func(ctx context.Context, result *goai.TextResult)
-    HookAfterChat     func(ctx context.Context, messages Messages, result *goai.TextResult)
+    HookBeforeStep    func(ctx context.Context, step int, messages Messages) Messages
+    HookStepDelta     func(ctx context.Context, step int, thinking string, text string)
+    HookStepFinish    func(ctx context.Context, step StepResult)
+    HookToolCall      func(ctx context.Context, step int, toolCall ToolCall)
+    HookAfterToolCall func(ctx context.Context, step int, result ToolResult)
+    HookAfterStep     func(ctx context.Context, info AfterStepInfo) Messages
+    HookAnswer        func(ctx context.Context, result *TextResult)
+    HookAfterChat     func(ctx context.Context, messages Messages, result *TextResult)
 }
 ```
 
@@ -101,7 +101,7 @@ type Plugin struct {
 ```go
 type AfterStepInfo struct {
     Step             int
-    Messages         []provider.Message
+    Messages         Messages
     ContextTokens    int
     HighContextUsage bool
 }
@@ -117,29 +117,17 @@ type AfterStepInfo struct {
 | Hook | 說明 |
 |---|---|
 | `Prompt` | 串接所有 plugin 的輸出，作為 system prompt |
-| `Tools` | 提供本回合可用的 `goai.Tool` |
+| `Tools` | 提供本回合可用的 `Tool` |
 | `HookBuildMessages` | 送出請求前可修改要送出的歷史（`SessionPlugin` 用它從 store 重新載入 session） |
 | `HookBeforeChat` | 回傳 `skip=true` 時以回傳字串當回應、跳過 LLM 呼叫 |
 | `HookBeforeStep` | 每個 step 的 model call 前觸發（含第一個 step）；回傳值取代歷史，可用來附加／改寫 |
-| `HookStreamEvent` | `Process` 一律走 `DoStream`；任一 plugin 設定後，每個事件都會餵給所有設定的 hook |
+| `HookStepDelta` | `Process` 一律走 `DoStream`；任一 plugin 設定後，每個 text／thinking 增量都會餵給所有設定的 hook。每次呼叫 `thinking` 與 `text` 必有一個不為空 |
 | `HookStepFinish` | 每個 generation step 完成後觸發 |
 | `HookToolCall` | 每個工具執行前觸發 |
 | `HookAfterToolCall` | 每個工具執行完、`ToolResult` 建好後觸發；純觀察用，無法修改結果。provider 端執行的工具（如 Anthropic web_search）不會觸發 |
 | `HookAfterStep` | 每個 step 的 round-trip 併入歷史後觸發（含最後一個無 tool 的 step）；收到 `AfterStepInfo`（step、messages、`ContextTokens`、`HighContextUsage`），回傳值取代歷史，可用來壓縮／改寫 |
 | `HookAnswer` | 模型答案併入歷史後、`HookAfterChat` 之前觸發 |
-| `HookAfterChat` | 接收本輪最終 `Messages`（loop 的最終歷史，可能已被 `HookAfterStep` 壓縮／改寫）與 `*goai.TextResult`，供持久化／記憶類 plugin 使用 |
-
-### StreamEvent
-
-`HookStreamEvent` 收到的 `StreamEvent` 是 interface，依事件類型對應不同 struct，以 `ev.(type)` 判斷：
-
-| 類型 | 說明 | 欄位 |
-|---|---|---|
-| `StreamTextDeltaEvent` | 答案文字增量 | `Step`、`Delta` |
-| `StreamThinkingDeltaEvent` | reasoning 增量 | `Step`、`Delta` |
-| `StreamToolCallEvent` | 工具開始執行 | `Step`、`ToolCallID`、`ToolName`、`Input` |
-| `StreamToolResultEvent` | 工具執行結束 | `Step`、`ToolCallID`、`ToolName`、`Output`、`IsError` |
-| `StreamStepFinishEvent` | 一個 generation step 結束 | `Step`、`FinishReason`、`Usage` |
+| `HookAfterChat` | 接收本輪最終 `Messages`（loop 的最終歷史，可能已被 `HookAfterStep` 壓縮／改寫）與 `*TextResult`，供持久化／記憶類 plugin 使用 |
 
 ## `Messages`
 
@@ -151,14 +139,75 @@ type Messages []provider.Message // 對話歷史（含 tool_use/tool_result）
 - `LastUserText()`：回傳最近一則使用者訊息的文字；沒有時回傳空字串。
 - `LastText()`：回傳最後一則訊息的文字；歷史為空或該訊息沒有文字時回傳空字串。
 
+## `TextResult`
+
+```go
+type TextResult struct {
+    Text             string
+    Reasoning        string
+    ToolCalls        []ToolCall
+    Steps            []StepResult
+    TotalUsage       provider.Usage
+    FinishReason     provider.FinishReason
+    Response         provider.ResponseMetadata
+    ProviderMetadata map[string]map[string]any
+    Sources          []provider.Source
+    StepsExhausted   bool
+    ResponseMessages Messages
+}
+```
+
+`Process` 的回傳值。
+
+## `StepResult`
+
+```go
+type StepResult struct {
+    Content          []provider.Part
+    Number           int
+    Text             string
+    Reasoning        string
+    ToolCalls        []ToolCall
+    ToolResults      []ToolResult
+    FinishReason     provider.FinishReason
+    Usage            provider.Usage
+    Response         provider.ResponseMetadata
+    ProviderMetadata map[string]map[string]any
+    Sources          []provider.Source
+}
+```
+
+tool loop 中單一 generation step 的結果。
+
+## `ToolCall` / `ToolResult`
+
+```go
+type ToolCall struct {
+    ID       string
+    Name     string
+    Input    json.RawMessage
+    Metadata map[string]any
+}
+
+type ToolResult struct {
+    ToolCallID string
+    ToolName   string
+    Output     string
+    Error      error
+    IsError    bool
+}
+```
+
+`ToolCall` 是模型請求的一次工具呼叫；`ToolResult` 是該次呼叫的執行結果（`Output` 是送回模型的字串，失敗時為 `"error: <message>"`）。
+
 ## `Process`
 
 ```go
-func (a *Agent) Process(ctx context.Context, userInput string, attachments ...Attachment) (*goai.TextResult, error)
+func (a *Agent) Process(ctx context.Context, userInput string, attachments ...Attachment) (*TextResult, error)
 ```
 
 - `attachments` 可省略；`@檔案` 附件可用 `agent.ParseArgs` 從 CLI 參數解析。
-- `Process` 一律透過 `provider.LanguageModel.DoStream` 驅動 tool loop（見 `agent/loop.go`）；若任何 plugin 設了 `HookStreamEvent`，串流事件會轉發給 hook，否則只消費不轉發。
+- `Process` 一律透過 `provider.LanguageModel.DoStream` 驅動 tool loop（見 `agent/loop.go`）；若任何 plugin 設了 `HookStepDelta`，串流增量會轉發給 hook，否則只消費不轉發。
 - `Agent` 本身不保存任何 session 狀態；持久化完全由 `SessionPlugin` 負責。
 
 ## 製作一個新的 Plugin
@@ -179,14 +228,14 @@ func NewPlugin(path string) *agent.Plugin {
 }
 ```
 
-提供工具時，用 `goai.NewTool[In](...)` 泛型建構子（自動產生 schema 與 unmarshal）填進 `Tools`：
+提供工具時，用 `agent.NewTool[In](...)` 泛型建構子（自動產生 schema 與 unmarshal）填進 `Tools`：
 
 ```go
 func NewPlugin(workingDir string) *agent.Plugin {
     return &agent.Plugin{
-        Tools: func() []goai.Tool {
-            return []goai.Tool{
-                goai.NewTool[MyInput](
+        Tools: func() []agent.Tool {
+            return []agent.Tool{
+                agent.NewTool[MyInput](
                     "my_tool",
                     "這個工具做什麼",
                     func(ctx context.Context, in MyInput) (string, error) {
@@ -215,4 +264,4 @@ agent plugin 各自是 `plugins/` 下的獨立套件，皆提供 `NewPlugin(...)
 
 `session` 的 plugin 由 `*Store` 建立：`store.NewPlugin(sessionID, model)`。壓縮由 agent 的 `HighContextUsage` 訊號驅動（context token 數超過 `ContextWindow/2`），不需要 `triggerSize`。
 
-**執行安全性**：所有工具（`exec`／`read`／`write`／`edit`）皆**不經確認、自動執行**。若之後需要權限閘門（allowlist／confirmation），可透過 `goai.WithOnBeforeToolExecute` hook 擴充。
+**執行安全性**：所有工具（`exec`／`read`／`write`／`edit`）皆**不經確認、自動執行**。若之後需要權限閘門（allowlist／confirmation），可透過 `HookToolCall`／`HookAfterToolCall` hook 擴充。

@@ -11,8 +11,6 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/zendev-sh/goai"
-
 	"github.com/kinabcd/loam/agent"
 	"github.com/kinabcd/loam/internal/media"
 )
@@ -21,8 +19,8 @@ import (
 // all rooted at workingDir and auto-executed with no confirmation.
 func NewPlugin(workingDir string) *agent.Plugin {
 	return &agent.Plugin{
-		Tools: func() []goai.Tool {
-			return []goai.Tool{newReadTool(), newWriteTool(), newEditTool()}
+		Tools: func() []agent.Tool {
+			return []agent.Tool{newReadTool(), newWriteTool(), newEditTool()}
 		},
 	}
 }
@@ -42,8 +40,8 @@ type readInput struct {
 	Limit  int    `json:"limit,omitempty" jsonschema:"description=Maximum number of lines to read"`
 }
 
-func newReadTool() goai.Tool {
-	return goai.NewTool("read", "Read the contents of a file. Supports text files, images, and audio (returned as base64). Binary files are not supported.",
+func newReadTool() agent.Tool {
+	return agent.NewTool("read", "Read the contents of a file. Supports text files, images, and audio (returned as base64). Binary files are not supported.",
 		func(ctx context.Context, in readInput) (string, error) {
 			if _, _, ok := media.MediaTypeForExt(strings.ToLower(filepath.Ext(in.Path))); ok {
 				dataURI, err := media.LocalFileAsBase64(in.Path)
@@ -98,8 +96,8 @@ type writeInput struct {
 	Content string `json:"content" jsonschema:"description=Full content to write to the file"`
 }
 
-func newWriteTool() goai.Tool {
-	return goai.NewTool("write", "Write content to a file, creating it (and any parent directories) if it does not exist, or overwriting it if it does.",
+func newWriteTool() agent.Tool {
+	return agent.NewTool("write", "Write content to a file, creating it (and any parent directories) if it does not exist, or overwriting it if it does.",
 		func(ctx context.Context, in writeInput) (string, error) {
 			if in.Path == "" {
 				return "", fmt.Errorf("path is required")
@@ -123,8 +121,8 @@ type editInput struct {
 	ReplaceAll bool   `json:"replace_all,omitempty" jsonschema:"description=Replace all occurrences instead of requiring exactly one match"`
 }
 
-func newEditTool() goai.Tool {
-	return goai.NewTool("edit", "Replace an exact string match in a file. By default old_string must match exactly once; set replace_all to replace every occurrence.",
+func newEditTool() agent.Tool {
+	return agent.NewTool("edit", "Replace an exact string match in a file. By default old_string must match exactly once; set replace_all to replace every occurrence.",
 		func(ctx context.Context, in editInput) (string, error) {
 			if in.OldString == in.NewString {
 				return "", fmt.Errorf("old_string and new_string must differ")

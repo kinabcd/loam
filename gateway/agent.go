@@ -8,10 +8,9 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/zendev-sh/goai"
 	"github.com/zendev-sh/goai/provider"
 
-	agentpkg "github.com/kinabcd/loam/agent"
+	"github.com/kinabcd/loam/agent"
 	"github.com/kinabcd/loam/oneshot"
 	"github.com/kinabcd/loam/plugins/agentsmd"
 	"github.com/kinabcd/loam/plugins/exec"
@@ -109,8 +108,8 @@ func (a *Agent) Start(ctx context.Context) error {
 
 // newAgent builds a fresh *agent.Agent bound to sessionID, wiring up the
 // same plugin set oneshot.Run uses for the CLI.
-func (a *Agent) newAgent(sessionID string) (*agentpkg.Agent, error) {
-	ag, err := agentpkg.New(agentpkg.AgentConfig{
+func (a *Agent) newAgent(sessionID string) (*agent.Agent, error) {
+	ag, err := agent.New(agent.AgentConfig{
 		Name:          a.Name,
 		Workspace:     a.Workspace,
 		LoamPath:      a.LoamPath,
@@ -118,7 +117,7 @@ func (a *Agent) newAgent(sessionID string) (*agentpkg.Agent, error) {
 		Params:        a.Params,
 		ContextWindow: a.ContextWindow,
 		MaxSteps:      a.MaxSteps,
-		Plugins: []*agentpkg.Plugin{
+		Plugins: []*agent.Plugin{
 			agentsmd.NewPlugin(a.Workspace),
 			soul.NewPlugin(a.LoamPath),
 			skills.NewPlugin(a.Workspace, a.LoamPath),
@@ -179,14 +178,14 @@ func (a *Agent) Dispatch(ctx context.Context, msg InboundMessage) {
 		slog.Warn("gateway: failed to build agent", "agent", a.Name, "error", err)
 		return
 	}
-	a.replyTo(ctx, ag, ch, msg.Target, msg.Content, agentpkg.MediaToAttachments(msg.Media))
+	a.replyTo(ctx, ag, ch, msg.Target, msg.Content, agent.MediaToAttachments(msg.Media))
 }
 
-func (a *Agent) replyTo(ctx context.Context, ag *agentpkg.Agent, ch Channel, target, userInput string, attachments []agentpkg.Attachment) {
-	replyPlugin := &agentpkg.Plugin{}
-	steps := []goai.StepResult{}
+func (a *Agent) replyTo(ctx context.Context, ag *agent.Agent, ch Channel, target, userInput string, attachments []agent.Attachment) {
+	replyPlugin := &agent.Plugin{}
+	steps := []agent.StepResult{}
 	var unfinishedStepText strings.Builder
-	renderSteps := func(steps []goai.StepResult) OutboundMessage {
+	renderSteps := func(steps []agent.StepResult) OutboundMessage {
 		var content []StepMessage
 		for _, s := range steps {
 			toolCallsMap := map[string]*ToolCall{}
@@ -228,17 +227,16 @@ func (a *Agent) replyTo(ctx context.Context, ag *agentpkg.Agent, ch Channel, tar
 		// No throttling here: how often it's safe/useful to actually hit the
 		// draft API is a channel-specific concern (e.g. Telegram rate-limits
 		// its own draft sends internally), not the agent's.
-		replyPlugin.HookStreamEvent = func(ctx agentpkg.Context, ev agentpkg.StreamEvent) {
-			delta, ok := ev.(agentpkg.StreamTextDeltaEvent)
-			if !ok {
-				return // only stream the final answer text; thinking_delta is not shown
+		replyPlugin.HookStepDelta = func(ctx agent.Context, step int, thinking string, text string) {
+			if text == "" {
+				return // only stream the final answer text; thinking is not shown
 			}
-			unfinishedStepText.WriteString(delta.Delta)
+			unfinishedStepText.WriteString(text)
 			if err := ds.SendDraft(draftCtx, target, renderSteps(steps)); err != nil {
 				slog.Debug("gateway: draft update failed", "error", err)
 			}
 		}
-		replyPlugin.HookStepFinish = func(ctx agentpkg.Context, step goai.StepResult) {
+		replyPlugin.HookStepFinish = func(ctx agent.Context, step agent.StepResult) {
 			steps = append(steps, step)
 			for _, tc := range step.ToolCalls {
 				pendingToolCalls[tc.ID] = len(steps) - 1
@@ -248,7 +246,7 @@ func (a *Agent) replyTo(ctx context.Context, ag *agentpkg.Agent, ch Channel, tar
 				slog.Debug("gateway: draft update failed", "error", err)
 			}
 		}
-		replyPlugin.HookAfterToolCall = func(ctx agentpkg.Context, result provider.ToolResult) {
+		replyPlugin.HookAfterToolCall = func(ctx agent.Context, step int, result agent.ToolResult) {
 			i, ok := pendingToolCalls[result.ToolCallID]
 			if !ok {
 				return
@@ -267,7 +265,7 @@ func (a *Agent) replyTo(ctx context.Context, ag *agentpkg.Agent, ch Channel, tar
 	// seconds, see plugins/memory), but none of that should delay delivery
 	// to the user.
 	sent := false
-	replyPlugin.HookAnswer = func(ctx agentpkg.Context, result *goai.TextResult) {
+	replyPlugin.HookAnswer = func(ctx agent.Context, result *agent.TextResult) {
 		sent = true
 		cancelDraft()
 		if len(result.Steps) > 0 {

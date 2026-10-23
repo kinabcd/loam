@@ -17,7 +17,6 @@ import (
 	"github.com/kinabcd/loam/plugins/session"
 	"github.com/kinabcd/loam/plugins/skills"
 	"github.com/kinabcd/loam/plugins/soul"
-	"github.com/zendev-sh/goai"
 	"github.com/zendev-sh/goai/provider"
 )
 
@@ -126,8 +125,22 @@ func Run(ctx context.Context, opts Options) error {
 		out := bufio.NewWriter(os.Stdout)
 		defer out.Flush()
 		a.Plugins = append(a.Plugins, &agent.Plugin{
-			HookStreamEvent: func(ctx agent.Context, ev agent.StreamEvent) {
-				printLine(out, streamEventJSON(ev))
+			HookStepDelta: func(ctx agent.Context, step int, thinking string, text string) {
+				typ, delta := "text_delta", text
+				if thinking != "" {
+					typ, delta = "thinking_delta", thinking
+				}
+				printLine(out, streamEventJSONShape{Type: typ, Step: step, Delta: delta})
+			},
+			HookStepFinish: func(ctx agent.Context, step agent.StepResult) {
+				u := toUsageJSON(step.Usage)
+				printLine(out, streamEventJSONShape{Type: "step_finish", Step: step.Number, FinishReason: string(step.FinishReason), Usage: &u})
+			},
+			HookToolCall: func(ctx agent.Context, step int, tc agent.ToolCall) {
+				printLine(out, streamEventJSONShape{Type: "tool_call", Step: step, ToolCallID: tc.ID, Name: tc.Name, Input: tc.Input})
+			},
+			HookAfterToolCall: func(ctx agent.Context, step int, tr agent.ToolResult) {
+				printLine(out, streamEventJSONShape{Type: "tool_result", Step: step, ToolCallID: tr.ToolCallID, Name: tr.ToolName, Output: tr.Output, IsError: tr.IsError})
 			},
 		})
 		result, err := a.Process(ctx, userInput, attachments...)
@@ -215,7 +228,7 @@ type textResultJSON struct {
 	Usage        usageJSON  `json:"usage"`
 }
 
-func resultJSON(sessionID string, result *goai.TextResult) *textResultJSON {
+func resultJSON(sessionID string, result *agent.TextResult) *textResultJSON {
 	steps := make([]stepJSON, 0, len(result.Steps))
 	for _, s := range result.Steps {
 		toolCalls := make([]toolCallJSON, 0, len(s.ToolCalls))
@@ -263,24 +276,6 @@ type streamEventJSONShape struct {
 	IsError      bool            `json:"is_error,omitempty"`
 	FinishReason string          `json:"finish_reason,omitempty"`
 	Usage        *usageJSON      `json:"usage,omitempty"`
-}
-
-func streamEventJSON(ev agent.StreamEvent) streamEventJSONShape {
-	switch e := ev.(type) {
-	case agent.StreamTextDeltaEvent:
-		return streamEventJSONShape{Type: "text_delta", Step: e.Step, Delta: e.Delta}
-	case agent.StreamThinkingDeltaEvent:
-		return streamEventJSONShape{Type: "thinking_delta", Step: e.Step, Delta: e.Delta}
-	case agent.StreamToolCallEvent:
-		return streamEventJSONShape{Type: "tool_call", Step: e.Step, ToolCallID: e.ToolCallID, Name: e.ToolName, Input: e.Input}
-	case agent.StreamToolResultEvent:
-		return streamEventJSONShape{Type: "tool_result", Step: e.Step, ToolCallID: e.ToolCallID, Name: e.ToolName, Output: e.Output, IsError: e.IsError}
-	case agent.StreamStepFinishEvent:
-		u := toUsageJSON(e.Usage)
-		return streamEventJSONShape{Type: "step_finish", Step: e.Step, FinishReason: e.FinishReason, Usage: &u}
-	default: // unreachable: StreamEvent is sealed
-		return streamEventJSONShape{}
-	}
 }
 
 type sessionMetaJSON struct {

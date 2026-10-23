@@ -245,7 +245,7 @@ func TestHookInboundMessageAddErrors(t *testing.T) {
 }
 
 func TestNewCronAddTool(t *testing.T) {
-	// Exercises the actual goai.Tool wiring (schema + Execute), not just
+	// Exercises the actual Tool wiring (schema + Execute), not just
 	// CronStore directly, so a regression in the tool's JSON shape would
 	// show up here too.
 	cs := newTestCronStore(t)

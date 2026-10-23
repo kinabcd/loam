@@ -8,7 +8,6 @@ import (
 	"testing"
 
 	"github.com/kinabcd/loam/agent"
-	"github.com/zendev-sh/goai"
 	"github.com/zendev-sh/goai/provider"
 )
 
@@ -16,18 +15,18 @@ import (
 // records the Messages it was called with, in call order.
 type recordingModel struct {
 	reply string
-	calls [][]provider.Message
+	calls []agent.Messages
 }
 
 func (m *recordingModel) ModelID() string { return "fake-record" }
 
 func (m *recordingModel) DoGenerate(ctx context.Context, params provider.GenerateParams) (*provider.GenerateResult, error) {
-	m.calls = append(m.calls, params.Messages)
+	m.calls = append(m.calls, agent.Messages(params.Messages))
 	return &provider.GenerateResult{Text: m.reply, FinishReason: provider.FinishStop}, nil
 }
 
 func (m *recordingModel) DoStream(ctx context.Context, params provider.GenerateParams) (*provider.StreamResult, error) {
-	m.calls = append(m.calls, params.Messages)
+	m.calls = append(m.calls, agent.Messages(params.Messages))
 	ch := make(chan provider.StreamChunk, 2)
 	ch <- provider.StreamChunk{Type: provider.ChunkText, Text: m.reply}
 	ch <- provider.StreamChunk{Type: provider.ChunkFinish, FinishReason: provider.FinishStop}
@@ -88,10 +87,9 @@ func TestSessionPluginPersistsAndReloads(t *testing.T) {
 }
 
 func TestStripToTextKeepsPlainText(t *testing.T) {
-	msgs := agent.Messages{
-		goai.UserMessage("hello"),
-		goai.AssistantMessage("hi there"),
-	}
+	var msgs agent.Messages
+	msgs.AppendUser("hello")
+	msgs.AppendAssistant("hi there")
 	got := stripToText(msgs)
 	if len(got) != 2 {
 		t.Fatalf("expected 2 messages, got %d", len(got))
@@ -102,13 +100,13 @@ func TestStripToTextKeepsPlainText(t *testing.T) {
 }
 
 func TestStripToTextDropsAttachmentsAndToolResults(t *testing.T) {
-	msgs := agent.Messages{
-		goai.UserMessage("look at this"),
-		{Role: provider.RoleUser, Content: []provider.Part{{Type: provider.PartImage, URL: "data:image/png;base64,xx"}}},
-		{Role: provider.RoleAssistant, Content: []provider.Part{{Type: provider.PartToolCall, ToolName: "exec", ToolCallID: "1"}}},
-		{Role: provider.RoleTool, Content: []provider.Part{{Type: provider.PartToolResult, ToolCallID: "1", ToolOutput: "some huge output"}}},
-		goai.AssistantMessage("done"),
-	}
+	var msgs agent.Messages
+	msgs.AppendUser("look at this")
+	att, _ := agent.MediaToAttachment("data:image/png;base64,xx")
+	msgs.AppendUser("", att)
+	msgs.AppendAssistant("", agent.ToolCall{ID: "1", Name: "exec"})
+	msgs.AppendTool(agent.ToolResult{ToolCallID: "1", ToolName: "exec", Output: "some huge output"})
+	msgs.AppendAssistant("done")
 	got := stripToText(msgs)
 
 	for _, m := range got {
@@ -131,12 +129,11 @@ func TestStripToTextDropsAttachmentsAndToolResults(t *testing.T) {
 func TestStripToTextMergesAdjacentSameRoleMessages(t *testing.T) {
 	// Regression test: dropping a tool-result message must not leave two
 	// consecutive assistant messages, which most chat APIs reject.
-	msgs := agent.Messages{
-		goai.UserMessage("run ls"),
-		{Role: provider.RoleAssistant, Content: []provider.Part{{Type: provider.PartToolCall, ToolName: "exec", ToolCallID: "1"}}},
-		{Role: provider.RoleTool, Content: []provider.Part{{Type: provider.PartToolResult, ToolCallID: "1", ToolOutput: "file1\nfile2"}}},
-		goai.AssistantMessage("there are two files"),
-	}
+	var msgs agent.Messages
+	msgs.AppendUser("run ls")
+	msgs.AppendAssistant("", agent.ToolCall{ID: "1", Name: "exec"})
+	msgs.AppendTool(agent.ToolResult{ToolCallID: "1", ToolName: "exec", Output: "file1\nfile2"})
+	msgs.AppendAssistant("there are two files")
 	got := stripToText(msgs)
 
 	for i := 1; i < len(got); i++ {
@@ -166,7 +163,9 @@ func TestAfterStep_LowContextUsageIsNoop(t *testing.T) {
 	sess.Messages.AppendUser("hello")
 	sp := &SessionPlugin{model: &recordingModel{reply: "summary"}, session: sess}
 
-	in := agent.Messages{goai.UserMessage("hello"), goai.AssistantMessage("hi")}
+	var in agent.Messages
+	in.AppendUser("hello")
+	in.AppendAssistant("hi")
 	out := sp.AfterStep(agent.NewContext(context.Background()), agent.AfterStepInfo{
 		Step:             1,
 		Messages:         in,
@@ -190,7 +189,9 @@ func TestAfterStep_HighContextUsageCompacts(t *testing.T) {
 	model := &recordingModel{reply: "the summary"}
 	sp := &SessionPlugin{model: model, session: sess}
 
-	in := agent.Messages{goai.UserMessage("hello"), goai.AssistantMessage("hi")}
+	var in agent.Messages
+	in.AppendUser("hello")
+	in.AppendAssistant("hi")
 	out := sp.AfterStep(agent.NewContext(context.Background()), agent.AfterStepInfo{
 		Step:             1,
 		Messages:         in,
@@ -219,12 +220,11 @@ func TestAfterStep_HighContextUsageKeepsToolRoundTail(t *testing.T) {
 	model := &recordingModel{reply: "the summary"}
 	sp := &SessionPlugin{model: model, session: sess}
 
-	in := agent.Messages{
-		goai.UserMessage("hello"),
-		goai.AssistantMessage("let me check"),
-		{Role: provider.RoleAssistant, Content: []provider.Part{{Type: provider.PartToolCall, ToolName: "exec", ToolCallID: "1"}}},
-		{Role: provider.RoleTool, Content: []provider.Part{{Type: provider.PartToolResult, ToolCallID: "1", ToolOutput: "out"}}},
-	}
+	var in agent.Messages
+	in.AppendUser("hello")
+	in.AppendAssistant("let me check")
+	in.AppendAssistant("", agent.ToolCall{ID: "1", Name: "exec"})
+	in.AppendTool(agent.ToolResult{ToolCallID: "1", ToolName: "exec", Output: "out"})
 	out := sp.AfterStep(agent.NewContext(context.Background()), agent.AfterStepInfo{
 		Step:             1,
 		Messages:         in,

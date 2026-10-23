@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kinabcd/loam/agent"
 	"github.com/kinabcd/loam/plugins/session"
 	"github.com/zendev-sh/goai/provider"
 )
@@ -162,7 +163,7 @@ func TestAgentStartDraftShowsToolOutput(t *testing.T) {
 	execInput, _ := json.Marshal(map[string]string{"command": "echo " + marker})
 	model := &fakeModel{
 		reply:    "done",
-		toolCall: &provider.ToolCall{ID: "call_1", Name: "exec", Input: execInput},
+		toolCall: &agent.ToolCall{ID: "call_1", Name: "exec", Input: execInput},
 	}
 	ga := newTestGatewayAgent(t, model)
 	out := &syncBuffer{}

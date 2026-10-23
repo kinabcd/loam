@@ -38,7 +38,7 @@ func isBinaryFile(f *os.File) (bool, error) {
 
 type readInput struct {
 	Path   string `json:"path" jsonschema:"description=Path to the file to read (relative or absolute)"`
-	Offset int    `json:"offset,omitempty" jsonschema:"description=Line number to start reading from (1-indexed)"`
+	Offset int    `json:"offset,omitempty" jsonschema:"description=Number of lines to skip before reading (0 = start from the beginning)"`
 	Limit  int    `json:"limit,omitempty" jsonschema:"description=Maximum number of lines to read"`
 }
 

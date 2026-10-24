@@ -570,7 +570,11 @@ func renderStep(step gateway.StepMessage) string {
 		}
 		fmt.Fprintf(&b, "%s **%s**  \n", emoji, t.Name)
 		if t.Input != "" {
-			fmt.Fprintf(&b, "▫️```%s```  \n", strings.TrimSpace(t.Input))
+			if strings.Contains(t.Input, "\n") {
+				fmt.Fprintf(&b, "```\n%s\n```  \n", strings.TrimSpace(t.Input))
+			} else {
+				fmt.Fprintf(&b, "▫️```%s```  \n", strings.TrimSpace(t.Input))
+			}
 		}
 	}
 	return b.String()

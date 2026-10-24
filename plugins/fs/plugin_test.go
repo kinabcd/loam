@@ -82,6 +82,169 @@ func TestWriteToolCreatesParentDirs(t *testing.T) {
 	}
 }
 
+func TestEditToolRegexMode(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "f.txt")
+	os.WriteFile(path, []byte("a1 b22 c333\n"), 0o644)
+
+	tool := newEditTool()
+	out, err := tool.Execute(context.Background(), []byte(`{"path":"`+path+`","old_string":"[a-c]\\d+","new_string":"X","mode":"regex","replace_all":true}`))
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	got, _ := os.ReadFile(path)
+	if string(got) != "X X X\n" {
+		t.Fatalf("got %q, want %q", got, "X X X\n")
+	}
+	for _, want := range []string{"Replaced 3 occurrence(s)", "line 1: 2 -> 1 chars", "line 1: 3 -> 1 chars"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("output missing %q:\n%s", want, out)
+		}
+	}
+}
+
+func TestEditToolRegexMaxLength(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "f.txt")
+	os.WriteFile(path, []byte("a1 b222\n"), 0o644)
+
+	tool := newEditTool()
+	out, err := tool.Execute(context.Background(), []byte(`{"path":"`+path+`","old_string":"[a-b]\\d+","new_string":"X","mode":"regex","replace_all":true,"max_length":3}`))
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	got, _ := os.ReadFile(path)
+	if string(got) != "X b222\n" {
+		t.Fatalf("got %q, want %q", got, "X b222\n")
+	}
+	for _, want := range []string{"1 skipped, too long", "line 1: 2 -> 1 chars", "line 1: 4 chars, too long (max 3)"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("output missing %q:\n%s", want, out)
+		}
+	}
+}
+
+func TestEditToolRegexRequiresUniqueMatch(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "f.txt")
+	os.WriteFile(path, []byte("a1 b2\n"), 0o644)
+
+	tool := newEditTool()
+	_, err := tool.Execute(context.Background(), []byte(`{"path":"`+path+`","old_string":"[a-b]\\d","new_string":"X","mode":"regex"}`))
+	if err == nil || !strings.Contains(err.Error(), "not unique") {
+		t.Fatalf("expected not-unique error, got %v", err)
+	}
+	got, _ := os.ReadFile(path)
+	if string(got) != "a1 b2\n" {
+		t.Fatalf("file should be unchanged, got %q", got)
+	}
+}
+
+func TestEditToolRegexUniqueWithinMaxLength(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "f.txt")
+	os.WriteFile(path, []byte("a1 b2222\n"), 0o644)
+
+	tool := newEditTool()
+	out, err := tool.Execute(context.Background(), []byte(`{"path":"`+path+`","old_string":"[a-b]\\d+","new_string":"X","mode":"regex","max_length":3}`))
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	got, _ := os.ReadFile(path)
+	if string(got) != "X b2222\n" {
+		t.Fatalf("got %q, want %q", got, "X b2222\n")
+	}
+	if !strings.Contains(out, "line 1: 5 chars, too long (max 3), not replaced") {
+		t.Fatalf("output missing too-long report:\n%s", out)
+	}
+}
+
+func TestEditToolRegexAllTooLong(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "f.txt")
+	os.WriteFile(path, []byte("a1234\n"), 0o644)
+
+	tool := newEditTool()
+	_, err := tool.Execute(context.Background(), []byte(`{"path":"`+path+`","old_string":"[a-z]\\d+","new_string":"X","mode":"regex","max_length":3}`))
+	if err == nil || !strings.Contains(err.Error(), "exceeded max_length") {
+		t.Fatalf("expected max_length error, got %v", err)
+	}
+	got, _ := os.ReadFile(path)
+	if string(got) != "a1234\n" {
+		t.Fatalf("file should be unchanged, got %q", got)
+	}
+}
+
+func TestEditToolInvalidMode(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "f.txt")
+	os.WriteFile(path, []byte("hello\n"), 0o644)
+
+	tool := newEditTool()
+	_, err := tool.Execute(context.Background(), []byte(`{"path":"`+path+`","old_string":"hello","new_string":"there","mode":"fuzzy"}`))
+	if err == nil || !strings.Contains(err.Error(), "invalid mode") {
+		t.Fatalf("expected invalid mode error, got %v", err)
+	}
+}
+
+func TestGrepToolMatchesLines(t *testing.T) {
+	dir := t.TempDir()
+	os.MkdirAll(filepath.Join(dir, "sub"), 0o755)
+	os.WriteFile(filepath.Join(dir, "a.go"), []byte("package a\n\nfunc foo() {}\n"), 0o644)
+	os.WriteFile(filepath.Join(dir, "sub", "b.go"), []byte("package sub\n\nfunc bar() {}\n"), 0o644)
+
+	tool := newGrepTool(dir)
+	out, err := tool.Execute(context.Background(), []byte(`{"pattern":"func (foo|bar)"}`))
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	for _, want := range []string{"a.go:3:func foo() {}", "sub/b.go:3:func bar() {}"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("output missing %q:\n%s", want, out)
+		}
+	}
+}
+
+func TestGrepToolGlobFilter(t *testing.T) {
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "a.go"), []byte("needle\n"), 0o644)
+	os.WriteFile(filepath.Join(dir, "a.txt"), []byte("needle\n"), 0o644)
+
+	tool := newGrepTool(dir)
+	out, err := tool.Execute(context.Background(), []byte(`{"pattern":"needle","glob":"**/*.go"}`))
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if !strings.Contains(out, "a.go:1:needle") || strings.Contains(out, "a.txt") {
+		t.Fatalf("unexpected output:\n%s", out)
+	}
+}
+
+func TestGrepToolSkipsBinary(t *testing.T) {
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "bin.dat"), []byte{0, 1, 2, 3, 0, 5}, 0o644)
+	os.WriteFile(filepath.Join(dir, "a.txt"), []byte("hello\n"), 0o644)
+
+	tool := newGrepTool(dir)
+	out, err := tool.Execute(context.Background(), []byte(`{"pattern":"hello"}`))
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if out != "a.txt:1:hello" {
+		t.Fatalf("unexpected output:\n%s", out)
+	}
+}
+
+func TestGrepToolInvalidPattern(t *testing.T) {
+	dir := t.TempDir()
+
+	tool := newGrepTool(dir)
+	_, err := tool.Execute(context.Background(), []byte(`{"pattern":"("}`))
+	if err == nil || !strings.Contains(err.Error(), "invalid pattern") {
+		t.Fatalf("expected invalid pattern error, got %v", err)
+	}
+}
+
 func TestReadToolRejectsBinary(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "bin.dat")

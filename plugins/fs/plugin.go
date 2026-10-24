@@ -9,18 +9,19 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"github.com/kinabcd/loam/agent"
 	"github.com/kinabcd/loam/internal/media"
 )
 
-// NewPlugin returns a Plugin exposing the "read", "write" and "edit" tools,
-// all rooted at workingDir and auto-executed with no confirmation.
+// NewPlugin returns a Plugin exposing the "read", "write", "edit" and "grep"
+// tools, all rooted at workingDir and auto-executed with no confirmation.
 func NewPlugin(workingDir string) *agent.Plugin {
 	return &agent.Plugin{
 		Tools: func() []agent.Tool {
-			return []agent.Tool{newReadTool(), newWriteTool(), newEditTool()}
+			return []agent.Tool{newReadTool(), newWriteTool(), newEditTool(), newGrepTool(workingDir)}
 		},
 	}
 }
@@ -96,12 +97,13 @@ func newReadTool() agent.Tool {
 }
 
 type writeInput struct {
-	Path    string `json:"path" jsonschema:"description=Path to the file to write (relative or absolute); created if missing, overwritten if it exists"`
+	Path    string `json:"path" jsonschema:"description=Path to the file to write (relative or absolute); created if missing and overwritten if it exists"`
 	Content string `json:"content" jsonschema:"description=Full content to write to the file"`
+	Append  bool   `json:"append,omitempty" jsonschema:"description=Append the content to the end of the file instead of overwriting it"`
 }
 
 func newWriteTool() agent.Tool {
-	tool := agent.NewTool("write", "Write content to a file, creating it (and any parent directories) if it does not exist, or overwriting it if it does.", "📝",
+	tool := agent.NewTool("write", "Write content to a file, creating it (and any parent directories) if it does not exist, or overwriting it if it does. Set append to add the content to the end of an existing file instead.", "📝",
 		func(ctx context.Context, in writeInput) (string, error) {
 			if in.Path == "" {
 				return "", fmt.Errorf("path is required")
@@ -110,6 +112,33 @@ func newWriteTool() agent.Tool {
 				if err := os.MkdirAll(dir, 0o755); err != nil {
 					return "", fmt.Errorf("failed to create directory for %s: %w", in.Path, err)
 				}
+			}
+			if in.Append {
+				f, err := os.OpenFile(in.Path, os.O_RDWR|os.O_CREATE, 0o644)
+				if err != nil {
+					return "", fmt.Errorf("failed to open %s: %w", in.Path, err)
+				}
+				defer f.Close()
+				if size, err := f.Seek(0, io.SeekEnd); err != nil {
+					return "", err
+				} else if size > 0 {
+					if _, err := f.Seek(size-1, io.SeekStart); err != nil {
+						return "", err
+					}
+					var last [1]byte
+					if _, err := f.Read(last[:]); err != nil {
+						return "", err
+					}
+					if last[0] != '\n' {
+						if _, err := f.WriteString("\n"); err != nil {
+							return "", fmt.Errorf("failed to write %s: %w", in.Path, err)
+						}
+					}
+				}
+				if _, err := f.WriteString(in.Content); err != nil {
+					return "", fmt.Errorf("failed to write %s: %w", in.Path, err)
+				}
+				return fmt.Sprintf("Appended %d bytes to %s", len(in.Content), in.Path), nil
 			}
 			if err := os.WriteFile(in.Path, []byte(in.Content), 0o644); err != nil {
 				return "", fmt.Errorf("failed to write %s: %w", in.Path, err)
@@ -124,43 +153,144 @@ func newWriteTool() agent.Tool {
 
 type editInput struct {
 	Path       string `json:"path" jsonschema:"description=Path to the file to edit"`
-	OldString  string `json:"old_string" jsonschema:"description=Exact text to find and replace; must match exactly, including whitespace"`
+	OldString  string `json:"old_string" jsonschema:"description=Text to find and replace; exact text in plain mode and regular expression in regex mode"`
 	NewString  string `json:"new_string" jsonschema:"description=Replacement text"`
 	ReplaceAll bool   `json:"replace_all,omitempty" jsonschema:"description=Replace all occurrences instead of requiring exactly one match"`
+	Mode       string `json:"mode,omitempty" jsonschema:"description=Search mode for old_string: plain (default) or regex, enum=plain|regex"`
+	MaxLength  int    `json:"max_length,omitempty" jsonschema:"description=Regex mode only: matches longer than this many characters are not replaced but reported"`
+}
+
+func lineAt(content string, offset int) int {
+	return strings.Count(content[:offset], "\n") + 1
 }
 
 func newEditTool() agent.Tool {
-	tool := agent.NewTool("edit", "Replace an exact string match in a file. By default old_string must match exactly once; set replace_all to replace every occurrence.", "✏️",
+	tool := agent.NewTool("edit", "Replace text in a file. old_string must match exactly once unless replace_all is set; in regex mode old_string is a regular expression and matches longer than max_length are skipped but reported.", "✏️",
 		func(ctx context.Context, in editInput) (string, error) {
-			if in.OldString == in.NewString {
-				return "", fmt.Errorf("old_string and new_string must differ")
-			}
 			data, err := os.ReadFile(in.Path)
 			if err != nil {
 				return "", fmt.Errorf("failed to open %s: %w", in.Path, err)
 			}
 			content := string(data)
 
-			count := strings.Count(content, in.OldString)
-			if count == 0 {
-				return "", fmt.Errorf("old_string not found in %s", in.Path)
+			var updated string
+			var report []string
+			switch in.Mode {
+			case "regex":
+				updated, report, err = editRegex(content, in)
+			case "", "plain":
+				updated, report, err = editPlain(content, in)
+			default:
+				return "", fmt.Errorf("invalid mode %q: must be plain or regex", in.Mode)
 			}
-			if !in.ReplaceAll && count > 1 {
-				return "", fmt.Errorf("old_string is not unique in %s: %d matches found; pass replace_all=true or provide more surrounding context", in.Path, count)
+			if err != nil {
+				return "", err
 			}
-
-			replaceCount := 1
-			if in.ReplaceAll {
-				replaceCount = -1
-			}
-			updated := strings.Replace(content, in.OldString, in.NewString, replaceCount)
 			if err := os.WriteFile(in.Path, []byte(updated), 0o644); err != nil {
 				return "", fmt.Errorf("failed to write %s: %w", in.Path, err)
 			}
-			return fmt.Sprintf("Replaced %d occurrence(s) in %s", count, in.Path), nil
+			return strings.Join(report, "\n"), nil
 		})
 	tool.ResolveInput = agent.ResolveInputThen("edit", func(ctx context.Context, in editInput) (string, error) {
 		return in.Path, nil
 	})
 	return tool
+}
+
+func editPlain(content string, in editInput) (string, []string, error) {
+	if in.OldString == in.NewString {
+		return "", nil, fmt.Errorf("old_string and new_string must differ")
+	}
+	var starts []int
+	for i := 0; ; {
+		idx := strings.Index(content[i:], in.OldString)
+		if idx < 0 {
+			break
+		}
+		starts = append(starts, i+idx)
+		i += idx + 1
+	}
+	if len(starts) == 0 {
+		return "", nil, fmt.Errorf("old_string not found in %s", in.Path)
+	}
+	if !in.ReplaceAll && len(starts) > 1 {
+		return "", nil, fmt.Errorf("old_string is not unique in %s: %d matches found; pass replace_all=true or provide more surrounding context", in.Path, len(starts))
+	}
+	count := len(starts)
+	if !in.ReplaceAll {
+		count = 1
+	}
+
+	var b strings.Builder
+	report := make([]string, 0, count+1)
+	last := 0
+	for _, start := range starts[:count] {
+		b.WriteString(content[last:start])
+		b.WriteString(in.NewString)
+		report = append(report, fmt.Sprintf("line %d: %d -> %d chars", lineAt(content, start), len(in.OldString), len(in.NewString)))
+		last = start + len(in.OldString)
+	}
+	b.WriteString(content[last:])
+	report = append([]string{fmt.Sprintf("Replaced %d occurrence(s) in %s:", count, in.Path)}, report...)
+	return b.String(), report, nil
+}
+
+func editRegex(content string, in editInput) (string, []string, error) {
+	re, err := regexp.Compile(in.OldString)
+	if err != nil {
+		return "", nil, fmt.Errorf("invalid regex: %w", err)
+	}
+	matches := re.FindAllStringIndex(content, -1)
+	if len(matches) == 0 {
+		return "", nil, fmt.Errorf("old_string not found in %s", in.Path)
+	}
+
+	// eligible marks matches within max_length; the uniqueness rule applies
+	// to these, so too-long matches don't block a unique short one.
+	eligible := make([]bool, len(matches))
+	eligibleCount := 0
+	for i, m := range matches {
+		if in.MaxLength > 0 && m[1]-m[0] > in.MaxLength {
+			continue
+		}
+		eligible[i] = true
+		eligibleCount++
+	}
+	if !in.ReplaceAll {
+		if eligibleCount == 0 {
+			return "", nil, fmt.Errorf("no matches replaced in %s: all %d match(es) exceeded max_length %d", in.Path, len(matches), in.MaxLength)
+		}
+		if eligibleCount > 1 {
+			return "", nil, fmt.Errorf("old_string is not unique in %s: %d match(es) within max_length; pass replace_all=true or provide more surrounding context", in.Path, eligibleCount)
+		}
+	}
+
+	var b strings.Builder
+	report := make([]string, 0, len(matches)+1)
+	last := 0
+	replaced, skipped := 0, 0
+	for i, m := range matches {
+		start, end := m[0], m[1]
+		if !eligible[i] {
+			report = append(report, fmt.Sprintf("line %d: %d chars, too long (max %d), not replaced", lineAt(content, start), end-start, in.MaxLength))
+			skipped++
+			continue
+		}
+		b.WriteString(content[last:start])
+		b.WriteString(in.NewString)
+		report = append(report, fmt.Sprintf("line %d: %d -> %d chars", lineAt(content, start), end-start, len(in.NewString)))
+		last = end
+		replaced++
+	}
+	if replaced == 0 {
+		return "", nil, fmt.Errorf("no matches replaced in %s: all %d match(es) exceeded max_length %d", in.Path, skipped, in.MaxLength)
+	}
+	b.WriteString(content[last:])
+
+	summary := fmt.Sprintf("Replaced %d occurrence(s) in %s:", replaced, in.Path)
+	if skipped > 0 {
+		summary = fmt.Sprintf("Replaced %d occurrence(s) in %s (%d skipped, too long):", replaced, in.Path, skipped)
+	}
+	report = append([]string{summary}, report...)
+	return b.String(), report, nil
 }

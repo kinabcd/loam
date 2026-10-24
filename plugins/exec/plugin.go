@@ -74,7 +74,7 @@ type execResult struct {
 }
 
 func newExecTool(workingDir string) agent.Tool {
-	tool := agent.NewTool("exec", "Execute a shell command and return its output. Use with caution.", "💻",
+	tool := agent.NewTool("exec", "Execute a shell command and return its output. Use with caution.", "⚡️",
 		func(ctx context.Context, in execInput) (string, error) {
 			if in.Command == "" {
 				return "", fmt.Errorf("command is required")

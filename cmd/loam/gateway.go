@@ -14,6 +14,7 @@ import (
 	channeltelegram "github.com/kinabcd/loam/plugins/channel-telegram"
 	"github.com/kinabcd/loam/plugins/cron"
 	sessioncommand "github.com/kinabcd/loam/plugins/session-command"
+	"github.com/kinabcd/loam/plugins/webui"
 )
 
 // runGateway is the --gateway entry point. It uses its own flag.FlagSet,
@@ -49,6 +50,7 @@ func runGateway(ctx context.Context, args []string) {
 		channeltelegram.NewPlugin(),
 		sessioncommand.NewPlugin(),
 		cron.NewPlugin(),
+		webui.NewPlugin(),
 	)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "error:", err)

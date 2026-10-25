@@ -38,6 +38,7 @@ gateway 在開始處理時會先送一個空的 `SendDraft` 當作「處理中�
 | `telegram`（channel） | `plugins/channel-telegram/` | Telegram Bot API（多 chat、白名單） |
 | `session-command` | `plugins/session-command/` | `/session` 指令（查看／新建／切換 session） |
 | `cron` | `plugins/cron/` | 定時任務（`/cron` 指令、`cron_add` 等工具） |
+| `webui` | `plugins/webui/` | Web UI（`:7381`，REST + SSE，對話紀錄顯示） |
 
 gateway 本身不實作 agent plugin；每個 gateway agent 預設掛上的 agent plugin（`agentsmd`／`soul`／`skills`／`exec`／`fs`／`memory`／`session`）見 `agent/README.md` 的「內建 Plugins」。
 

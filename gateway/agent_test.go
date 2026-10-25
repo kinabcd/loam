@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -184,5 +186,26 @@ func TestAgentStartDraftShowsToolOutput(t *testing.T) {
 	s := out.String()
 	if !strings.Contains(s, "done") {
 		t.Fatalf("expected final reply in output, got %q", s)
+	}
+}
+
+// TestDispatchInternalMessageUsesTargetAsSessionID verifies the reserved
+// empty-ChannelName path: the Target is used directly as the session ID (no
+// SessionRouter entry is created) and the no-op channel is used, so the
+// reply is not written to any real channel.
+func TestDispatchInternalMessageUsesTargetAsSessionID(t *testing.T) {
+	ga := newTestGatewayAgent(t, &fakeModel{reply: "internal reply"})
+	ga.channelsByName = map[string]Channel{"test": newFakeConsoleChannel("test", "tester", strings.NewReader(""), io.Discard)}
+
+	const sessionID = "internal-session-123"
+	ga.Dispatch(context.Background(), InboundMessage{ChannelName: "", Target: sessionID, Content: "hi"})
+
+	// The session file is created under the Target ID, not a router-generated one.
+	if _, err := os.Stat(filepath.Join(ga.LoamPath, "sessions", sessionID+".json")); err != nil {
+		t.Fatalf("expected session file for internal session ID: %v", err)
+	}
+	// No router entry was created for the internal message.
+	if _, ok := ga.Sessions.Lookup("", sessionID); ok {
+		t.Fatalf("expected no SessionRouter entry for internal message")
 	}
 }

@@ -25,13 +25,19 @@ func TestCronStoreAddRejectsInvalidSchedule(t *testing.T) {
 	}
 }
 
-func TestCronStoreAddRequiresChannelAndTarget(t *testing.T) {
+func TestCronStoreAddRequiresTarget(t *testing.T) {
 	cs := newTestCronStore(t)
-	if _, err := cs.Add("* * * * *", "p", "", ""); err == nil {
-		t.Fatal("expected error when channel/target are empty")
-	}
 	if _, err := cs.Add("* * * * *", "p", "c", ""); err == nil {
 		t.Fatal("expected error when target is empty")
+	}
+	// An empty channel is allowed: it marks an internal job whose target is
+	// already the session ID.
+	job, err := cs.Add("* * * * *", "p", "", "session-123")
+	if err != nil {
+		t.Fatalf("expected empty channel to be allowed: %v", err)
+	}
+	if job.Channel != "" || job.Target != "session-123" {
+		t.Fatalf("unexpected job binding: %+v", job)
 	}
 }
 
@@ -136,6 +142,24 @@ func TestSchedulerResolveTargetStaleIsSkipped(t *testing.T) {
 
 	if _, _, ok := s.resolveTarget(Job{ID: "j", Channel: "c", Target: "a"}); ok {
 		t.Fatal("expected a stale binding to be skipped")
+	}
+}
+
+func TestSchedulerResolveTargetInternalAlwaysResolves(t *testing.T) {
+	sessions, err := gateway.NewSessionRouter(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ga := &gateway.Agent{Sessions: sessions}
+	s := NewScheduler(ga, newTestCronStore(t), time.Second)
+
+	// An internal job (empty channel) resolves without any router entry.
+	channel, target, ok := s.resolveTarget(Job{ID: "j", Channel: "", Target: "session-123"})
+	if !ok {
+		t.Fatal("expected an internal job to always resolve")
+	}
+	if channel != "" || target != "session-123" {
+		t.Fatalf("unexpected target: %s/%s", channel, target)
 	}
 }
 

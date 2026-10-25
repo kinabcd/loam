@@ -43,6 +43,11 @@ func LoadConfig(path string) (*GatewayConfig, error) {
 
 func (c *GatewayConfig) Validate() error {
 	providerCfg := oneshot.Config{Providers: c.Providers}
+	for name := range c.Channels {
+		if name == "" {
+			return fmt.Errorf("gateway: channel name cannot be empty")
+		}
+	}
 	for name, ag := range c.Agents {
 		if _, _, err := providerCfg.Resolve(ag.Model); err != nil {
 			return fmt.Errorf("gateway: agent %q: %w", name, err)

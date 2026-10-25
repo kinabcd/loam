@@ -148,11 +148,23 @@ func (a *Agent) conversationLock(channel, target string) *sync.Mutex {
 	return m
 }
 
+// channelFor resolves a channel by name. The reserved empty name maps to the
+// shared no-op channel, so internal messages never see a nil Channel.
+func (a *Agent) channelFor(name string) Channel {
+	if name == "" {
+		return emptyChannelInstance
+	}
+	return a.channelsByName[name]
+}
+
 // Dispatch handles one inbound message for this agent. It is the callback
 // registered on each bound channel's Listen; plugins (e.g. the cron
 // Scheduler) also call it directly with a synthetic InboundMessage.
+//
+// An empty ChannelName marks an internal message: its Target is already the
+// session ID, so it bypasses the SessionRouter and uses the no-op channel.
 func (a *Agent) Dispatch(ctx context.Context, msg InboundMessage) {
-	ch := a.channelsByName[msg.ChannelName]
+	ch := a.channelFor(msg.ChannelName)
 
 	lock := a.conversationLock(msg.ChannelName, msg.Target)
 	lock.Lock()
@@ -167,10 +179,16 @@ func (a *Agent) Dispatch(ctx context.Context, msg InboundMessage) {
 		return
 	}
 
-	sessionID, err := a.Sessions.EnsureSession(msg.ChannelName, msg.Target)
-	if err != nil {
-		slog.Warn("gateway: failed to load session", "agent", a.Name, "error", err)
-		return
+	var sessionID string
+	if msg.ChannelName == "" {
+		sessionID = msg.Target
+	} else {
+		var err error
+		sessionID, err = a.Sessions.EnsureSession(msg.ChannelName, msg.Target)
+		if err != nil {
+			slog.Warn("gateway: failed to load session", "agent", a.Name, "error", err)
+			return
+		}
 	}
 
 	ag, err := a.newAgent(sessionID)

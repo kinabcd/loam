@@ -51,8 +51,12 @@ func (s *Scheduler) tick(ctx context.Context) {
 }
 
 // resolveTarget reports the job's bound (channel, target) if it still has a
-// live session mapping.
+// live session mapping. A job with an empty channel is an internal binding:
+// its target is already the session ID, so it always resolves.
 func (s *Scheduler) resolveTarget(job Job) (channel, target string, ok bool) {
+	if job.Channel == "" {
+		return job.Channel, job.Target, true
+	}
 	if _, mapped := s.agent.Sessions.Lookup(job.Channel, job.Target); mapped {
 		return job.Channel, job.Target, true
 	}
@@ -62,7 +66,7 @@ func (s *Scheduler) resolveTarget(job Job) (channel, target string, ok bool) {
 func (s *Scheduler) fire(ctx context.Context, job Job) {
 	channel, target, ok := s.resolveTarget(job)
 	if !ok {
-		slog.Warn("cron: job's binding is no longer in the session map, skipping", "agent", s.agent.Name, "job", job.ID, "channel", job.Channel, "target", job.Target)
+		slog.Warn("cron: job's binding is no longer valid, skipping", "agent", s.agent.Name, "job", job.ID, "channel", job.Channel, "target", job.Target)
 	} else {
 		s.agent.Dispatch(ctx, gateway.InboundMessage{
 			ChannelName: channel,

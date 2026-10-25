@@ -28,7 +28,7 @@
 ```
 
 - `schedule`：標準 5 欄 cron 表達式（minute hour day month weekday），用 `github.com/adhocore/gronx` 驗證與計算下次觸發時間。
-- `channel`／`target`：這個 job 綁定的 (channel 實例名稱, chat/sender ID)。觸發時訊息會送回到這個對話。
+- `channel`／`target`：這個 job 綁定的 (channel 實例名稱, chat/sender ID)。觸發時訊息會送回到這個對話。`channel` 為空代表內部 job：`target` 直接就是 session ID，觸發時走 gateway 的內部訊息路徑（空 ChannelName）。
 - `prompt`：觸發時送給 agent 的訊息內容。
 - `next_run_at`／`last_run_at`：由 Scheduler 維護。
 
@@ -39,8 +39,8 @@
 1. **啟動時**：呼叫 `store.RecomputeAll()`，把每個 job 的 `NextRunAt` 重新計算為「從現在起下一次符合 schedule 的時間」。這樣 gateway 重啟後不會補跑停機期間漏掉的 job，而是直接從「下一次」開始。
 2. **定時 tick**（預設 20 秒）：遍歷所有 job，若 `NextRunAt <= now` 就觸發。
 3. **觸發（`fire`）**：
-   - 先檢查 job 綁定的 (channel, target) 是否還在 session 對應表裡（`agent.Sessions.Lookup`）。若已不在（例如使用者刪了 session），跳過並記 log。
-   - 還在的話，呼叫 `agent.Dispatch(ctx, gateway.InboundMessage{ChannelName, Target, Content: job.Prompt})`——跟使用者手動發訊息走完全相同的路徑（含 conversation lock、`/session` 檢查、`replyTo` 等）。
+   - 先解析 job 的綁定：內部 job（空 channel）直接以 target 當 session ID；一般 job 則檢查 (channel, target) 是否還在 session 對應表裡（`agent.Sessions.Lookup`），若已不在（例如使用者刪了 session）就跳過並記 log。
+   - 解析成功後，呼叫 `agent.Dispatch(ctx, gateway.InboundMessage{ChannelName, Target, Content: job.Prompt})`——跟使用者手動發訊息走完全相同的路徑（含 conversation lock、`/session` 檢查、`replyTo` 等）。
    - 更新 `LastRunAt = now`、重算 `NextRunAt`，寫回 store。
 
 ## 3. Agent 工具

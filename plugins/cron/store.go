@@ -65,10 +65,11 @@ func (cs *CronStore) persist() error {
 }
 
 // Add validates schedule and channel/target, computes the initial
-// NextRunAt, and appends a new job.
+// NextRunAt, and appends a new job. An empty channel marks an internal job
+// whose target is already the session ID.
 func (cs *CronStore) Add(schedule, prompt, channel, target string) (Job, error) {
-	if channel == "" || target == "" {
-		return Job{}, fmt.Errorf("cron: job must be bound to a channel and target")
+	if target == "" {
+		return Job{}, fmt.Errorf("cron: job must be bound to a target")
 	}
 	if !gronx.IsValid(schedule) {
 		return Job{}, fmt.Errorf("cron: invalid cron schedule %q", schedule)

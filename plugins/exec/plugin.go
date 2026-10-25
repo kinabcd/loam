@@ -24,15 +24,15 @@ func NewPlugin(workingDir string) *agent.Plugin {
 		Tools: func() []agent.Tool {
 			return []agent.Tool{newExecTool(workingDir)}
 		},
-		HookBeforeChat: func(ctx agent.Context, messages agent.Messages) (agent.Messages, string, bool) {
-			cmd, wd, timeout, ok := parseExecCommand(messages.LastText())
+		HookBeforeChat: func(ctx agent.Context, req *agent.TurnRequest) (string, bool) {
+			cmd, wd, timeout, ok := parseExecCommand(req.Text())
 			if !ok {
-				return messages, "", false
+				return "", false
 			}
 			if cmd == "" {
-				return messages, "usage: /exec [-wd <path>] [-t <sec>] cmd", true
+				return "usage: /exec [-wd <path>] [-t <sec>] cmd", true
 			}
-			return messages, formatRaw(runCommand(ctx, cmd, wd, timeout, workingDir)), true
+			return formatRaw(runCommand(ctx, cmd, wd, timeout, workingDir)), true
 		},
 	}
 }

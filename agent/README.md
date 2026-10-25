@@ -84,15 +84,15 @@ type Plugin struct {
     Prompt            func() string
     Tools             func() []Tool
     HookBuildMessages func(ctx context.Context, messages Messages) Messages
-    HookBeforeChat    func(ctx context.Context, messages Messages) (response string, skip bool)
+    HookBeforeChat    func(ctx context.Context, req *TurnRequest) (response string, skip bool)
     HookBeforeStep    func(ctx context.Context, step int, messages Messages) Messages
     HookStepDelta     func(ctx context.Context, step int, thinking string, text string)
     HookStepFinish    func(ctx context.Context, step StepResult)
-    HookToolCall      func(ctx context.Context, step int, toolCall ToolCall)
+    HookBeforeToolCall func(ctx context.Context, step int, tool Tool, toolCall ToolCall)
     HookAfterToolCall func(ctx context.Context, step int, result ToolResult)
     HookAfterStep     func(ctx context.Context, info AfterStepInfo) Messages
-    HookAnswer        func(ctx context.Context, result *TextResult)
-    HookAfterChat     func(ctx context.Context, messages Messages, result *TextResult)
+    HookAnswer        func(ctx context.Context, result *TurnResult)
+    HookAfterChat     func(ctx context.Context, req *TurnRequest, result *TurnResult)
 }
 ```
 
@@ -119,15 +119,15 @@ type AfterStepInfo struct {
 | `Prompt` | 串接所有 plugin 的輸出，作為 system prompt |
 | `Tools` | 提供本回合可用的 `Tool` |
 | `HookBuildMessages` | 送出請求前可修改要送出的歷史（`SessionPlugin` 用它從 store 重新載入 session） |
-| `HookBeforeChat` | 回傳 `skip=true` 時以回傳字串當回應、跳過 LLM 呼叫 |
+| `HookBeforeChat` | 收到本回合的 `*TurnRequest`（`req.Text()` 取使用者輸入文字）；要改寫歷史就直接改 `req.InitMessages`；回傳 `skip=true` 時以回傳字串當回應、跳過 LLM 呼叫。所有 hook 都會執行，第一個 `skip=true` 的回應生效 |
 | `HookBeforeStep` | 每個 step 的 model call 前觸發（含第一個 step）；回傳值取代歷史，可用來附加／改寫 |
 | `HookStepDelta` | `Process` 一律走 `DoStream`；任一 plugin 設定後，每個 text／thinking 增量都會餵給所有設定的 hook。每次呼叫 `thinking` 與 `text` 必有一個不為空 |
 | `HookStepFinish` | 每個 generation step 完成後觸發 |
-| `HookToolCall` | 每個工具執行前觸發 |
+| `HookBeforeToolCall` | 每個工具執行前觸發，帶上該工具的 `Tool` 定義與 `ToolCall` |
 | `HookAfterToolCall` | 每個工具執行完、`ToolResult` 建好後觸發；純觀察用，無法修改結果。provider 端執行的工具（如 Anthropic web_search）不會觸發 |
 | `HookAfterStep` | 每個 step 的 round-trip 併入歷史後觸發（含最後一個無 tool 的 step）；收到 `AfterStepInfo`（step、messages、`ContextTokens`、`HighContextUsage`），回傳值取代歷史，可用來壓縮／改寫 |
 | `HookAnswer` | 模型答案併入歷史後、`HookAfterChat` 之前觸發 |
-| `HookAfterChat` | 接收本輪最終 `Messages`（loop 的最終歷史，可能已被 `HookAfterStep` 壓縮／改寫）與 `*TextResult`，供持久化／記憶類 plugin 使用 |
+| `HookAfterChat` | 接收 `*TurnRequest` 與 `*TurnResult`（最終歷史在 `result.FinalMessages`，可能已被 `HookAfterStep` 壓縮／改寫），供持久化／記憶類 plugin 使用 |
 
 ## `Messages`
 
@@ -139,13 +139,32 @@ type Messages []provider.Message // 對話歷史（含 tool_use/tool_result）
 - `LastUserText()`：回傳最近一則使用者訊息的文字；沒有時回傳空字串。
 - `LastText()`：回傳最後一則訊息的文字；歷史為空或該訊息沒有文字時回傳空字串。
 
-## `TextResult`
+## `TurnRequest`
 
 ```go
-type TextResult struct {
-    Text             string
-    Reasoning        string
-    ToolCalls        []ToolCall
+type TurnRequest struct {
+    ID             string
+    RequestMessage provider.Message
+    InitMessages   Messages
+    SystemPrompt   string
+    Tools          []Tool
+}
+```
+
+`HookBeforeChat`／`HookAfterChat` 的輸入。
+
+- `ID`：UUIDv7，標識本回合；`TurnResult` 帶上相同的值。
+- `RequestMessage`：啟動本回合的使用者訊息。
+- `InitMessages`：初始歷史（含 `RequestMessage`）。`BeforeChat` hooks 直接改寫它；tool loop 開始後不可變，最終歷史在 `TurnResult.FinalMessages`。
+- `SystemPrompt`：由所有 plugin 串接而成的 system prompt。
+- `Tools`：本回合可用的工具。
+- `Text()`：`RequestMessage` 的文字部分串接。
+
+## `TurnResult`
+
+```go
+type TurnResult struct {
+    ID               string
     Steps            []StepResult
     TotalUsage       provider.Usage
     FinishReason     provider.FinishReason
@@ -154,10 +173,16 @@ type TextResult struct {
     Sources          []provider.Source
     StepsExhausted   bool
     ResponseMessages Messages
+    FinalMessages    Messages
 }
 ```
 
 `Process` 的回傳值。
+
+- `ID`：與 `TurnRequest.ID` 相同的 UUIDv7。
+- `Text()`：所有 step 的 `Text` 串接。
+- `Reasoning()`：所有 step 的 `Reasoning` 串接；未啟用 reasoning 時為空。
+- `FinalMessages`：本輪最終歷史（初始歷史＋本輪 round-trips，可能已被 hook 壓縮／改寫）；`HookAfterChat` 讀它取得最終歷史。
 
 ## `StepResult`
 
@@ -203,7 +228,7 @@ type ToolResult struct {
 ## `Process`
 
 ```go
-func (a *Agent) Process(ctx context.Context, userInput string, attachments ...Attachment) (*TextResult, error)
+func (a *Agent) Process(ctx context.Context, userInput string, attachments ...Attachment) (*TurnResult, error)
 ```
 
 - `attachments` 可省略；`@檔案` 附件可用 `agent.ParseArgs` 從 CLI 參數解析。
@@ -264,4 +289,4 @@ agent plugin 各自是 `plugins/` 下的獨立套件，皆提供 `NewPlugin(...)
 
 `session` 的 plugin 由 `*Store` 建立：`store.NewPlugin(sessionID, model)`。壓縮由 agent 的 `HighContextUsage` 訊號驅動（context token 數超過 `ContextWindow/2`），不需要 `triggerSize`。
 
-**執行安全性**：所有工具（`exec`／`read`／`write`／`edit`）皆**不經確認、自動執行**。若之後需要權限閘門（allowlist／confirmation），可透過 `HookToolCall`／`HookAfterToolCall` hook 擴充。
+**執行安全性**：所有工具（`exec`／`read`／`write`／`edit`）皆**不經確認、自動執行**。若之後需要權限閘門（allowlist／confirmation），可透過 `HookBeforeToolCall`／`HookAfterToolCall` hook 擴充。

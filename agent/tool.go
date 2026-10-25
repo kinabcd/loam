@@ -19,7 +19,7 @@ type ToolCall struct {
 	// Input is the JSON-encoded arguments.
 	Input json.RawMessage
 	// InputString is a human-readable rendering of Input, filled by the
-	// tool's ResolveInput before HookToolCall fires.
+	// tool's ResolveInput before HookBeforeToolCall fires.
 	InputString string
 	// Metadata carries provider-specific data that must be preserved across
 	// tool round-trips (e.g., Google's thoughtSignature).
@@ -44,7 +44,7 @@ type Tool struct {
 	// as a tool result message.
 	Execute func(ctx context.Context, input json.RawMessage) (string, error)
 	// ResolveInput renders the raw JSON input as a human-readable string for
-	// display (e.g. in HookToolCall). Nil leaves ToolCall.InputString empty.
+	// display (e.g. in HookBeforeToolCall). Nil leaves ToolCall.InputString empty.
 	ResolveInput func(ctx context.Context, input json.RawMessage) (string, error)
 }
 

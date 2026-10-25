@@ -62,7 +62,8 @@ func TestHookBeforeChat(t *testing.T) {
 				Role:    provider.RoleUser,
 				Content: []provider.Part{{Type: provider.PartText, Text: tt.input}},
 			}}
-			_, resp, skip := p.HookBeforeChat(ctx, msgs)
+			req := &agent.TurnRequest{RequestMessage: msgs[0], InitMessages: msgs}
+			resp, skip := p.HookBeforeChat(ctx, req)
 			if skip != tt.wantSkip {
 				t.Fatalf("skip = %v, want %v (resp %q)", skip, tt.wantSkip, resp)
 			}

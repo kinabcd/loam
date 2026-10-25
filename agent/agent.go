@@ -4,8 +4,9 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"slices"
+	"uuid"
 
-	"github.com/zendev-sh/goai"
 	"github.com/zendev-sh/goai/provider"
 )
 
@@ -80,7 +81,7 @@ func New(cfg AgentConfig) (*Agent, error) {
 // Process runs one conversational turn: builds the prompt and tool set from
 // all Plugins, appends the user's message, calls the model, appends the
 // response, and runs the AfterChat hooks.
-func (a *Agent) Process(parentCtx context.Context, userInput string, attachments ...Attachment) (*TextResult, error) {
+func (a *Agent) Process(parentCtx context.Context, userInput string, attachments ...Attachment) (*TurnResult, error) {
 	ctx := &agentContext{Context: parentCtx, agent: a}
 	// messages exists only for the duration of this call - it's a plain
 	// carrier for building the turn's initial history, not persisted state.
@@ -93,31 +94,42 @@ func (a *Agent) Process(parentCtx context.Context, userInput string, attachments
 		return nil, err
 	}
 
-	var result *TextResult
-	var finalMessages Messages
-	// BeforeChat may rewrite the history (e.g. compaction); the returned
-	// messages replace it for both the model call and the persisted history.
-	messages, resp, skip := a.Plugins.BeforeChat(ctx, messages)
+	req := &TurnRequest{
+		ID:             uuid.NewV7().String(),
+		RequestMessage: messages[len(messages)-1],
+		InitMessages:   messages,
+		SystemPrompt:   a.Plugins.Prompt(),
+		Tools:          a.Plugins.Tools(),
+	}
+
+	var result *TurnResult
+	// BeforeChat may rewrite req.InitMessages (e.g. compaction).
+	resp, skip := a.Plugins.BeforeChat(ctx, req)
+	messages = slices.Clone(req.InitMessages)
 	if skip {
+		messages = a.Plugins.BeforeStep(ctx, 1, messages)
+		a.Plugins.StepDelta(ctx, 1, "", resp)
+		stepResult := StepResult{Number: 1, Text: resp, FinishReason: provider.FinishStop}
+		a.Plugins.StepFinish(ctx, stepResult)
 		var respMsgs Messages
 		respMsgs.AppendAssistant(resp)
-		result = &TextResult{
-			Text:             resp,
+		result = &TurnResult{
+			ID:               req.ID,
 			FinishReason:     provider.FinishStop,
-			Steps:            []StepResult{{Number: 1, Text: resp}},
+			Steps:            []StepResult{stepResult},
 			ResponseMessages: respMsgs,
+			FinalMessages:    append(messages, respMsgs...),
 		}
-		finalMessages = append(append(Messages(nil), messages...), result.ResponseMessages...)
+		info := AfterStepInfo{
+			Step:             1,
+			Messages:         result.FinalMessages,
+			ContextTokens:    0,
+			HighContextUsage: false,
+		}
+		result.FinalMessages = a.Plugins.AfterStep(ctx, info)
 	} else {
-		tools := a.Plugins.Tools()
-
-		params := a.Params
-		params.Messages = append(Messages(nil), messages...)
-		params.System = a.Plugins.Prompt()
-		params.Tools = goai.ToolDefinitions(toolsToGoAITools(tools))
-
 		var err error
-		result, finalMessages, err = runToolLoop(ctx, a.Model, params, tools, a.MaxSteps, loopHooks{
+		result, err = runToolLoop(ctx, a.Model, a.Params, req, a.MaxSteps, loopHooks{
 			onBeforeStep: func(ctx Context, step int, msgs Messages) Messages {
 				return a.Plugins.BeforeStep(ctx, step, msgs)
 			},
@@ -127,9 +139,9 @@ func (a *Agent) Process(parentCtx context.Context, userInput string, attachments
 			onStepFinish: func(step StepResult) {
 				a.Plugins.StepFinish(ctx, step)
 			},
-			onToolCall: func(step int, toolCall ToolCall) {
+			onBeforeToolCall: func(step int, tool Tool, toolCall ToolCall) {
 				slog.Debug("using tool", "tool", toolCall.Name, "step", step, "input", toolCall.InputString)
-				a.Plugins.ToolCall(ctx, step, toolCall)
+				a.Plugins.BeforeToolCall(ctx, step, tool, toolCall)
 			},
 			onAfterToolCall: func(step int, result ToolResult) {
 				slog.Debug("finished tool", "tool", result.ToolName, "step", step, "output", truncateRunes(result.Output, 100))
@@ -148,11 +160,10 @@ func (a *Agent) Process(parentCtx context.Context, userInput string, attachments
 		if err != nil {
 			return nil, err
 		}
-		finalMessages = append(Messages(nil), finalMessages...)
 	}
 
 	a.Plugins.Answer(ctx, result)
-	a.Plugins.AfterChat(ctx, finalMessages, result)
+	a.Plugins.AfterChat(ctx, req, result)
 
 	return result, nil
 }

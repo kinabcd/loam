@@ -355,8 +355,8 @@ func TestBeforeChatCompact(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Process (/compact): %v", err)
 	}
-	if !strings.Contains(result.Text, "已壓縮") {
-		t.Fatalf("expected a compaction confirmation reply, got %q", result.Text)
+	if !strings.Contains(result.Text(), "已壓縮") {
+		t.Fatalf("expected a compaction confirmation reply, got %q", result.Text())
 	}
 	// Two LLM calls: the compaction itself, plus AfterChat's summary
 	// generation (the /compact turn is persisted like any other turn).

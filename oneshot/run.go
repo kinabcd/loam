@@ -136,7 +136,7 @@ func Run(ctx context.Context, opts Options) error {
 				u := toUsageJSON(step.Usage)
 				printLine(out, streamEventJSONShape{Type: "step_finish", Step: step.Number, FinishReason: string(step.FinishReason), Usage: &u})
 			},
-			HookToolCall: func(ctx agent.Context, step int, tc agent.ToolCall) {
+			HookBeforeToolCall: func(ctx agent.Context, step int, tool agent.Tool, tc agent.ToolCall) {
 				printLine(out, streamEventJSONShape{Type: "tool_call", Step: step, ToolCallID: tc.ID, Name: tc.Name, Input: tc.Input})
 			},
 			HookAfterToolCall: func(ctx agent.Context, step int, tr agent.ToolResult) {
@@ -161,7 +161,7 @@ func Run(ctx context.Context, opts Options) error {
 		if err != nil {
 			return err
 		}
-		fmt.Println(result.Text)
+		fmt.Println(result.Text())
 	}
 	return nil
 }
@@ -228,7 +228,7 @@ type textResultJSON struct {
 	Usage        usageJSON  `json:"usage"`
 }
 
-func resultJSON(sessionID string, result *agent.TextResult) *textResultJSON {
+func resultJSON(sessionID string, result *agent.TurnResult) *textResultJSON {
 	steps := make([]stepJSON, 0, len(result.Steps))
 	for _, s := range result.Steps {
 		toolCalls := make([]toolCallJSON, 0, len(s.ToolCalls))
@@ -257,8 +257,8 @@ func resultJSON(sessionID string, result *agent.TextResult) *textResultJSON {
 	return &textResultJSON{
 		Type:         "result",
 		SessionID:    sessionID,
-		Text:         result.Text,
-		Thinking:     result.Reasoning,
+		Text:         result.Text(),
+		Thinking:     result.Reasoning(),
 		FinishReason: string(result.FinishReason),
 		Steps:        steps,
 		Usage:        toUsageJSON(result.TotalUsage),

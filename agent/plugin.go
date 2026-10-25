@@ -40,14 +40,12 @@ type Plugin struct {
 	// transform or augment the outgoing message list.
 	HookBuildMessages func(ctx Context, messages Messages) Messages
 
-	// HookBeforeChat runs before a chat request is sent. The returned
-	// messages REPLACE the turn's message history (whether or not skip is
-	// set), so a hook that rewrites the history (e.g. compaction) must
-	// return the rewritten slice; a hook that leaves it alone returns the
-	// input unchanged. If skip=true, the returned string is used as the
-	// response and the chat call is skipped; if skip=false, the string is
-	// ignored.
-	HookBeforeChat func(ctx Context, messages Messages) (Messages, string, bool)
+	// HookBeforeChat runs before a chat request is sent. req carries the
+	// turn's user message and the built message history. A hook that
+	// rewrites the history (e.g. compaction) sets req.InitMessages directly.
+	// All hooks run even after one returns skip=true; the first skip's
+	// string is used as the response and the chat call is skipped.
+	HookBeforeChat func(ctx Context, req *TurnRequest) (string, bool)
 
 	// HookBeforeStep runs before every step's model call, including the
 	// first. The returned slice REPLACES the message history for the next
@@ -65,9 +63,9 @@ type Plugin struct {
 	// after the LLM call returns and BEFORE that step's tool calls execute.
 	HookStepFinish func(ctx Context, step StepResult)
 
-	// HookToolCall runs right before each tool executes. It is the
+	// HookBeforeToolCall runs right before each tool executes. It is the
 	// user-facing counterpart of the "using tool" debug log.
-	HookToolCall func(ctx Context, step int, toolCall ToolCall)
+	HookBeforeToolCall func(ctx Context, step int, tool Tool, toolCall ToolCall)
 
 	// HookAfterToolCall runs right after each tool finishes, with the full
 	// ToolResult (including Error). It is observational: the result has
@@ -90,10 +88,10 @@ type Plugin struct {
 	// HookAnswer runs as soon as the model's answer is appended - before
 	// compaction, summary generation, persistence, and HookAfterChat run.
 	// Use this to react to the answer as fast as possible.
-	HookAnswer func(ctx Context, result *TextResult)
+	HookAnswer func(ctx Context, result *TurnResult)
 
 	// HookAfterChat runs after a chat turn completes.
-	HookAfterChat func(ctx Context, messages Messages, result *TextResult)
+	HookAfterChat func(ctx Context, req *TurnRequest, result *TurnResult)
 }
 
 // Plugins is the ordered set of plugins an Agent runs. All methods iterate in
@@ -161,13 +159,13 @@ func (ps Plugins) StepFinish(ctx Context, step StepResult) {
 	}
 }
 
-// ToolCall runs every plugin's HookToolCall in order, right before a tool
-// executes. Plugins with no HookToolCall set are skipped, so calling this
-// when none are interested is a no-op.
-func (ps Plugins) ToolCall(ctx Context, step int, toolCall ToolCall) {
+// BeforeToolCall runs every plugin's HookBeforeToolCall in order, right
+// before a tool executes. Plugins with no HookBeforeToolCall set are
+// skipped, so calling this when none are interested is a no-op.
+func (ps Plugins) BeforeToolCall(ctx Context, step int, tool Tool, toolCall ToolCall) {
 	for _, p := range ps {
-		if p.HookToolCall != nil {
-			p.HookToolCall(ctx, step, toolCall)
+		if p.HookBeforeToolCall != nil {
+			p.HookBeforeToolCall(ctx, step, tool, toolCall)
 		}
 	}
 }
@@ -219,27 +217,25 @@ func (ps Plugins) BuildMessages(ctx Context, messages Messages) Messages {
 	return messages
 }
 
-// BeforeChat runs every plugin's HookBeforeChat in order, threading the
-// message list through each one. The first plugin that returns skip=true
-// wins: its response is returned and the remaining plugins are not
-// consulted. The returned messages are the (possibly rewritten) history.
-func (ps Plugins) BeforeChat(ctx Context, messages Messages) (Messages, string, bool) {
+// BeforeChat runs every plugin's HookBeforeChat in order. All hooks run
+// even after one returns skip=true; the first skip's response is returned.
+func (ps Plugins) BeforeChat(ctx Context, req *TurnRequest) (string, bool) {
+	var resp string
+	skip := false
 	for _, p := range ps {
 		if p.HookBeforeChat == nil {
 			continue
 		}
-		var resp string
-		var skip bool
-		messages, resp, skip = p.HookBeforeChat(ctx, messages)
-		if skip {
-			return messages, resp, true
+		r, s := p.HookBeforeChat(ctx, req)
+		if s && !skip {
+			resp, skip = r, true
 		}
 	}
-	return messages, "", false
+	return resp, skip
 }
 
 // Answer runs every plugin's HookAnswer in order.
-func (ps Plugins) Answer(ctx Context, result *TextResult) {
+func (ps Plugins) Answer(ctx Context, result *TurnResult) {
 	for _, p := range ps {
 		if p.HookAnswer != nil {
 			p.HookAnswer(ctx, result)
@@ -248,10 +244,10 @@ func (ps Plugins) Answer(ctx Context, result *TextResult) {
 }
 
 // AfterChat runs every plugin's HookAfterChat in order.
-func (ps Plugins) AfterChat(ctx Context, messages Messages, result *TextResult) {
+func (ps Plugins) AfterChat(ctx Context, req *TurnRequest, result *TurnResult) {
 	for _, p := range ps {
 		if p.HookAfterChat != nil {
-			p.HookAfterChat(ctx, messages, result)
+			p.HookAfterChat(ctx, req, result)
 		}
 	}
 }

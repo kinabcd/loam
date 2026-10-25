@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/zendev-sh/goai"
 	"github.com/zendev-sh/goai/provider"
 )
 
@@ -28,9 +29,9 @@ type loopHooks struct {
 	// tool calls execute. Always fired.
 	onStepFinish func(StepResult)
 
-	// onToolCall runs right before each tool executes. Always fired,
-	// regardless of onStepDelta.
-	onToolCall func(step int, toolCall ToolCall)
+	// onBeforeToolCall runs right before each tool executes, with the resolved
+	// tool and its call. Always fired, regardless of onStepDelta.
+	onBeforeToolCall func(step int, tool Tool, toolCall ToolCall)
 
 	// onAfterToolCall runs right after each tool finishes, with the full
 	// ToolResult (including Error). Always fired, regardless of onStepDelta.
@@ -57,21 +58,26 @@ func contextTokens(usage provider.Usage) int {
 // sequentially (in call order) and the round trip is appended to the message
 // history before the next step.
 //
-// The second return value is the loop's final message history - possibly
-// rewritten by onAfterStep (e.g. compaction) - so the caller can persist
-// exactly what the model last saw.
+// The loop's final message history - possibly rewritten by onAfterStep
+// (e.g. compaction) - is stored in result.FinalMessages so the caller can
+// persist exactly what the model last saw.
 func runToolLoop(
 	ctx Context,
 	model provider.LanguageModel,
-	params provider.GenerateParams,
-	tools []Tool,
+	base provider.GenerateParams,
+	req *TurnRequest,
 	maxSteps int,
 	hooks loopHooks,
-) (*TextResult, Messages, error) {
-	toolMap, err := buildToolMap(tools)
+) (*TurnResult, error) {
+	toolMap, err := buildToolMap(req.Tools)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
+
+	params := base
+	params.Messages = req.InitMessages
+	params.System = req.SystemPrompt
+	params.Tools = goai.ToolDefinitions(toolsToGoAITools(req.Tools))
 
 	// Clone so the loop's appends never mutate the caller's slice.
 	msgs := append(Messages(nil), params.Messages...)
@@ -97,11 +103,11 @@ func runToolLoop(
 
 		sr, err := model.DoStream(ctx, params)
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		ds := drainStep(sr.Stream, hooks.onStepDelta, step)
 		if ds.err != nil {
-			return nil, nil, ds.err
+			return nil, ds.err
 		}
 
 		// Guard: provider closed the stream without any meaningful chunks.
@@ -167,8 +173,10 @@ func runToolLoop(
 	}
 
 	stepsExhausted := len(steps) >= maxSteps && len(steps) > 0 && lastStepHadTool
-	result := assembleTextResult(steps, totalUsage, lastFinish, lastResponse, delta, lastReasoning, stepsExhausted)
-	return result, msgs, nil
+	result := assembleTurnResult(steps, totalUsage, lastFinish, lastResponse, delta, lastReasoning, stepsExhausted)
+	result.ID = req.ID
+	result.FinalMessages = msgs
+	return result, nil
 }
 
 // drainStep consumes one step's chunk stream and accumulates text (ChunkText
@@ -379,8 +387,8 @@ func executeToolsSequential(
 					tc.InputString = s
 				}
 			}
-			if hooks.onToolCall != nil {
-				hooks.onToolCall(step, *tc)
+			if hooks.onBeforeToolCall != nil {
+				hooks.onBeforeToolCall(step, tool, *tc)
 			}
 			output, err = runTool(ctx, tool, tc.Input)
 		}
@@ -527,8 +535,8 @@ func buildResponseMessages(roundTripDelta Messages, lastStepHadTool bool, lastTe
 	return append(roundTripDelta, provider.Message{Role: provider.RoleAssistant, Content: parts})
 }
 
-// assembleTextResult builds the final *TextResult from accumulated steps.
-func assembleTextResult(
+// assembleTurnResult builds the final *TurnResult from accumulated steps.
+func assembleTurnResult(
 	steps []StepResult,
 	totalUsage provider.Usage,
 	lastFinish provider.FinishReason,
@@ -536,24 +544,18 @@ func assembleTextResult(
 	roundTripDelta Messages,
 	lastReasoning []provider.Part,
 	stepsExhausted bool,
-) *TextResult {
+) *TurnResult {
 	if len(steps) == 0 {
-		return &TextResult{TotalUsage: totalUsage, StepsExhausted: stepsExhausted}
+		return &TurnResult{TotalUsage: totalUsage, StepsExhausted: stepsExhausted}
 	}
 	last := steps[len(steps)-1]
 
-	var text, reasoning strings.Builder
 	var sources []provider.Source
 	for _, s := range steps {
-		text.WriteString(s.Text)
-		reasoning.WriteString(s.Reasoning)
 		sources = append(sources, s.Sources...)
 	}
 
-	return &TextResult{
-		Text:             text.String(),
-		Reasoning:        reasoning.String(),
-		ToolCalls:        last.ToolCalls,
+	return &TurnResult{
 		Steps:            steps,
 		TotalUsage:       totalUsage,
 		FinishReason:     lastFinish,

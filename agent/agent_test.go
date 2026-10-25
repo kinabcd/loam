@@ -48,8 +48,8 @@ func newTestAgent(t *testing.T, model provider.LanguageModel) *Agent {
 // bug found via live manual testing against the loquat endpoint: replies sent
 // through the gateway's Telegram/console channels started with a visible
 // "thinking" preamble ahead of the real answer. Root cause: goai's
-// TextResult.Text, for the StreamText path only, includes reasoning tokens
-// "for backward compatibility" (see goai's own doc comment on TextResult.Text
+// TurnResult.Text, for the StreamText path only, includes reasoning tokens
+// "for backward compatibility" (see goai's own doc comment on TurnResult.Text
 // and StepResult.Text) - unlike GenerateText, whose Text is already
 // reasoning-free. processStream must rebuild Text from Steps[i].Text so
 // Process's result is consistently clean regardless of which path ran.
@@ -68,8 +68,8 @@ func TestProcessStreamStripsReasoningFromResultText(t *testing.T) {
 		t.Fatalf("Process: %v", err)
 	}
 
-	if result.Text != "Hi there!" {
-		t.Fatalf("result.Text = %q, want %q (reasoning leaked into the answer text)", result.Text, "Hi there!")
+	if result.Text() != "Hi there!" {
+		t.Fatalf("result.Text() = %q, want %q (reasoning leaked into the answer text)", result.Text(), "Hi there!")
 	}
 }
 
@@ -85,10 +85,10 @@ func TestProcessAnswerHookFiresBeforeAfterChat(t *testing.T) {
 
 	var order []string
 	a.Plugins = Plugins{{
-		HookAnswer: func(ctx Context, result *TextResult) {
-			order = append(order, "answer_hook:"+result.Text)
+		HookAnswer: func(ctx Context, result *TurnResult) {
+			order = append(order, "answer_hook:"+result.Text())
 		},
-		HookAfterChat: func(ctx Context, messages Messages, result *TextResult) {
+		HookAfterChat: func(ctx Context, req *TurnRequest, result *TurnResult) {
 			order = append(order, "after_chat")
 		},
 	}}
@@ -109,12 +109,14 @@ func TestProcessBeforeChatSkipAfterChatGetsFullHistory(t *testing.T) {
 	a := newTestAgent(t, &streamingFakeModel{text: "unused"})
 
 	var got Messages
+	var gotReq *TurnRequest
 	a.Plugins = Plugins{{
-		HookBeforeChat: func(ctx Context, messages Messages) (Messages, string, bool) {
-			return messages, "skipped reply", true
+		HookBeforeChat: func(ctx Context, req *TurnRequest) (string, bool) {
+			return "skipped reply", true
 		},
-		HookAfterChat: func(ctx Context, messages Messages, result *TextResult) {
-			got = messages
+		HookAfterChat: func(ctx Context, req *TurnRequest, result *TurnResult) {
+			got = result.FinalMessages
+			gotReq = req
 		},
 	}}
 
@@ -130,12 +132,42 @@ func TestProcessBeforeChatSkipAfterChatGetsFullHistory(t *testing.T) {
 	if got[1].Role != provider.RoleAssistant || got[1].Content[0].Text != "skipped reply" {
 		t.Fatalf("second message = %+v, want assistant 'skipped reply'", got[1])
 	}
+	if gotReq.RequestMessage.Role != provider.RoleUser || gotReq.RequestMessage.Content[0].Text != "hello" {
+		t.Fatalf("RequestMessage = %+v, want user 'hello'", gotReq.RequestMessage)
+	}
+}
+
+// TestBeforeChatRunsAllHooksAfterSkip verifies that a skip=true from an
+// earlier hook does not stop later hooks from running, and that the first
+// skip's response is the one returned.
+func TestBeforeChatRunsAllHooksAfterSkip(t *testing.T) {
+	var secondRan bool
+	ps := Plugins{
+		{HookBeforeChat: func(ctx Context, req *TurnRequest) (string, bool) {
+			return "first skip", true
+		}},
+		{HookBeforeChat: func(ctx Context, req *TurnRequest) (string, bool) {
+			secondRan = true
+			return "second skip", true
+		}},
+	}
+
+	resp, skip := ps.BeforeChat(&agentContext{Context: context.Background()}, &TurnRequest{})
+	if !skip {
+		t.Fatal("skip = false, want true")
+	}
+	if resp != "first skip" {
+		t.Fatalf("resp = %q, want %q", resp, "first skip")
+	}
+	if !secondRan {
+		t.Fatal("second hook did not run after first hook skipped")
+	}
 }
 
 // toolCallFakeModel drives the tool loop via DoStream: the first model call
 // requests a call to the "echo" tool, the second (after the tool result is
 // appended) returns the final text. This is the minimal shape needed to make
-// Process actually execute a tool, so HookToolCall fires for real.
+// Process actually execute a tool, so HookBeforeToolCall fires for real.
 type toolCallFakeModel struct {
 	mu     sync.Mutex
 	calls  int
@@ -182,7 +214,7 @@ func (m *toolCallFakeModel) DoStream(ctx context.Context, params provider.Genera
 	return &provider.StreamResult{Stream: ch}, nil
 }
 
-// TestProcessToolCallHookFires verifies that a plugin's HookToolCall is
+// TestProcessToolCallHookFires verifies that a plugin's HookBeforeToolCall is
 // invoked (with the tool name and input) right before the tool executes, on
 // the non-streaming path. This is the hook the gateway's Telegram reply
 // plugin will use to show the user which tool the agent is running.
@@ -203,7 +235,7 @@ func TestProcessToolCallHookFires(t *testing.T) {
 						return in.Text, nil
 					})}
 			},
-			HookToolCall: func(ctx Context, step int, toolCall ToolCall) {
+			HookBeforeToolCall: func(ctx Context, step int, tool Tool, toolCall ToolCall) {
 				mu.Lock()
 				gotSteps = append(gotSteps, step)
 				gotCalls = append(gotCalls, toolCall)
@@ -219,7 +251,7 @@ func TestProcessToolCallHookFires(t *testing.T) {
 	mu.Lock()
 	defer mu.Unlock()
 	if len(gotCalls) != 1 {
-		t.Fatalf("HookToolCall fired %d times, want 1: %+v", len(gotCalls), gotCalls)
+		t.Fatalf("HookBeforeToolCall fired %d times, want 1: %+v", len(gotCalls), gotCalls)
 	}
 	if gotSteps[0] != 1 {
 		t.Fatalf("Step = %d, want 1", gotSteps[0])
@@ -233,7 +265,7 @@ func TestProcessToolCallHookFires(t *testing.T) {
 }
 
 // TestProcessStepResultToolCallInputString verifies that ResolveInput's
-// output lands on StepResult.ToolCalls (not just the HookToolCall copy).
+// output lands on StepResult.ToolCalls (not just the HookBeforeToolCall copy).
 func TestProcessStepResultToolCallInputString(t *testing.T) {
 	model := &toolCallFakeModel{}
 	a := newTestAgent(t, model)

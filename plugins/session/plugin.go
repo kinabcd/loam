@@ -23,9 +23,6 @@ type SessionPlugin struct {
 	// currentPage is the page this turn's messages are being appended to;
 	// it is reloaded in BuildMessages and finalized in compact().
 	currentPage *Page
-	// userMsg is this turn's user message, captured in BeforeChat so
-	// AfterChat can record it on the page.
-	userMsg provider.Message
 }
 
 // BuildMessages reloads sp.session by ID from the store before this turn's
@@ -69,28 +66,25 @@ func (sp *SessionPlugin) loadCurrentPage() {
 }
 
 // BeforeChat intercepts the "/compact" command: it compacts the history
-// unconditionally (ignoring HighContextUsage) and returns the compacted
-// history, which Process persists as this turn's final history, so the next
-// turn starts from it. Any other input is passed through unchanged.
-func (sp *SessionPlugin) BeforeChat(ctx agent.Context, messages agent.Messages) (agent.Messages, string, bool) {
-	// The last message is this turn's user message (Process appends it
-	// before BeforeChat runs); remember it so AfterChat can record it.
-	if n := len(messages); n > 0 && messages[n-1].Role == provider.RoleUser {
-		sp.userMsg = messages[n-1]
-	}
-	if !isCompactCommand(messages.LastText()) {
-		return messages, "", false
+// unconditionally (ignoring HighContextUsage) and sets req.InitMessages to
+// the compacted history, which Process persists as this turn's final
+// history, so the next turn starts from it. Any other input is passed
+// through unchanged.
+func (sp *SessionPlugin) BeforeChat(ctx agent.Context, req *agent.TurnRequest) (string, bool) {
+	if !isCompactCommand(req.Text()) {
+		return "", false
 	}
 	compacted, err := sp.compact(ctx, sp.session.Messages)
 	if err != nil {
-		return messages, "壓縮失敗：" + err.Error(), true
+		return "壓縮失敗：" + err.Error(), true
 	}
 	// Re-append the "/compact" user message so the compacted history keeps
 	// alternating roles; otherwise the confirmation reply would sit right
 	// after the filler assistant message.
-	compacted = append(compacted, messages[len(messages)-1])
+	compacted = append(compacted, req.RequestMessage)
+	req.InitMessages = compacted
 	sp.session.Messages = compacted
-	return compacted, "已壓縮對話歷史。", true
+	return "已壓縮對話歷史。", true
 }
 
 // isCompactCommand reports whether input is the "/compact" command.
@@ -101,10 +95,10 @@ func isCompactCommand(input string) bool {
 // AfterChat updates sp.session with this turn's final messages (the loop's
 // final history, already compacted if HookAfterStep or a "/compact" command
 // fired), generates the Session Summary, then persists it.
-func (sp *SessionPlugin) AfterChat(ctx agent.Context, messages agent.Messages, result *agent.TextResult) {
-	sp.session.Messages = messages
-	sp.recordTurn(result)
+func (sp *SessionPlugin) AfterChat(ctx agent.Context, req *agent.TurnRequest, result *agent.TurnResult) {
+	sp.session.Messages = result.FinalMessages
 	sp.generateSummary(ctx)
+	sp.recordTurn(req, result)
 	if err := sp.store.Save(sp.session); err != nil {
 		slog.Warn("session save failed", "session", sp.session.ID, "error", err)
 	}
@@ -114,13 +108,13 @@ func (sp *SessionPlugin) AfterChat(ctx agent.Context, messages agent.Messages, r
 // assistant/tool round-trips) to the current page and persists it. Only the
 // turn's new messages are appended - the full history would duplicate what
 // the page already holds.
-func (sp *SessionPlugin) recordTurn(result *agent.TextResult) {
+func (sp *SessionPlugin) recordTurn(req *agent.TurnRequest, result *agent.TurnResult) {
 	if sp.currentPage == nil {
 		return
 	}
 	var turn agent.Messages
-	if sp.userMsg.Role == provider.RoleUser {
-		turn = append(turn, sp.userMsg)
+	if req.RequestMessage.Role == provider.RoleUser {
+		turn = append(turn, req.RequestMessage)
 	}
 	turn = append(turn, result.ResponseMessages...)
 	sp.currentPage.Messages = append(sp.currentPage.Messages, turn...)

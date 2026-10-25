@@ -3,6 +3,7 @@ package session
 import (
 	"log/slog"
 	"strings"
+	"time"
 
 	"github.com/kinabcd/loam/agent"
 	"github.com/zendev-sh/goai"
@@ -18,6 +19,13 @@ type SessionPlugin struct {
 	model   provider.LanguageModel
 	store   *Store
 	session *Session
+
+	// currentPage is the page this turn's messages are being appended to;
+	// it is reloaded in BuildMessages and finalized in compact().
+	currentPage *Page
+	// userMsg is this turn's user message, captured in BeforeChat so
+	// AfterChat can record it on the page.
+	userMsg provider.Message
 }
 
 // BuildMessages reloads sp.session by ID from the store before this turn's
@@ -30,7 +38,34 @@ func (sp *SessionPlugin) BuildMessages(ctx agent.Context, messages agent.Message
 		return messages
 	}
 	sp.session = sess
+	sp.loadCurrentPage()
 	return sess.Messages
+}
+
+// loadCurrentPage points sp.currentPage at the session's newest page,
+// creating the first page when the session has none yet. A load failure
+// falls back to a fresh page so recording never blocks the turn.
+func (sp *SessionPlugin) loadCurrentPage() {
+	if sp.session.LastPage == "" {
+		sp.currentPage = &Page{
+			SessionID: sp.session.ID,
+			ID:        NewPageID(),
+			CreatedAt: time.Now(),
+		}
+		return
+	}
+	p, err := sp.store.LoadPage(sp.session.ID, sp.session.LastPage)
+	if err != nil {
+		slog.Warn("page load failed, starting a fresh page", "session", sp.session.ID, "page", sp.session.LastPage, "error", err)
+		sp.currentPage = &Page{
+			SessionID:  sp.session.ID,
+			ID:         NewPageID(),
+			PrevPageID: sp.session.LastPage,
+			CreatedAt:  time.Now(),
+		}
+		return
+	}
+	sp.currentPage = p
 }
 
 // BeforeChat intercepts the "/compact" command: it compacts the history
@@ -38,6 +73,11 @@ func (sp *SessionPlugin) BuildMessages(ctx agent.Context, messages agent.Message
 // history, which Process persists as this turn's final history, so the next
 // turn starts from it. Any other input is passed through unchanged.
 func (sp *SessionPlugin) BeforeChat(ctx agent.Context, messages agent.Messages) (agent.Messages, string, bool) {
+	// The last message is this turn's user message (Process appends it
+	// before BeforeChat runs); remember it so AfterChat can record it.
+	if n := len(messages); n > 0 && messages[n-1].Role == provider.RoleUser {
+		sp.userMsg = messages[n-1]
+	}
 	if !isCompactCommand(messages.LastText()) {
 		return messages, "", false
 	}
@@ -63,9 +103,49 @@ func isCompactCommand(input string) bool {
 // fired), generates the Session Summary, then persists it.
 func (sp *SessionPlugin) AfterChat(ctx agent.Context, messages agent.Messages, result *agent.TextResult) {
 	sp.session.Messages = messages
+	sp.recordTurn(result)
 	sp.generateSummary(ctx)
 	if err := sp.store.Save(sp.session); err != nil {
 		slog.Warn("session save failed", "session", sp.session.ID, "error", err)
+	}
+}
+
+// recordTurn appends this turn's new messages (the user message plus the
+// assistant/tool round-trips) to the current page and persists it. Only the
+// turn's new messages are appended - the full history would duplicate what
+// the page already holds.
+func (sp *SessionPlugin) recordTurn(result *agent.TextResult) {
+	if sp.currentPage == nil {
+		return
+	}
+	var turn agent.Messages
+	if sp.userMsg.Role == provider.RoleUser {
+		turn = append(turn, sp.userMsg)
+	}
+	turn = append(turn, result.ResponseMessages...)
+	sp.currentPage.Messages = append(sp.currentPage.Messages, turn...)
+	sp.session.LastPage = sp.currentPage.ID
+	if err := sp.store.SavePage(sp.currentPage); err != nil {
+		slog.Warn("page save failed", "session", sp.session.ID, "page", sp.currentPage.ID, "error", err)
+	}
+}
+
+// finalizePage closes the current page and starts a fresh, empty one linked
+// to it. The compaction summary is not written to any page - it only lives
+// in the live Session.Messages for the model.
+func (sp *SessionPlugin) finalizePage() {
+	if sp.currentPage == nil {
+		return
+	}
+	sp.session.LastPage = sp.currentPage.ID
+	if err := sp.store.SavePage(sp.currentPage); err != nil {
+		slog.Warn("page save failed", "session", sp.session.ID, "page", sp.currentPage.ID, "error", err)
+	}
+	sp.currentPage = &Page{
+		SessionID:  sp.session.ID,
+		ID:         NewPageID(),
+		PrevPageID: sp.currentPage.ID,
+		CreatedAt:  time.Now(),
 	}
 }
 
@@ -110,6 +190,7 @@ func (sp *SessionPlugin) AfterStep(ctx agent.Context, info agent.AfterStepInfo) 
 // and everything after it are kept verbatim - the model is mid tool round
 // and must not lose the round-trip it is about to answer.
 func (sp *SessionPlugin) compact(ctx agent.Context, messages agent.Messages) (agent.Messages, error) {
+	sp.finalizePage()
 	ctx.EmitBeforeCompacting(messages)
 
 	// The real history usually ends on an assistant/tool turn. Without a

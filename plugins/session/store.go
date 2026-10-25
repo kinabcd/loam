@@ -53,6 +53,10 @@ func (st *Store) lastPath() string {
 	return filepath.Join(st.dir, "LAST")
 }
 
+func (st *Store) pagePath(sessionID, pageID string) string {
+	return filepath.Join(st.dir, sessionID, pageID+".json")
+}
+
 // Load reads the session with the given ID from disk. If no such session
 // file exists, a brand-new empty session using that exact ID is returned
 // (not an error) so that `-session <id>` can double as "create if missing".
@@ -95,6 +99,55 @@ func (st *Store) Save(sess *Session) error {
 		return err
 	}
 	return os.WriteFile(st.lastPath(), []byte(sess.ID), 0o644)
+}
+
+// LoadPage reads one page of a session from disk.
+func (st *Store) LoadPage(sessionID, pageID string) (*Page, error) {
+	data, err := os.ReadFile(st.pagePath(sessionID, pageID))
+	if err != nil {
+		return nil, err
+	}
+	var p Page
+	if err := json.Unmarshal(data, &p); err != nil {
+		return nil, err
+	}
+	return &p, nil
+}
+
+// SavePage writes one page to disk, creating the session's page directory
+// if missing.
+func (st *Store) SavePage(p *Page) error {
+	if err := os.MkdirAll(filepath.Join(st.dir, p.SessionID), 0o755); err != nil {
+		return err
+	}
+	data, err := json.MarshalIndent(p, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(st.pagePath(p.SessionID, p.ID), data, 0o644)
+}
+
+// Pages returns the session's pages in chronological order, following the
+// PrevPageID chain from Load(sessionID).LastPage back to the first page.
+// A session without a LastPage has no pages.
+func (st *Store) Pages(sessionID string) ([]*Page, error) {
+	sess, err := st.Load(sessionID)
+	if err != nil {
+		return nil, err
+	}
+	var pages []*Page
+	for id := sess.LastPage; id != ""; {
+		p, err := st.LoadPage(sessionID, id)
+		if err != nil {
+			return nil, err
+		}
+		pages = append(pages, p)
+		id = p.PrevPageID
+	}
+	for i, j := 0, len(pages)-1; i < j; i, j = i+1, j-1 {
+		pages[i], pages[j] = pages[j], pages[i]
+	}
+	return pages, nil
 }
 
 // List returns metadata for every session, newest first.

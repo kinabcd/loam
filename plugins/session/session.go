@@ -15,6 +15,8 @@ type Session struct {
 	UpdatedAt time.Time      `json:"updated_at"`
 	Summary   string         `json:"summary"`
 	Messages  agent.Messages `json:"messages"`
+	// LastPage is the ID of the newest page; empty when no page exists yet.
+	LastPage string `json:"last_page"`
 }
 
 // NewSessionID returns a fresh UUIDv7 session ID without touching disk;

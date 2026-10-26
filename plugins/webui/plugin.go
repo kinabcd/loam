@@ -150,8 +150,15 @@ func (p *Plugin) newStreamPlugin(ga *gateway.Agent) *agent.Plugin {
 				"is_error": result.IsError,
 			}})
 		},
-		// done is published from HookAfterChat (not HookAnswer) so the
-		// session store is persisted before the browser refreshes history.
+		// answer signals the model has finished responding; the browser
+		// stops the typing indicator here. done (HookAfterChat) still
+		// gates the history refresh so the session store is persisted
+		// first.
+		HookAnswer: func(ctx agent.Context, result *agent.TurnResult) {
+			id := sessionID(ctx)
+			p.hub.markAnswered(id)
+			p.hub.publish(id, sseEvent{Type: "answer", Data: map[string]any{}})
+		},
 		HookAfterChat: func(ctx agent.Context, req *agent.TurnRequest, result *agent.TurnResult) {
 			id := sessionID(ctx)
 			p.hub.clearTurn(id)

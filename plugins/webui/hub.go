@@ -18,8 +18,9 @@ type stepState struct {
 // turnState is the in-progress turn of one session, kept in memory so a
 // browser that (re)connects mid-turn can restore the view.
 type turnState struct {
-	User  string      `json:"user"`
-	Steps []stepState `json:"steps"`
+	User     string      `json:"user"`
+	Steps    []stepState `json:"steps"`
+	Answered bool        `json:"answered"`
 }
 
 // hub fans out SSE events to subscribers, keyed by session ID. All agents'
@@ -115,6 +116,16 @@ func (h *hub) finishTurnTool(sessionID, id, output string, isError bool) {
 				return
 			}
 		}
+	}
+}
+
+// markAnswered records that the model has finished answering the
+// in-progress turn.
+func (h *hub) markAnswered(sessionID string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if ts := h.turns[sessionID]; ts != nil {
+		ts.Answered = true
 	}
 }
 

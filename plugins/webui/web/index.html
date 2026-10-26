@@ -187,13 +187,12 @@
   }
   .load-older:hover { color: var(--text); border-color: var(--muted); }
   .streaming .bubble { border: 1px dashed var(--border); }
+  .step { display: flex; flex-direction: column; gap: 6px; }
   .typing {
-    display: inline-flex;
+    display: flex;
+    justify-content: center;
     align-items: center;
-    gap: 6px;
-    color: var(--muted);
-    font-size: 13px;
-    padding: 8px 2px;
+    height: 24px;
   }
   .typing .dots { display: inline-flex; gap: 3px; }
   .typing .dots i {
@@ -205,12 +204,6 @@
   .typing .dots i:nth-child(2) { animation-delay: 0.2s; }
   .typing .dots i:nth-child(3) { animation-delay: 0.4s; }
   @keyframes typing { 0%, 60%, 100% { opacity: 0.25; } 30% { opacity: 1; } }
-  .cursor::after {
-    content: "▍";
-    animation: blink 1s steps(1) infinite;
-    color: var(--accent);
-  }
-  @keyframes blink { 50% { opacity: 0; } }
 
   /* ---- composer ---- */
   #composer {
@@ -317,13 +310,9 @@
 
         <!-- streaming block: steps in order (step text, step tools, ...) -->
         <div class="msg assistant streaming" x-show="sending || streaming.steps.length">
-          <div class="typing" x-show="sending && !streaming.steps.length">
-            <span>正在回覆</span>
-            <span class="dots"><i></i><i></i><i></i></span>
-          </div>
           <template x-for="(s, i) in streaming.steps" :key="i">
-            <div>
-              <div class="bubble cursor" x-show="s.text" x-text="s.text"></div>
+            <div class="step">
+              <div class="bubble" x-show="s.text" x-text="s.text"></div>
               <div class="tools">
                 <template x-for="(t, j) in s.tools" :key="j">
                   <div>
@@ -348,6 +337,9 @@
         </div>
       </div>
 
+      <div class="typing">
+        <span class="dots" x-show="answering"><i></i><i></i><i></i></span>
+      </div>
       <div id="composer">
         <textarea x-ref="input" rows="1" placeholder="輸入訊息，Enter 發送（Shift+Enter 換行）"
                   x-model="input"
@@ -373,6 +365,7 @@ function app() {
     loadingOlder: false,
     input: '',
     sending: false,
+    answering: false,
     sse: null,
     sseLive: false,
     stick: true,
@@ -389,6 +382,7 @@ function app() {
       this.selectedSession = null;
       this.messages = [];
       this.sending = false;
+      this.answering = false;
       this.resetStreaming();
       const res = await fetch('/api/agents/' + encodeURIComponent(name));
       this.agentInfo = await res.json();
@@ -400,6 +394,7 @@ function app() {
       this.selectedSession = id;
       this.input = '';
       this.sending = false;
+      this.answering = false;
       this.resetStreaming();
       const res = await fetch(this.historyURL(agent, id, null));
       const data = await res.json();
@@ -462,6 +457,7 @@ function app() {
       if (!content || this.sending) return;
       this.input = '';
       this.sending = true;
+      this.answering = true;
       this.resetStreaming();
       // the user message shows up via the "message" SSE event (forwarded
       // from HookBeforeChat); refreshHistory replaces it with the recorded
@@ -478,6 +474,7 @@ function app() {
       }
       if (!res || !res.ok) {
         this.sending = false;
+        this.answering = false;
         this.input = content;
       }
     },
@@ -503,6 +500,7 @@ function app() {
         // restore the user message, streamed text, and tool calls
         const d = JSON.parse(e.data);
         this.sending = true;
+        this.answering = !d.answered;
         this.streaming = { steps: (d.steps || []).map(s => ({
           text: s.text,
           tools: (s.tools || []).map(t => ({ ...t, open: false })),
@@ -534,12 +532,19 @@ function app() {
         // a message entered this session (from this or another browser);
         // show it now and let the done refresh replace it
         this.sending = true;
+        this.answering = true;
         this.messages.push({ role: 'user', text: d.content });
         this.stick = true;
         this.$nextTick(() => this.scrollToBottom(true));
       });
+      es.addEventListener('answer', () => {
+        // the model has finished responding; stop the typing indicator
+        // (the streaming block stays until done refreshes history)
+        this.answering = false;
+      });
       es.addEventListener('done', () => {
         this.sending = false;
+        this.answering = false;
         // removing the streaming block shrinks the content and fires a scroll
         // event that can clear stick before the refresh lands; pass the
         // pre-done stick state so a pinned view is force-scrolled back

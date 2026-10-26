@@ -171,13 +171,7 @@ func (a *Agent) Dispatch(ctx context.Context, msg InboundMessage) {
 	defer lock.Unlock()
 
 	ctx = WithChannelContext(ctx, msg.ChannelName, msg.Target)
-
-	if out, skip := a.Plugins.HookInboundMessage(ctx, a, &msg); skip {
-		if err := ch.Send(ctx, msg.Target, OutboundMessage{Content: []StepMessage{{Text: out}}}); err != nil {
-			slog.Warn("gateway: failed to send plugin reply", "agent", a.Name, "error", err)
-		}
-		return
-	}
+	a.Plugins.HookInboundMessage(ctx, a, &msg)
 
 	var sessionID string
 	if msg.ChannelName == "" {

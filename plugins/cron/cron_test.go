@@ -171,25 +171,23 @@ func newTestCronPlugin(t *testing.T) (*Plugin, *CronStore) {
 	return p, cs
 }
 
-func TestHookInboundMessagePassesThroughNonCron(t *testing.T) {
+func TestCronCommandPassesThroughNonCron(t *testing.T) {
 	p, _ := newTestCronPlugin(t)
-	ga := &gateway.Agent{Name: "test", LoamPath: t.TempDir()}
 
-	out, skip := p.hookInboundMessage(context.Background(), ga, &gateway.InboundMessage{Content: "hello"})
-	if skip {
-		t.Fatalf("expected non-/cron message to pass through, got %q", out)
+	// "hello" is not a /cron command.
+	if _, skip := p.handleCronCommand(context.Background(), nil, "hello"); skip {
+		t.Fatal("expected non-/cron message to pass through")
 	}
 	// /cronfoo is not a /cron command either.
-	if _, skip := p.hookInboundMessage(context.Background(), ga, &gateway.InboundMessage{Content: "/cronfoo bar"}); skip {
+	if _, skip := p.handleCronCommand(context.Background(), nil, "/cronfoo bar"); skip {
 		t.Fatal("expected /cronfoo to pass through")
 	}
 }
 
-func TestHookInboundMessageList(t *testing.T) {
+func TestCronCommandList(t *testing.T) {
 	p, cs := newTestCronPlugin(t)
-	ga := &gateway.Agent{Name: "test", LoamPath: t.TempDir()}
 
-	out, skip := p.hookInboundMessage(context.Background(), ga, &gateway.InboundMessage{Content: "/cron list"})
+	out, skip := p.handleCronCommand(context.Background(), cs, "/cron list")
 	if !skip {
 		t.Fatal("expected /cron list to be intercepted")
 	}
@@ -200,18 +198,17 @@ func TestHookInboundMessageList(t *testing.T) {
 	if _, err := cs.Add("* * * * *", "p", "c", "t"); err != nil {
 		t.Fatal(err)
 	}
-	out, _ = p.hookInboundMessage(context.Background(), ga, &gateway.InboundMessage{Content: "/cron list"})
+	out, _ = p.handleCronCommand(context.Background(), cs, "/cron list")
 	if !strings.Contains(out, "schedule=") || !strings.Contains(out, "prompt=") {
 		t.Fatalf("unexpected list output: %q", out)
 	}
 }
 
-func TestHookInboundMessageAddAndDel(t *testing.T) {
+func TestCronCommandAddAndDel(t *testing.T) {
 	p, cs := newTestCronPlugin(t)
-	ga := &gateway.Agent{Name: "test", LoamPath: t.TempDir()}
 	ctx := gateway.WithChannelContext(context.Background(), "telegram-main", "42")
 
-	out, skip := p.hookInboundMessage(ctx, ga, &gateway.InboundMessage{Content: "/cron add 0 9 * * * remind me to stretch"})
+	out, skip := p.handleCronCommand(ctx, cs, "/cron add 0 9 * * * remind me to stretch")
 	if !skip {
 		t.Fatal("expected /cron add to be intercepted")
 	}
@@ -229,7 +226,7 @@ func TestHookInboundMessageAddAndDel(t *testing.T) {
 		t.Fatalf("unexpected prompt: %q", jobs[0].Prompt)
 	}
 
-	out, _ = p.hookInboundMessage(ctx, ga, &gateway.InboundMessage{Content: "/cron del " + jobs[0].ID})
+	out, _ = p.handleCronCommand(ctx, cs, "/cron del "+jobs[0].ID)
 	if !strings.Contains(out, "Deleted cron job") {
 		t.Fatalf("unexpected del output: %q", out)
 	}
@@ -238,28 +235,27 @@ func TestHookInboundMessageAddAndDel(t *testing.T) {
 	}
 }
 
-func TestHookInboundMessageAddErrors(t *testing.T) {
+func TestCronCommandAddErrors(t *testing.T) {
 	p, cs := newTestCronPlugin(t)
-	ga := &gateway.Agent{Name: "test", LoamPath: t.TempDir()}
 	ctx := gateway.WithChannelContext(context.Background(), "c", "t")
 
 	// Missing schedule/prompt (fewer than 5 schedule fields).
-	out, _ := p.hookInboundMessage(ctx, ga, &gateway.InboundMessage{Content: "/cron add"})
+	out, _ := p.handleCronCommand(ctx, cs, "/cron add")
 	if !strings.Contains(out, "Usage") {
 		t.Fatalf("expected usage hint, got %q", out)
 	}
 	// Invalid schedule.
-	out, _ = p.hookInboundMessage(ctx, ga, &gateway.InboundMessage{Content: "/cron add not a schedule here do it"})
+	out, _ = p.handleCronCommand(ctx, cs, "/cron add not a schedule here do it")
 	if !strings.Contains(out, "invalid cron schedule") {
 		t.Fatalf("expected invalid schedule error, got %q", out)
 	}
 	// Unknown subcommand.
-	out, _ = p.hookInboundMessage(ctx, ga, &gateway.InboundMessage{Content: "/cron frobnicate"})
+	out, _ = p.handleCronCommand(ctx, cs, "/cron frobnicate")
 	if !strings.Contains(out, "Unknown /cron subcommand") {
 		t.Fatalf("expected unknown subcommand error, got %q", out)
 	}
 	// Deleting a nonexistent id.
-	out, _ = p.hookInboundMessage(ctx, ga, &gateway.InboundMessage{Content: "/cron del nope"})
+	out, _ = p.handleCronCommand(ctx, cs, "/cron del nope")
 	if !strings.Contains(out, "no cron job with id") {
 		t.Fatalf("expected delete error, got %q", out)
 	}

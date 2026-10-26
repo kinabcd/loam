@@ -80,6 +80,24 @@ func TestSessionRouterSetSessionOverrides(t *testing.T) {
 	}
 }
 
+func TestSessionRouterRejectsEmptyChannel(t *testing.T) {
+	_, dir := newTestStore(t)
+	sr, err := NewSessionRouter(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := sr.EnsureSession("", "sess-1"); err == nil {
+		t.Fatal("expected EnsureSession to reject an empty channel")
+	}
+	if err := sr.SetSession("", "sess-1", "sess-2"); err == nil {
+		t.Fatal("expected SetSession to reject an empty channel")
+	}
+	if _, ok := sr.Lookup("", "sess-1"); ok {
+		t.Fatal("expected no mapping to be created")
+	}
+}
+
 func TestSessionRouterPersistsAcrossInstances(t *testing.T) {
 	_, dir := newTestStore(t)
 	sr, err := NewSessionRouter(dir)

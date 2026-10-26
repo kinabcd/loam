@@ -8,30 +8,48 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kinabcd/loam/agent"
 	"github.com/kinabcd/loam/gateway"
 	"github.com/kinabcd/loam/plugins/session"
 )
 
 // NewPlugin returns a gateway.Plugin that intercepts /session commands and
-// answers them directly, skipping the agent.
+// answers them directly, skipping the model call.
 func NewPlugin() *gateway.Plugin {
 	return &gateway.Plugin{
-		HookInboundMessage: hookInboundMessage,
+		HookSessionAgentBuilt: func(ga *gateway.Agent, ag *agent.Agent) {
+			ag.Plugins = append(ag.Plugins, newAgentPlugin(ga))
+		},
 	}
 }
 
-// hookInboundMessage handles /session, /session new and /session <id>.
-func hookInboundMessage(ctx context.Context, ga *gateway.Agent, msg *gateway.InboundMessage) (string, bool) {
-	fields := strings.Fields(msg.Content)
+// newAgentPlugin exposes the /session command as a HookBeforeChat on the
+// per-session agent.
+func newAgentPlugin(ga *gateway.Agent) *agent.Plugin {
+	return &agent.Plugin{
+		HookBeforeChat: func(ctx agent.Context, req *agent.TurnRequest) (string, bool) {
+			return handleSessionCommand(ctx, ga, req.Text())
+		},
+	}
+}
+
+// handleSessionCommand handles /session, /session new and /session <id>.
+// The channel/target come from the channel context in ctx.
+func handleSessionCommand(ctx context.Context, ga *gateway.Agent, input string) (string, bool) {
+	channel, target, ok := gateway.ChannelContextFrom(ctx)
+	if !ok {
+		return "", false
+	}
+	fields := strings.Fields(input)
 	if len(fields) == 0 || fields[0] != "/session" {
 		return "", false
 	}
 	switch {
 	case len(fields) == 1:
-		return statusAndList(ga, msg.ChannelName, msg.Target), true
+		return statusAndList(ga, channel, target), true
 	case len(fields) == 2 && fields[1] == "new":
 		sessionID := session.NewSessionID()
-		if err := ga.Sessions.SetSession(msg.ChannelName, msg.Target, sessionID); err != nil {
+		if err := ga.Sessions.SetSession(channel, target, sessionID); err != nil {
 			return "error: " + err.Error(), true
 		}
 		return "Switched to new session " + sessionID, true
@@ -40,7 +58,7 @@ func hookInboundMessage(ctx context.Context, ga *gateway.Agent, msg *gateway.Inb
 		if _, err := ga.Store.Load(id); err != nil {
 			return "error: " + err.Error(), true
 		}
-		if err := ga.Sessions.SetSession(msg.ChannelName, msg.Target, id); err != nil {
+		if err := ga.Sessions.SetSession(channel, target, id); err != nil {
 			return "error: " + err.Error(), true
 		}
 		return "Switched to session " + id, true

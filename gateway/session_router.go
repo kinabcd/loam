@@ -56,8 +56,12 @@ func (sr *SessionRouter) Lookup(channel, target string) (sessionID string, ok bo
 
 // EnsureSession returns the session ID for (channel, target), creating and
 // persisting a brand-new one (and the mapping entry) on first contact. It
-// never touches the session files themselves.
+// never touches the session files themselves. Only channel-bound chats
+// (non-empty channel) can be mapped.
 func (sr *SessionRouter) EnsureSession(channel, target string) (string, error) {
+	if channel == "" {
+		return "", fmt.Errorf("gateway: cannot map a session for an empty channel")
+	}
 	sr.mu.Lock()
 	defer sr.mu.Unlock()
 
@@ -74,8 +78,11 @@ func (sr *SessionRouter) EnsureSession(channel, target string) (string, error) {
 }
 
 // SetSession points (channel, target) at sessionID, overwriting any existing
-// mapping.
+// mapping. Only channel-bound chats (non-empty channel) can be mapped.
 func (sr *SessionRouter) SetSession(channel, target, sessionID string) error {
+	if channel == "" {
+		return fmt.Errorf("gateway: cannot map a session for an empty channel")
+	}
 	sr.mu.Lock()
 	defer sr.mu.Unlock()
 	sr.byKey[sessionRouterKey(channel, target)] = sessionID

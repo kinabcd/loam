@@ -124,29 +124,6 @@ func TestPluginHookSessionAgentBuiltFires(t *testing.T) {
 	}
 }
 
-func TestPluginHookInboundMessageSkipsAgent(t *testing.T) {
-	ga := newTestGatewayAgent(t, &fakeModel{reply: "should not be called"})
-	out := &syncBuffer{}
-	ch := newFakeConsoleChannel("test", "tester", strings.NewReader(""), out)
-	ga.channelsByName = map[string]Channel{"test": ch}
-	ga.Plugins = Plugins{&Plugin{
-		HookInboundMessage: func(ctx context.Context, g *Agent, msg *InboundMessage) (string, bool) {
-			return "blocked by plugin", true
-		},
-	}}
-
-	if err := ga.Start(context.Background()); err != nil {
-		t.Fatalf("Start: %v", err)
-	}
-
-	ch.Inject(InboundMessage{ChannelName: "test", Sender: "tester", Target: "tester", Content: "hi"})
-
-	waitFor(t, 2*time.Second, func() bool { return strings.Contains(out.String(), "blocked by plugin") })
-	if strings.Contains(out.String(), "should not be called") {
-		t.Fatal("agent was invoked even though the plugin skipped the message")
-	}
-}
-
 func TestPluginHookInboundMessageMutatesMessage(t *testing.T) {
 	model := &fakeModel{reply: "echo: " + "rewritten"}
 	ga := newTestGatewayAgent(t, model)
@@ -154,9 +131,8 @@ func TestPluginHookInboundMessageMutatesMessage(t *testing.T) {
 	ch := newFakeConsoleChannel("test", "tester", strings.NewReader(""), out)
 	ga.channelsByName = map[string]Channel{"test": ch}
 	ga.Plugins = Plugins{&Plugin{
-		HookInboundMessage: func(ctx context.Context, g *Agent, msg *InboundMessage) (string, bool) {
+		HookInboundMessage: func(ctx context.Context, g *Agent, msg *InboundMessage) {
 			msg.Content = "rewritten"
-			return "", false
 		},
 	}}
 

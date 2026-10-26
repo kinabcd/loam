@@ -27,7 +27,6 @@ func NewPlugin() *gateway.Plugin {
 	p := &Plugin{stores: make(map[string]*CronStore)}
 	return &gateway.Plugin{
 		HookAgentStart:        p.hookAgentStart,
-		HookInboundMessage:    p.hookInboundMessage,
 		HookSessionAgentBuilt: p.hookSessionAgentBuilt,
 	}
 }
@@ -58,29 +57,15 @@ func (p *Plugin) hookAgentStart(ctx context.Context, ga *gateway.Agent) {
 	go NewScheduler(ga, cs, defaultInterval).Run(ctx)
 }
 
-// hookInboundMessage intercepts /cron commands and answers them directly,
-// skipping the agent.
-func (p *Plugin) hookInboundMessage(ctx context.Context, ga *gateway.Agent, msg *gateway.InboundMessage) (string, bool) {
-	fields := strings.Fields(msg.Content)
-	if len(fields) == 0 || fields[0] != "/cron" {
-		return "", false
-	}
-	cs := p.storeFor(ga)
-	if cs == nil {
-		return "cron: failed to load cron store", true
-	}
-	return p.handleCronCommand(ctx, cs, fields), true
-}
-
 func (p *Plugin) hookSessionAgentBuilt(ga *gateway.Agent, ag *agent.Agent) {
 	cs := p.storeFor(ga)
 	if cs == nil {
 		return
 	}
-	ag.Plugins = append(ag.Plugins, newAgentPlugin(cs))
+	ag.Plugins = append(ag.Plugins, p.newAgentPlugin(cs))
 }
 
-func (p *Plugin) handleCronCommand(ctx context.Context, cs *CronStore, fields []string) string {
+func (p *Plugin) dispatchCronCommand(ctx context.Context, cs *CronStore, fields []string) string {
 	if len(fields) < 2 {
 		return "Usage: /cron list | /cron add <schedule> <prompt> | /cron del <id>"
 	}
@@ -135,14 +120,28 @@ func listJobs(cs *CronStore) string {
 	return b.String()
 }
 
-// newAgentPlugin exposes the cron tools backed by store, scoped to the whole
-// agent (not per channel/chat); cron_add always binds to the current chat.
-func newAgentPlugin(store *CronStore) *agent.Plugin {
+// newAgentPlugin exposes the cron tools and the /cron command, scoped to the
+// whole agent (not per channel/chat); cron_add always binds to the current
+// chat.
+func (p *Plugin) newAgentPlugin(store *CronStore) *agent.Plugin {
 	return &agent.Plugin{
 		Tools: func() []agent.Tool {
 			return []agent.Tool{newCronAddTool(store), newCronDeleteTool(store), newCronListTool(store)}
 		},
+		HookBeforeChat: func(ctx agent.Context, req *agent.TurnRequest) (string, bool) {
+			return p.handleCronCommand(ctx, store, req.Text())
+		},
 	}
+}
+
+// handleCronCommand intercepts /cron commands and answers them directly,
+// skipping the model call. Non-/cron input is passed through unchanged.
+func (p *Plugin) handleCronCommand(ctx context.Context, cs *CronStore, input string) (string, bool) {
+	fields := strings.Fields(input)
+	if len(fields) == 0 || fields[0] != "/cron" {
+		return "", false
+	}
+	return p.dispatchCronCommand(ctx, cs, fields), true
 }
 
 type cronAddInput struct {

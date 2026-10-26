@@ -34,12 +34,10 @@ func newTestAgent(t *testing.T) *gateway.Agent {
 
 func TestSessionCommandStatusAndSwitch(t *testing.T) {
 	ga := newTestAgent(t)
-	ctx := context.Background()
-	msg := &gateway.InboundMessage{ChannelName: "test", Sender: "u", Target: "u"}
+	ctx := gateway.WithChannelContext(context.Background(), "test", "u")
 
 	// No session yet for this chat.
-	msg.Content = "/session"
-	out, skip := hookInboundMessage(ctx, ga, msg)
+	out, skip := handleSessionCommand(ctx, ga, "/session")
 	if !skip {
 		t.Fatal("expected /session to be handled")
 	}
@@ -57,8 +55,7 @@ func TestSessionCommandStatusAndSwitch(t *testing.T) {
 	}
 
 	// /session new switches to a different session.
-	msg.Content = "/session new"
-	out, skip = hookInboundMessage(ctx, ga, msg)
+	out, skip = handleSessionCommand(ctx, ga, "/session new")
 	if !skip || !strings.Contains(out, "Switched to new session") {
 		t.Fatalf("expected 'Switched to new session', got %q (skip=%v)", out, skip)
 	}
@@ -68,8 +65,7 @@ func TestSessionCommandStatusAndSwitch(t *testing.T) {
 	}
 
 	// /session <id> switches back.
-	msg.Content = "/session " + firstID
-	out, skip = hookInboundMessage(ctx, ga, msg)
+	out, skip = handleSessionCommand(ctx, ga, "/session "+firstID)
 	if !skip || !strings.Contains(out, "Switched to session "+firstID) {
 		t.Fatalf("expected 'Switched to session %s', got %q (skip=%v)", firstID, out, skip)
 	}
@@ -81,8 +77,8 @@ func TestSessionCommandStatusAndSwitch(t *testing.T) {
 
 func TestSessionCommandIgnoresOtherMessages(t *testing.T) {
 	ga := newTestAgent(t)
-	msg := &gateway.InboundMessage{ChannelName: "test", Sender: "u", Target: "u", Content: "hello"}
-	if _, skip := hookInboundMessage(context.Background(), ga, msg); skip {
+	ctx := gateway.WithChannelContext(context.Background(), "test", "u")
+	if _, skip := handleSessionCommand(ctx, ga, "hello"); skip {
 		t.Fatal("expected non-/session messages to pass through")
 	}
 }

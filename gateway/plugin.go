@@ -36,9 +36,8 @@ type Plugin struct {
 
 	// HookInboundMessage runs for every inbound message, in Agent.Dispatch,
 	// after the conversation lock is taken and before the message reaches the
-	// agent. A plugin may mutate *msg in place and return skip=true to
-	// short-circuit (e.g. the session-command plugin answers /session here).
-	HookInboundMessage func(ctx context.Context, ga *Agent, msg *InboundMessage) (outMessage string, skip bool)
+	// agent. A plugin may mutate *msg in place.
+	HookInboundMessage func(ctx context.Context, ga *Agent, msg *InboundMessage)
 
 	// HookSessionAgentBuilt runs every time a fresh *agent.Agent is built
 	// for a session (Agent.newAgent), just before it is returned. ga is
@@ -77,18 +76,13 @@ func (ps Plugins) HookAgentStart(ctx context.Context, ga *Agent) {
 }
 
 // HookInboundMessage passes the same *InboundMessage through every plugin in
-// order so plugins can mutate it. It stops at the first plugin that returns
-// skip=true and reports that plugin's outMessage; otherwise skip=false.
-func (ps Plugins) HookInboundMessage(ctx context.Context, ga *Agent, msg *InboundMessage) (outMessage string, skip bool) {
+// order so plugins can mutate it.
+func (ps Plugins) HookInboundMessage(ctx context.Context, ga *Agent, msg *InboundMessage) {
 	for _, p := range ps {
-		if p.HookInboundMessage == nil {
-			continue
-		}
-		if out, skip := p.HookInboundMessage(ctx, ga, msg); skip {
-			return out, true
+		if p.HookInboundMessage != nil {
+			p.HookInboundMessage(ctx, ga, msg)
 		}
 	}
-	return "", false
 }
 
 func (ps Plugins) HookSessionAgentBuilt(ga *Agent, ag *agent.Agent) {

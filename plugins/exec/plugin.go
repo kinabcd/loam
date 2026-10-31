@@ -3,7 +3,6 @@ package exec
 import (
 	"bytes"
 	"context"
-	"encoding/xml"
 	"errors"
 	"flag"
 	"fmt"
@@ -12,6 +11,7 @@ import (
 	"runtime"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/kinabcd/loam/agent"
 )
@@ -59,18 +59,25 @@ func parseExecCommand(input string) (command, workingDir string, timeout int, ok
 	return strings.Join(fs.Args(), " "), workingDir, timeout, true
 }
 
+// maxOutputBytes is the max number of bytes kept for stdout/stderr.
+const maxOutputBytes = 10000
+
 type execInput struct {
 	Command    string `json:"command" jsonschema:"description=The shell command to execute"`
 	WorkingDir string `json:"working_dir,omitempty" jsonschema:"description=Optional working directory for the command"`
 	Timeout    int    `json:"timeout,omitempty" jsonschema:"description=Optional timeout in seconds for the command execution (default 300)"`
 }
 
+// execResult holds the result of an exec run. Stdout/Stderr are truncated;
+// StdoutBytes/StderrBytes are the full byte counts before truncation.
 type execResult struct {
-	XMLName  xml.Name `xml:"result"`
-	ExitCode int      `xml:"exit_code,attr"`
-	Error    string   `xml:"error,omitempty"`
-	Stdout   string   `xml:"stdout,omitempty"`
-	Stderr   string   `xml:"stderr,omitempty"`
+	ExitCode    int
+	Error       string
+	Stdout      string
+	Stderr      string
+	StdoutBytes int
+	StderrBytes int
+	Duration    time.Duration
 }
 
 func newExecTool(workingDir string) agent.Tool {
@@ -79,9 +86,7 @@ func newExecTool(workingDir string) agent.Tool {
 			if in.Command == "" {
 				return "", fmt.Errorf("command is required")
 			}
-			ret := runCommand(ctx, in.Command, in.WorkingDir, in.Timeout, workingDir)
-			out, _ := xml.Marshal(ret)
-			return string(out), nil
+			return formatRaw(runCommand(ctx, in.Command, in.WorkingDir, in.Timeout, workingDir)), nil
 		})
 	tool.ResolveInput = agent.ResolveInputThen("exec", func(ctx context.Context, in execInput) (string, error) {
 		return in.Command, nil
@@ -115,10 +120,14 @@ func runCommand(ctx context.Context, command, dir string, timeoutSeconds int, de
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 
+	start := time.Now()
 	err := cmd.Run()
 	ret := execResult{
-		Stdout: truncate(stdout.String(), 10000),
-		Stderr: truncate(stderr.String(), 10000),
+		Stdout:      truncate(stdout.String(), maxOutputBytes),
+		Stderr:      truncate(stderr.String(), maxOutputBytes),
+		StdoutBytes: stdout.Len(),
+		StderrBytes: stderr.Len(),
+		Duration:    time.Since(start),
 	}
 
 	var exitErr *exec.ExitError
@@ -129,40 +138,47 @@ func runCommand(ctx context.Context, command, dir string, timeoutSeconds int, de
 		ret.ExitCode = -1
 	}
 	if cmdCtx.Err() == context.DeadlineExceeded {
-		ret.Error = fmt.Sprintf("Command timed out after %v", timeout)
+		ret.Error = fmt.Sprintf("Command timed out after %ds", timeoutSeconds)
 	}
 	return ret
 }
 
-// formatRaw renders an execResult as plain text for direct user output.
+// formatRaw renders an execResult as plain text, shared by the /exec
+// command and the exec tool.
 func formatRaw(ret execResult) string {
 	var b strings.Builder
-	if ret.ExitCode != 0 {
-		fmt.Fprintf(&b, "exit code: %d\n", ret.ExitCode)
-	}
+	fmt.Fprintf(&b, "exit: %d (%.2fs)\n", ret.ExitCode, ret.Duration.Seconds())
 	if ret.Error != "" {
 		fmt.Fprintf(&b, "error: %s\n", ret.Error)
 	}
-	if ret.Stdout != "" {
-		b.WriteString(ret.Stdout)
-	}
-	if ret.Stderr != "" {
-		if b.Len() > 0 {
-			b.WriteString("\n")
-		}
-		b.WriteString(ret.Stderr)
-	}
-	if b.Len() == 0 {
-		return "(no output)"
-	}
+	writeSection(&b, "stdout", ret.Stdout, ret.StdoutBytes)
+	writeSection(&b, "stderr", ret.Stderr, ret.StderrBytes)
 	return b.String()
 }
 
-// truncate shortens s to at most n runes, appending a marker when cut.
+func writeSection(b *strings.Builder, name, content string, totalBytes int) {
+	fmt.Fprintf(b, "─── %s (%d B) ───\n", name, totalBytes)
+	if content == "" {
+		b.WriteString("(no output)\n")
+		return
+	}
+	b.WriteString(content)
+	if !strings.HasSuffix(content, "\n") {
+		b.WriteString("\n")
+	}
+	if totalBytes > len(content) {
+		fmt.Fprintf(b, "[... truncated: showing 1~%d of %d bytes]\n", len(content), totalBytes)
+	}
+}
+
+// truncate shortens s to at most n bytes without splitting a UTF-8 rune;
+// the omitted byte count is reported by formatRaw's truncation marker.
 func truncate(s string, n int) string {
-	r := []rune(s)
-	if len(r) <= n {
+	if len(s) <= n {
 		return s
 	}
-	return string(r[:n]) + "...[truncated]"
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
 }

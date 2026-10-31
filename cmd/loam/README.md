@@ -59,7 +59,7 @@ gateway 的設定格式、channel plugin、session 對應等詳見 `gateway/READ
         { "id": "toolu_01", "name": "exec", "input": { "command": "ls" } }
       ],
       "tool_results": [
-        { "tool_call_id": "toolu_01", "name": "exec", "output": "<result exit_code=\"0\">...</result>", "is_error": false }
+        { "tool_call_id": "toolu_01", "name": "exec", "output": "exit: 0 (0.42s)\n─── stdout (512 B) ───\n...", "is_error": false }
       ],
       "usage": {
         "input_tokens": 120, "output_tokens": 30, "total_tokens": 150,

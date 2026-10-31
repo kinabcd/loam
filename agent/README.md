@@ -283,7 +283,7 @@ agent plugin 各自是 `plugins/` 下的獨立套件，皆提供 `NewPlugin(...)
 | `soul` | `plugins/soul/` | 讀 `<loam_path>/SOUL.md`，作為 `Prompt()` 內容 |
 | `skills` | `plugins/skills/` | 掃描 `<loam_path>/skills` 與 `<workspace>/.agents/skills` 的技能清單，作為 `Prompt()` 內容；同名技能以 `.agents/skills` 為準 |
 | `memory` | `plugins/memory/` | 長期記憶＋每日筆記；`Prompt()` 併入 system prompt，`AfterChat` 視需要另開一次性子 Agent 整理寫入記憶檔 |
-| `exec` | `plugins/exec/` | `exec`（shell 執行，預設 5 分鐘 timeout，輸出 XML 包裝並截斷） |
+| `exec` | `plugins/exec/` | `exec`（shell 執行，預設 5 分鐘 timeout，輸出純文字並截斷） |
 | `fs` | `plugins/fs/` | `read`／`write`／`edit` 檔案工具 |
 | `session` | `plugins/session/` | session 持久化：載入／存檔、compaction、Session Summary |
 

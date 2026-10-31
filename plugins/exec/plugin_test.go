@@ -2,8 +2,10 @@ package exec
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/zendev-sh/goai/provider"
 
@@ -39,6 +41,55 @@ func TestParseExecCommand(t *testing.T) {
 	}
 }
 
+func TestFormatRaw(t *testing.T) {
+	stdout := "A & B <C> \"D\" 5>3\nhttps://a.b/c?x=1&y=2\n"
+	got := formatRaw(execResult{
+		ExitCode:    0,
+		Stdout:      stdout,
+		StdoutBytes: len(stdout),
+		Duration:    420 * time.Millisecond,
+	})
+	want := "exit: 0 (0.42s)\n" +
+		fmt.Sprintf("─── stdout (%d B) ───\n", len(stdout)) +
+		stdout +
+		"─── stderr (0 B) ───\n" +
+		"(no output)\n"
+	if got != want {
+		t.Errorf("formatRaw = %q, want %q", got, want)
+	}
+
+	got = formatRaw(execResult{
+		ExitCode:    124,
+		Error:       "Command timed out after 15s",
+		Stdout:      strings.Repeat("a", maxOutputBytes),
+		StdoutBytes: 128431,
+		Duration:    15 * time.Second,
+	})
+	want = "exit: 124 (15.00s)\n" +
+		"error: Command timed out after 15s\n" +
+		"─── stdout (128431 B) ───\n" +
+		strings.Repeat("a", maxOutputBytes) + "\n" +
+		"[... truncated: showing 1~10000 of 128431 bytes]\n" +
+		"─── stderr (0 B) ───\n" +
+		"(no output)\n"
+	if got != want {
+		t.Errorf("formatRaw = %q, want %q", got, want)
+	}
+}
+
+func TestTruncate(t *testing.T) {
+	if got := truncate("abc", 5); got != "abc" {
+		t.Errorf("truncate short = %q", got)
+	}
+	if got := truncate(strings.Repeat("a", 10), 4); got != "aaaa" {
+		t.Errorf("truncate long = %q", got)
+	}
+	// must not split a UTF-8 rune
+	if got := truncate("aé", 2); got != "a" {
+		t.Errorf("truncate utf8 = %q", got)
+	}
+}
+
 func TestHookBeforeChat(t *testing.T) {
 	p := NewPlugin(t.TempDir())
 	ctx := agent.NewContext(context.Background())
@@ -54,7 +105,7 @@ func TestHookBeforeChat(t *testing.T) {
 		{"exec with working dir", "/exec -wd /tmp pwd", "/tmp", true},
 		{"exec with timeout", "/exec -t 5 echo ok", "ok", true},
 		{"exec without command shows usage", "/exec", "usage: /exec [-wd <path>] [-t <sec>] cmd", true},
-		{"non-zero exit code", "/exec sh -c 'exit 3'", "exit code: 3", true},
+		{"non-zero exit code", "/exec sh -c 'exit 3'", "exit: 3", true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

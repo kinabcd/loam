@@ -65,6 +65,18 @@ plugins/webui/
   server.go     // REST + SSE handlers、renderMessages
   embed.go      // go:embed web/*
   web/
-    index.html  // 前端（Alpine.js）
+    index.html  // 頁面結構（Alpine.js）
+    style.css   // 樣式
+    app.js      // 前端邏輯
     alpine.min.js // 內嵌的 Alpine.js（不使用 CDN）
+    marked.min.js // 內嵌的 marked（Markdown 解析）
+    purify.min.js // 內嵌的 DOMPurify（HTML 消毒）
 ```
+
+第三方檔案皆為原樣複製，不使用 CDN：
+
+| 檔案 | 版本 | 來源 |
+|------|------|------|
+| `alpine.min.js` | 3.17.5（npm 套件的 `dist/cdn.min.js`） | https://github.com/alpinejs/alpine |
+| `marked.min.js` | 18.1.2（npm 套件的 `lib/marked.umd.js`） | https://github.com/markedjs/marked |
+| `purify.min.js` | 3.4.17（npm 套件的 `dist/purify.min.js`） | https://github.com/cure53/DOMPurify |

@@ -9,7 +9,6 @@ type Session struct {
     ID        string         // UUIDv7
     CreatedAt time.Time
     UpdatedAt time.Time
-    Summary   string         // 一句話摘要，每輪對話結束後自動生成
     Messages  agent.Messages // 完整對話歷史
 }
 ```
@@ -17,6 +16,8 @@ type Session struct {
 ### 持久化格式
 
 每個 session 存成 `<loam_path>/sessions/<uuid>.json`。
+
+摘要獨立存成 `<loam_path>/sessions/<uuid>/summary.txt`（純文字一行），不放在 session 的 JSON 裡。
 
 「最後使用的 session」記錄在 `<loam_path>/sessions/LAST`（一行 UUID），`-c` 讀取此檔案。
 
@@ -28,6 +29,9 @@ func (s *Store) Load(id string) (*Session, error)
 func (s *Store) LastID() (string, error)
 func (s *Store) Save(sess *Session) error
 func (s *Store) List() ([]SessionMeta, error)
+func (s *Store) Summary(sessionID string) string
+func (s *Store) SetSummary(sessionID, summary string) error
+func (s *Store) Delete(sessionID string) error
 func (s *Store) NewPlugin(sessionID string, model provider.LanguageModel) *agent.Plugin
 ```
 
@@ -38,7 +42,8 @@ func (s *Store) NewPlugin(sessionID string, model provider.LanguageModel) *agent
 
 掛進 `agent.Process` 的 plugin，負責：
 
+- **建立**：`HookBeforeChat` 時若 session 尚未存檔，先存一個空的 session，讓列表在第一輪對話進行中就能看到它。
 - **持久化**：每輪對話結束後把 loop 的最終歷史（若觸發過壓縮，即壓縮後的歷史）存回磁碟。
-- **Summary**：每輪結束後自動產生一句話摘要（≤20 字），存入 `Session.Summary`，供 `-r` 列出 session 時顯示。
+- **Summary**：每輪結束後若 session 還沒有摘要，自動產生一句話摘要（≤20 字）存入 `summary.txt`，供 `-r` 列出 session 時顯示。已有摘要（包含使用者手動修改過的）不會被覆寫；用 `SetSummary` 設成空字串則會在下一輪重新產生。
 - **壓縮**：在 `HookAfterStep` 中，當 agent 回報 `HighContextUsage` 時，自動把完整歷史改寫成一份摘要，避免 context 無限累積。若歷史結尾是 tool result（模型正在 tool round 中），最後一則 assistant 訊息及其後的訊息會原樣保留。壓縮是破壞性操作，原始對話內容不會保留。
 - **`/compact` 指令**：透過 `agent.Plugin.Commands` 註冊，無條件壓縮（不看 `HighContextUsage`）並立即存檔，跳過 LLM 呼叫；下一輪從壓縮後的歷史開始。

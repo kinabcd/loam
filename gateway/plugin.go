@@ -43,6 +43,12 @@ type Plugin struct {
 	// for a session (Agent.newAgent), just before it is returned. ga is
 	// the gateway agent that owns the session, ag the newly built agent.
 	HookSessionAgentBuilt func(ga *Agent, ag *agent.Agent)
+
+	// HookSessionUpdate runs after a session's persisted data changes (a
+	// turn is saved, or its summary is set), so plugins can refresh views
+	// of the session list. It may run on any goroutine, concurrently with
+	// other hooks, and must not block.
+	HookSessionUpdate func(ga *Agent, sessionID string)
 }
 
 // Plugins is the ordered set of plugins a Gateway runs. All methods skip
@@ -89,6 +95,14 @@ func (ps Plugins) HookSessionAgentBuilt(ga *Agent, ag *agent.Agent) {
 	for _, p := range ps {
 		if p.HookSessionAgentBuilt != nil {
 			p.HookSessionAgentBuilt(ga, ag)
+		}
+	}
+}
+
+func (ps Plugins) HookSessionUpdate(ga *Agent, sessionID string) {
+	for _, p := range ps {
+		if p.HookSessionUpdate != nil {
+			p.HookSessionUpdate(ga, sessionID)
 		}
 	}
 }

@@ -3,6 +3,7 @@ package session
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 
 	"github.com/zendev-sh/goai/provider"
@@ -129,5 +130,107 @@ func TestSessionPersistsUnderStorePath(t *testing.T) {
 	wantPath := filepath.Join(storePath, sess.ID+".json")
 	if _, err := os.Stat(wantPath); err != nil {
 		t.Fatalf("expected session file at %s: %v", wantPath, err)
+	}
+}
+
+func TestSummaryRoundTrip(t *testing.T) {
+	st, err := NewStore(filepath.Join(t.TempDir(), "sessions"))
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	if got := st.Summary("s1"); got != "" {
+		t.Fatalf("expected empty summary, got %q", got)
+	}
+	if err := st.SetSummary("s1", "line one\nline two"); err != nil {
+		t.Fatalf("SetSummary: %v", err)
+	}
+	if got := st.Summary("s1"); got != "line one line two" {
+		t.Fatalf("got %q, want flattened summary", got)
+	}
+	if _, err := os.Stat(filepath.Join(st.dir, "s1", "summary.txt")); err != nil {
+		t.Fatalf("summary.txt not written: %v", err)
+	}
+}
+
+func TestSetSummaryIfEmptyKeepsExisting(t *testing.T) {
+	st, err := NewStore(filepath.Join(t.TempDir(), "sessions"))
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	if err := st.setSummaryIfEmpty("s1", "generated"); err != nil {
+		t.Fatalf("setSummaryIfEmpty: %v", err)
+	}
+	if got := st.Summary("s1"); got != "generated" {
+		t.Fatalf("got %q, want generated", got)
+	}
+	if err := st.SetSummary("s1", "edited"); err != nil {
+		t.Fatalf("SetSummary: %v", err)
+	}
+	if err := st.setSummaryIfEmpty("s1", "generated again"); err != nil {
+		t.Fatalf("setSummaryIfEmpty: %v", err)
+	}
+	if got := st.Summary("s1"); got != "edited" {
+		t.Fatalf("got %q, want edited summary kept", got)
+	}
+}
+
+func TestOnUpdateCalledOnSaveAndSummary(t *testing.T) {
+	st, err := NewStore(filepath.Join(t.TempDir(), "sessions"))
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	var got []string
+	st.SetOnUpdate(func(id string) { got = append(got, id) })
+
+	if err := st.Save(&Session{ID: "s1"}); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	if err := st.SetSummary("s1", "title"); err != nil {
+		t.Fatalf("SetSummary: %v", err)
+	}
+	// an existing summary is left alone, so nothing changed
+	if err := st.setSummaryIfEmpty("s1", "other"); err != nil {
+		t.Fatalf("setSummaryIfEmpty: %v", err)
+	}
+	if !reflect.DeepEqual(got, []string{"s1", "s1"}) {
+		t.Fatalf("updates = %v, want [s1 s1]", got)
+	}
+}
+
+func TestDeleteRemovesSessionData(t *testing.T) {
+	st, err := NewStore(filepath.Join(t.TempDir(), "sessions"))
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	if err := st.Save(&Session{ID: "s1"}); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	if err := st.SetSummary("s1", "title"); err != nil {
+		t.Fatalf("SetSummary: %v", err)
+	}
+	if err := st.SavePage(&Page{SessionID: "s1", ID: "p1"}); err != nil {
+		t.Fatalf("SavePage: %v", err)
+	}
+	var updated []string
+	st.SetOnUpdate(func(id string) { updated = append(updated, id) })
+
+	if err := st.Delete("s1"); err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+	metas, err := st.List()
+	if err != nil || len(metas) != 0 {
+		t.Fatalf("List after delete = %v, %v; want empty", metas, err)
+	}
+	if _, err := os.Stat(filepath.Join(st.dir, "s1")); !os.IsNotExist(err) {
+		t.Fatalf("session dir still exists: %v", err)
+	}
+	if _, err := st.LastID(); err != ErrNoLastSession {
+		t.Fatalf("LastID after deleting the last session = %v, want ErrNoLastSession", err)
+	}
+	if !reflect.DeepEqual(updated, []string{"s1"}) {
+		t.Fatalf("updates = %v, want [s1]", updated)
+	}
+	if err := st.Delete("s1"); err != nil {
+		t.Fatalf("Delete of missing session: %v", err)
 	}
 }

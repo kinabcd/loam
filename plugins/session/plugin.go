@@ -1,6 +1,7 @@
 package session
 
 import (
+	"context"
 	"log/slog"
 	"strings"
 	"time"
@@ -14,7 +15,7 @@ import (
 // thing in this package that holds a *Session across calls.
 // HookBuildMessages reloads the session each turn; HookAfterStep compacts the
 // history when context usage is high; HookAfterChat generates the Session
-// Summary and writes the session back.
+// summary and writes the session back.
 type SessionPlugin struct {
 	model   provider.LanguageModel
 	store   *Store
@@ -23,6 +24,22 @@ type SessionPlugin struct {
 	// currentPage is the page this turn's messages are being appended to;
 	// it is reloaded in BuildMessages and finalized in compact().
 	currentPage *Page
+}
+
+// BeforeChat saves an empty session if this one has never been saved, so it
+// shows up in session lists while its first turn is still running.
+func (sp *SessionPlugin) BeforeChat(ctx agent.Context, req *agent.TurnRequest) {
+	if sp.store.exists(sp.session.ID) {
+		return
+	}
+	sess, err := sp.store.Load(sp.session.ID)
+	if err != nil {
+		slog.Warn("session create failed", "session", sp.session.ID, "error", err)
+		return
+	}
+	if err := sp.store.Save(sess); err != nil {
+		slog.Warn("session create failed", "session", sp.session.ID, "error", err)
+	}
 }
 
 // BuildMessages reloads sp.session by ID from the store before this turn's
@@ -260,15 +277,20 @@ const summarySystemPrompt = "你是對話摘要產生器。你的唯一任務是
 
 const summaryUserPrompt = "以上是完整對話記錄。請依照系統指示的規則，直接輸出這句摘要，不要做其他任何事。"
 
-// maxSummaryLen caps Session.Summary length (in runes) as a defensive
+// MaxSummaryLen caps a session summary's length (in runes) as a defensive
 // backstop - the prompt already asks for <=20 characters, but models don't
 // always obey exactly.
-const maxSummaryLen = 40
+const MaxSummaryLen = 40
 
-// generateSummary produces Session.Summary from a lightweight, text-only
-// view of the history. Failures are logged and otherwise ignored: they must
+// generateSummary starts producing the session summary in the background
+// from a lightweight, text-only view of the history, unless the session
+// already has one. Failures are logged and otherwise ignored: they must
 // never interrupt Process.
 func (sp *SessionPlugin) generateSummary(ctx agent.Context) {
+	id := sp.session.ID
+	if sp.store.Summary(id) != "" {
+		return
+	}
 	lightMessages := stripToText(sp.session.Messages)
 	if len(lightMessages) == 0 {
 		return
@@ -282,15 +304,24 @@ func (sp *SessionPlugin) generateSummary(ctx agent.Context) {
 	// gives the model a live turn to respond to.
 	messages := agent.Messages(lightMessages)
 	messages.AppendUser(summaryUserPrompt)
-	result, err := goai.GenerateText(ctx, sp.model,
-		goai.WithSystem(summarySystemPrompt),
-		goai.WithMessages(messages...),
-		goai.WithMaxSteps(1),
-		disableThinkingOption,
-	)
-	if err != nil {
-		slog.Warn("session summary generation failed", "session", sp.session.ID, "error", err)
-		return
-	}
-	sp.session.Summary = oneLine(result.Text, maxSummaryLen)
+	bg := context.WithoutCancel(ctx)
+	sp.store.background.Go(func() {
+		result, err := goai.GenerateText(bg, sp.model,
+			goai.WithSystem(summarySystemPrompt),
+			goai.WithMessages(messages...),
+			goai.WithMaxSteps(1),
+			disableThinkingOption,
+		)
+		if err != nil {
+			slog.Warn("session summary generation failed", "session", id, "error", err)
+			return
+		}
+		if strings.TrimSpace(result.Text) == "" {
+			slog.Warn("session summary generation returned no text", "session", id, "finish_reason", result.FinishReason)
+			return
+		}
+		if err := sp.store.setSummaryIfEmpty(id, result.Text); err != nil {
+			slog.Warn("session summary save failed", "session", id, "error", err)
+		}
+	})
 }

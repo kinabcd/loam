@@ -487,6 +487,28 @@ func TestHandleEventsSSE(t *testing.T) {
 	}
 }
 
+func TestStreamPluginPublishesWorking(t *testing.T) {
+	_, ga := newTestServer(t)
+	id, err := ga.Sessions.EnsureSession("c", "alice")
+	if err != nil {
+		t.Fatalf("EnsureSession: %v", err)
+	}
+	p := &Plugin{hub: newHub()}
+	sp := p.newStreamPlugin(ga)
+	ch := p.hub.subscribe(globalKey)
+	ctx := agent.NewContext(gateway.WithChannelContext(context.Background(), "", id))
+	req := &agent.TurnRequest{RequestMessage: provider.Message{Role: provider.RoleUser, Content: []provider.Part{{Type: provider.PartText, Text: "hi"}}}}
+
+	sp.HookBeforeChat(ctx, req)
+	if ev := <-ch; ev.Type != "working" || ev.Data.(map[string]any)["working"] != true {
+		t.Fatalf("got %+v, want working=true", ev)
+	}
+	sp.HookAfterChat(ctx, req, &agent.TurnResult{})
+	if ev := <-ch; ev.Type != "working" || ev.Data.(map[string]any)["working"] != false {
+		t.Fatalf("got %+v, want working=false", ev)
+	}
+}
+
 func TestRenderMessagesFoldsToolResults(t *testing.T) {
 	emojis := map[string]string{"exec": "⚡️"}
 	msgs := agent.Messages{
@@ -566,5 +588,70 @@ func TestStreamPluginSessionID(t *testing.T) {
 		if sid != "" && sid != id {
 			t.Fatalf("unknown target: unexpected turn under %q", sid)
 		}
+	}
+}
+
+func TestHandleSetSummary(t *testing.T) {
+	s, ga := newTestServer(t)
+	h := s.handler()
+	id := "sess-1"
+
+	put := func(path, body string) int {
+		req := httptest.NewRequest(http.MethodPut, path, strings.NewReader(body))
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec.Code
+	}
+	base := "/api/agents/" + ga.Name + "/sessions/"
+	if code := put(base+id+"/summary", `{"summary":"my title"}`); code != http.StatusNoContent {
+		t.Fatalf("PUT summary: status %d", code)
+	}
+	if got := ga.Store.Summary(id); got != "my title" {
+		t.Fatalf("summary = %q, want %q", got, "my title")
+	}
+	if code := put(base+"../summary", `{"summary":"x"}`); code == http.StatusNoContent {
+		t.Fatalf("path traversal id accepted")
+	}
+	if code := put("/api/agents/nope/sessions/"+id+"/summary", `{"summary":"x"}`); code != http.StatusNotFound {
+		t.Fatalf("unknown agent: status %d, want 404", code)
+	}
+}
+
+func TestHookSessionUpdatePublishes(t *testing.T) {
+	p := &Plugin{hub: newHub()}
+	ch := p.hub.subscribe(globalKey)
+	p.hookSessionUpdate(nil, "s1")
+	ev := <-ch
+	if ev.Type != "session" || ev.Data.(map[string]any)["session"] != "s1" {
+		t.Fatalf("got %+v, want session event for s1", ev)
+	}
+}
+
+func TestHandleDeleteSession(t *testing.T) {
+	s, ga := newTestServer(t)
+	h := s.handler()
+	if err := ga.Store.Save(&session.Session{ID: "sess-1"}); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	del := func(path string) int {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodDelete, path, nil))
+		return rec.Code
+	}
+	base := "/api/agents/" + ga.Name + "/sessions/"
+
+	s.hub.setTurn("sess-1", "hi")
+	if code := del(base + "sess-1"); code != http.StatusConflict {
+		t.Fatalf("working session: status %d, want 409", code)
+	}
+	s.hub.clearTurn("sess-1")
+	if code := del(base + "sess-1"); code != http.StatusNoContent {
+		t.Fatalf("delete: status %d, want 204", code)
+	}
+	if metas, _ := ga.Store.List(); len(metas) != 0 {
+		t.Fatalf("session still listed: %+v", metas)
+	}
+	if code := del("/api/agents/nope/sessions/sess-1"); code != http.StatusNotFound {
+		t.Fatalf("unknown agent: status %d, want 404", code)
 	}
 }

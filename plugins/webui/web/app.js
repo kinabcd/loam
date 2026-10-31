@@ -19,6 +19,8 @@ function app() {
     sse: null,
     sseLive: false,
     stick: true,
+    editingSession: null,
+    editText: '',
     streaming: { steps: [] },
 
     // history messages followed by the in-progress streaming steps, all in
@@ -31,6 +33,21 @@ function app() {
       }));
       const live = this.streaming.steps.map(s => ({ role: 'assistant', text: s.text, tools: s.tools }));
       return history.concat(live);
+    },
+
+    resizeInput() {
+      const el = this.$refs.input;
+      // hidden elements measure as 0 height
+      if (!el.offsetParent) {
+        el.style.height = '';
+        return;
+      }
+      // growing the composer shrinks the message list; keep a pinned view pinned
+      const list = this.$refs.messages;
+      const pinned = list.scrollHeight - list.scrollTop - list.clientHeight < 80;
+      el.style.height = 'auto';
+      el.style.height = el.scrollHeight + 2 + 'px';
+      if (pinned) list.scrollTop = list.scrollHeight;
     },
 
     async loadAgents() {
@@ -107,11 +124,11 @@ function app() {
       if (el && (force || this.stick)) el.scrollTop = el.scrollHeight;
     },
 
-    async newSession() {
-      const res = await fetch('/api/agents/' + encodeURIComponent(this.selectedAgent) + '/sessions', { method: 'POST' });
+    async newSession(agent) {
+      const res = await fetch('/api/agents/' + encodeURIComponent(agent) + '/sessions', { method: 'POST' });
       const data = await res.json();
       await this.loadAgents();
-      this.selectSession(this.selectedAgent, data.id);
+      this.selectSession(agent, data.id);
     },
 
     async send() {
@@ -151,6 +168,15 @@ function app() {
       const steps = this.streaming.steps;
       for (let i = steps.length; i < n; i++) steps[i] = { text: '', tools: [] };
       return steps[n - 1];
+    },
+
+    // the agent list refreshes on every connect (initial or automatic
+    // reconnect) and whenever any session starts or finishes work or its saved data changes
+    openGlobalSSE() {
+      const es = new EventSource('/api/events');
+      es.addEventListener('connected', () => this.loadAgents());
+      es.addEventListener('working', () => this.loadAgents());
+      es.addEventListener('session', () => this.loadAgents());
     },
 
     openSSE(id) {
@@ -235,6 +261,39 @@ function app() {
         this.oldestPage = data.pages.length ? data.pages[0].id : null;
         this.$nextTick(() => this.scrollToBottom(force));
       }
+    },
+
+    editSummary(s) {
+      this.editText = s.summary || '';
+      this.editingSession = s.id;
+    },
+
+    async saveSummary(agent, id) {
+      // enter and the following blur both land here; only the first saves
+      if (this.editingSession !== id) return;
+      this.editingSession = null;
+      await fetch('/api/agents/' + encodeURIComponent(agent) + '/sessions/' + encodeURIComponent(id) + '/summary', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ summary: this.editText }),
+      });
+      await this.loadAgents();
+    },
+
+    async deleteSession(agent, s) {
+      if (!confirm('刪除這個 session？\n' + (s.summary || s.id))) return;
+      const res = await fetch('/api/agents/' + encodeURIComponent(agent) + '/sessions/' + encodeURIComponent(s.id), { method: 'DELETE' });
+      if (!res.ok) {
+        alert('刪除失敗：' + res.status);
+        return;
+      }
+      if (this.selectedSession === s.id) {
+        this.closeSSE();
+        this.selectedSession = null;
+        this.messages = [];
+        this.resetStreaming();
+      }
+      await this.loadAgents();
     },
 
     fmtTime(iso) {

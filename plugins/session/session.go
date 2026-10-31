@@ -13,7 +13,6 @@ type Session struct {
 	ID        string         `json:"id"`
 	CreatedAt time.Time      `json:"created_at"`
 	UpdatedAt time.Time      `json:"updated_at"`
-	Summary   string         `json:"summary"`
 	Messages  agent.Messages `json:"messages"`
 	// LastPage is the ID of the newest page; empty when no page exists yet.
 	LastPage string `json:"last_page"`
@@ -26,8 +25,8 @@ func NewSessionID() string {
 }
 
 // firstUserText returns the text of the first PartText found in the first
-// user message, truncated to maxLen runes. Used as a fallback when Summary
-// is empty.
+// user message, truncated to maxLen runes. Used as a fallback when the
+// session has no summary.
 func (s *Session) firstUserText(maxLen int) string {
 	for _, m := range s.Messages {
 		if m.Role != provider.RoleUser {

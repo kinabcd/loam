@@ -10,6 +10,7 @@
 
 - `HookGatewayStart`：啟動 HTTP server（`net.Listen` 在 `:7381`），ctx 結束時 `Shutdown`。
 - `HookSessionAgentBuilt`：把一個 stream agent plugin 注入該 session 的 agent，讓它的執行事件透過 SSE 推給前端；同時記錄該 agent 的 tool emoji 供 history 渲染。
+- `HookSessionUpdate`：session 的已存資料變動（回合存檔、摘要更新）時，經全域事件流通知前端重新載入列表。
 
 ## 2. REST API
 
@@ -19,6 +20,8 @@
 | `GET` | `/api/agents/{name}` | 單一 agent 的資訊（model、context_window、max_steps、workspace） |
 | `GET` | `/api/agents/{name}/sessions/{id}/history` | 對話紀錄，游標分頁（見下） |
 | `POST` | `/api/agents/{name}/sessions` | 建立新 session，回傳 `{id}` |
+| `PUT` | `/api/agents/{name}/sessions/{id}/summary` | 修改 session 摘要 `{summary}`，回 204；空字串表示讓它在下一輪重新產生 |
+| `DELETE` | `/api/agents/{name}/sessions/{id}` | 刪除 session（歷史、頁面、摘要）；回 204，該 session 正在工作時回 409 |
 | `POST` | `/api/agents/{name}/sessions/{id}/messages` | 發送訊息 `{content}`，走 gateway 內部訊息路徑（空 ChannelName、Target=session ID），立即回 202，結果經 SSE 流回 |
 
 ### 2.1 history 分頁
@@ -48,6 +51,14 @@
 
 進行中的回合狀態（`state` 事件的來源）存在 hub 的記憶體中：`HookBeforeChat` 時建立、`HookAfterChat` 時清除，因此 gateway 重啟後不會保留。
 
+`GET /api/events`：全域事件流（不分 session），用來即時更新左側列表。事件：
+
+| 事件 | data | 說明 |
+|---|---|---|
+| `connected` | `{}` | 連線建立（前端此時重新載入列表） |
+| `working` | `{session, working}` | 某個 session 開始／結束回合 |
+| `session` | `{session}` | 某個 session 的已存資料有變動（回合存檔、摘要更新；來自 gateway 的 `HookSessionUpdate`） |
+
 ## 4. 對話紀錄渲染
 
 `renderMessages` 把 provider messages 轉成前端顯示的形狀：
@@ -61,7 +72,7 @@
 
 ```
 plugins/webui/
-  plugin.go     // gateway.Plugin：SSE hub、HookGatewayStart、HookSessionAgentBuilt、stream agent plugin
+  plugin.go     // gateway.Plugin：SSE hub、HookGatewayStart、HookSessionAgentBuilt、HookSessionUpdate、stream agent plugin
   server.go     // REST + SSE handlers、renderMessages
   embed.go      // go:embed web/*
   web/

@@ -31,7 +31,14 @@ func NewPlugin() *gateway.Plugin {
 	return &gateway.Plugin{
 		HookGatewayStart:        p.hookGatewayStart,
 		HookSessionAgentBuilt:   p.hookSessionAgentBuilt,
+		HookSessionUpdate:       p.hookSessionUpdate,
 	}
+}
+
+// hookSessionUpdate tells browsers watching the global stream that the
+// session list data changed.
+func (p *Plugin) hookSessionUpdate(ga *gateway.Agent, sessionID string) {
+	p.hub.publish(globalKey, sseEvent{Type: "session", Data: map[string]any{"session": sessionID}})
 }
 
 // hookGatewayStart starts the HTTP server; it shuts down when ctx is done.
@@ -104,6 +111,7 @@ func (p *Plugin) newStreamPlugin(ga *gateway.Agent) *agent.Plugin {
 		HookBeforeChat: func(ctx agent.Context, req *agent.TurnRequest) {
 			id := sessionID(ctx)
 			p.hub.setTurn(id, req.Text())
+			p.hub.publish(globalKey, sseEvent{Type: "working", Data: map[string]any{"session": id, "working": true}})
 			p.hub.publish(id, sseEvent{Type: "message", Data: map[string]any{"content": req.Text()}})
 		},
 		HookStepDelta: func(ctx agent.Context, step int, thinking string, text string) {
@@ -161,6 +169,7 @@ func (p *Plugin) newStreamPlugin(ga *gateway.Agent) *agent.Plugin {
 		HookAfterChat: func(ctx agent.Context, req *agent.TurnRequest, result *agent.TurnResult) {
 			id := sessionID(ctx)
 			p.hub.clearTurn(id)
+			p.hub.publish(globalKey, sseEvent{Type: "working", Data: map[string]any{"session": id, "working": false}})
 			p.hub.publish(id, sseEvent{Type: "done", Data: map[string]any{}})
 		},
 	}

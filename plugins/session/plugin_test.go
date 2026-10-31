@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/kinabcd/loam/agent"
@@ -13,20 +14,30 @@ import (
 
 // recordingModel is a non-streaming fake that returns a fixed reply and
 // records the Messages it was called with, in call order.
+// recordingModel records every call. Appends are locked because a background
+// summary call can overlap the next turn's call; tests read calls only after
+// store.Wait().
 type recordingModel struct {
 	reply string
+	mu    sync.Mutex
 	calls []agent.Messages
+}
+
+func (m *recordingModel) record(params provider.GenerateParams) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.calls = append(m.calls, agent.Messages(params.Messages))
 }
 
 func (m *recordingModel) ModelID() string { return "fake-record" }
 
 func (m *recordingModel) DoGenerate(ctx context.Context, params provider.GenerateParams) (*provider.GenerateResult, error) {
-	m.calls = append(m.calls, agent.Messages(params.Messages))
+	m.record(params)
 	return &provider.GenerateResult{Text: m.reply, FinishReason: provider.FinishStop}, nil
 }
 
 func (m *recordingModel) DoStream(ctx context.Context, params provider.GenerateParams) (*provider.StreamResult, error) {
-	m.calls = append(m.calls, agent.Messages(params.Messages))
+	m.record(params)
 	ch := make(chan provider.StreamChunk, 2)
 	ch <- provider.StreamChunk{Type: provider.ChunkText, Text: m.reply}
 	ch <- provider.StreamChunk{Type: provider.ChunkFinish, FinishReason: provider.FinishStop}
@@ -50,6 +61,7 @@ func TestSessionPluginPersistsAndReloads(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewStore: %v", err)
 	}
+	t.Cleanup(store.Wait) // background summary must finish before TempDir removal
 
 	model1 := &recordingModel{reply: "Hi there!"}
 	a1, err := agent.New(agent.AgentConfig{Name: "test", LoamPath: loamPath, Model: model1})
@@ -73,6 +85,7 @@ func TestSessionPluginPersistsAndReloads(t *testing.T) {
 		t.Fatalf("Process (turn 2): %v", err)
 	}
 
+	store.Wait()
 	if len(model2.calls) == 0 {
 		t.Fatalf("expected at least one model call")
 	}
@@ -278,6 +291,7 @@ func TestAfterChatReceivesCompactedHistory(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewStore: %v", err)
 	}
+	t.Cleanup(store.Wait) // background summary must finish before TempDir removal
 
 	model := &compactingModel{reply: "hi", summary: "the summary"}
 	a, err := agent.New(agent.AgentConfig{Name: "test", LoamPath: loamPath, Model: model})
@@ -313,6 +327,7 @@ func TestCompactCommand(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewStore: %v", err)
 	}
+	t.Cleanup(store.Wait) // background summary must finish before TempDir removal
 
 	model := &recordingModel{reply: "the summary"}
 	a, err := agent.New(agent.AgentConfig{Name: "test", LoamPath: loamPath, Model: model})
@@ -330,6 +345,7 @@ func TestCompactCommand(t *testing.T) {
 	}
 
 	// Reset the call count so we can count only the /compact turn's calls.
+	store.Wait()
 	model.calls = nil
 
 	result, err := a.Process(context.Background(), "/compact")
@@ -339,10 +355,11 @@ func TestCompactCommand(t *testing.T) {
 	if !strings.Contains(result.Text(), "已壓縮") {
 		t.Fatalf("expected a compaction confirmation reply, got %q", result.Text())
 	}
-	// Two LLM calls: the compaction itself, plus AfterChat's summary
-	// generation (the /compact turn is persisted like any other turn).
-	if len(model.calls) != 2 {
-		t.Fatalf("expected 2 LLM calls (compaction + summary), got %d", len(model.calls))
+	store.Wait()
+	// One LLM call: the compaction itself. The summary already exists from
+	// the seed turns, so AfterChat does not generate it again.
+	if len(model.calls) != 1 {
+		t.Fatalf("expected 1 LLM call (compaction only), got %d", len(model.calls))
 	}
 
 	sess, err := store.Load(sessionID)
@@ -365,10 +382,12 @@ func TestCompactCommand(t *testing.T) {
 	}
 
 	// The next turn must start from the compacted history, not the full one.
+	store.Wait()
 	model.calls = nil
 	if _, err := a.Process(context.Background(), "next"); err != nil {
 		t.Fatalf("Process (next): %v", err)
 	}
+	store.Wait()
 	if len(model.calls) == 0 {
 		t.Fatalf("expected a model call for the next turn")
 	}
@@ -391,6 +410,7 @@ func TestNonCompactPassesThrough(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewStore: %v", err)
 	}
+	t.Cleanup(store.Wait) // background summary must finish before TempDir removal
 
 	model := &recordingModel{reply: "hi"}
 	a, err := agent.New(agent.AgentConfig{Name: "test", LoamPath: loamPath, Model: model})
@@ -402,7 +422,34 @@ func TestNonCompactPassesThrough(t *testing.T) {
 	if _, err := a.Process(context.Background(), "hello"); err != nil {
 		t.Fatalf("Process: %v", err)
 	}
+	store.Wait()
 	if len(model.calls) == 0 {
 		t.Fatalf("expected the model to be called for a normal message")
+	}
+}
+
+func TestBeforeChatCreatesEmptySession(t *testing.T) {
+	store, err := NewStore(filepath.Join(t.TempDir(), "sessions"))
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	var updated []string
+	store.SetOnUpdate(func(id string) { updated = append(updated, id) })
+	p := store.NewPlugin("new-session", &recordingModel{reply: "x"})
+
+	p.HookBeforeChat(agent.NewContext(context.Background()), &agent.TurnRequest{})
+
+	metas, err := store.List()
+	if err != nil || len(metas) != 1 || metas[0].ID != "new-session" || metas[0].MessageCount != 0 {
+		t.Fatalf("List = %+v, %v; want the empty new session", metas, err)
+	}
+	if !reflect.DeepEqual(updated, []string{"new-session"}) {
+		t.Fatalf("updates = %v, want [new-session]", updated)
+	}
+
+	// an existing session is left untouched
+	p.HookBeforeChat(agent.NewContext(context.Background()), &agent.TurnRequest{})
+	if len(updated) != 1 {
+		t.Fatalf("second BeforeChat re-saved the session: %v", updated)
 	}
 }

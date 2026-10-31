@@ -58,7 +58,18 @@ body {
 .agent-row:hover { background: var(--bg3); }
 .agent-row.selected { background: var(--bg3); box-shadow: inset 2px 0 0 var(--accent); }
 .agent-row .count { color: var(--muted); font-weight: 400; font-size: 12px; margin-left: auto; }
+.agent-row .new-btn {
+  display: none;
+  background: none;
+  border: none;
+  color: var(--muted);
+  cursor: pointer;
+  padding: 0 2px;
+}
+.agent-row:hover .new-btn { display: block; }
+.agent-row .new-btn:hover { color: var(--text); }
 .session-row {
+  position: relative;
   padding: 6px 14px 6px 30px;
   cursor: pointer;
   color: var(--muted);
@@ -74,6 +85,36 @@ body {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.working-dot {
+  width: 7px; height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+  flex: none;
+  animation: working 1.2s infinite;
+}
+.session-row .working-dot { position: absolute; left: 16px; top: 12px; }
+@keyframes working { 0%, 100% { opacity: 0.3; } 50% { opacity: 1; } }
+.session-row .summary-edit {
+  font: inherit;
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--accent);
+  border-radius: 4px;
+  padding: 1px 4px;
+  width: 100%;
+}
+.session-row .edit-btn, .session-row .delete-btn {
+  position: absolute;
+  top: 6px;
+  display: none;
+  background: none;
+  border: none;
+  color: var(--muted);
+  cursor: pointer;
+}
+.session-row .edit-btn { right: 30px; }
+.session-row .delete-btn { right: 8px; }
+.session-row:hover .edit-btn, .session-row:hover .delete-btn { display: block; }
 .session-row .meta { font-size: 11px; color: var(--muted); }
 
 /* ---- right pane ---- */

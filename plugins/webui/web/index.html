@@ -11,7 +11,7 @@
 <script src="/alpine.min.js" defer></script>
 </head>
 <body>
-<div id="app" x-data="app()" x-init="loadAgents()">
+<div id="app" x-data="app()" x-init="openGlobalSSE()">
 
   <aside id="sidebar">
     <header>
@@ -24,12 +24,23 @@
              @click="selectAgent(a.name)">
           <span>🤖</span>
           <span x-text="a.name"></span>
+          <span class="working-dot" x-show="a.sessions.some(s => s.working)" title="工作中"></span>
           <span class="count" x-text="a.sessions.length"></span>
+          <button class="new-btn" title="建立新 Session" @click.stop="newSession(a.name)">＋</button>
         </div>
         <template x-for="s in a.sessions" :key="s.id">
           <div class="session-row" :class="{selected: selectedSession === s.id}"
                @click="selectSession(a.name, s.id)">
-            <span class="summary" x-text="s.summary || s.id"></span>
+            <input class="summary-edit" x-show="editingSession === s.id" x-model="editText"
+                   @click.stop @keydown.enter="saveSummary(a.name, s.id)" @keydown.escape="editingSession = null"
+                   @blur="saveSummary(a.name, s.id)"
+                   x-effect="if (editingSession === s.id) $nextTick(() => $el.focus())">
+            <span class="summary" x-show="editingSession !== s.id" x-text="s.summary || s.id"></span>
+            <button class="edit-btn" x-show="editingSession !== s.id" title="編輯摘要"
+                    @click.stop="editSummary(s)">✎</button>
+            <button class="delete-btn" x-show="editingSession !== s.id && !s.working" title="刪除 session"
+                    @click.stop="deleteSession(a.name, s)">🗑</button>
+            <span class="working-dot" x-show="s.working" title="工作中"></span>
             <span class="meta" x-text="fmtTime(s.updated_at) + ' · ' + s.message_count + ' msgs'"></span>
           </div>
         </template>
@@ -54,7 +65,7 @@
         <tr><td>Max steps</td><td x-text="agentInfo.max_steps || '…'"></td></tr>
         <tr><td>Workspace</td><td x-text="agentInfo.workspace || '…'"></td></tr>
       </table>
-      <button class="btn" @click="newSession()">＋ 建立新 Session</button>
+      <button class="btn" @click="newSession(selectedAgent)">＋ 建立新 Session</button>
     </div>
 
     <!-- conversation -->
@@ -99,6 +110,7 @@
       <div id="composer">
         <textarea x-ref="input" rows="1" placeholder="輸入訊息，Enter 發送（Shift+Enter 換行）"
                   x-model="input"
+                  x-effect="input; $nextTick(() => resizeInput())"
                   @keydown.enter="if (!$event.shiftKey) { $event.preventDefault(); send(); }"></textarea>
         <button class="btn" style="margin-top:0" :disabled="sending" @click="send()">
           <span x-text="sending ? '…' : '發送'"></span>

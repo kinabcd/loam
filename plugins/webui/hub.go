@@ -23,6 +23,10 @@ type turnState struct {
 	Answered bool        `json:"answered"`
 }
 
+// globalKey is the subscriber key for events about all sessions (rather
+// than one), such as a session starting or finishing work.
+const globalKey = "*"
+
 // hub fans out SSE events to subscribers, keyed by session ID. All agents'
 // sessions share this single hub.
 type hub struct {
@@ -127,6 +131,13 @@ func (h *hub) markAnswered(sessionID string) {
 	if ts := h.turns[sessionID]; ts != nil {
 		ts.Answered = true
 	}
+}
+
+// hasTurn reports whether sessionID has a turn in progress.
+func (h *hub) hasTurn(sessionID string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.turns[sessionID] != nil
 }
 
 // clearTurn removes the in-progress turn of sessionID.

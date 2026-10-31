@@ -74,7 +74,7 @@ func NewGatewayAgent(name string, ac GatewayAgentConfig, providers map[string]on
 		return nil, err
 	}
 
-	return &Agent{
+	ga := &Agent{
 		Name:           name,
 		Channels:       ac.Channels,
 		Workspace:      ac.Workspace,
@@ -88,7 +88,9 @@ func NewGatewayAgent(name string, ac GatewayAgentConfig, providers map[string]on
 		Plugins:        plugins,
 		channelsByName: channelsByName,
 		locks:          make(map[string]*sync.Mutex),
-	}, nil
+	}
+	store.SetOnUpdate(func(sessionID string) { ga.Plugins.HookSessionUpdate(ga, sessionID) })
+	return ga, nil
 }
 
 // Start registers this agent's Listen callback on every channel it's bound

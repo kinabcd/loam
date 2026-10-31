@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/kinabcd/loam/agent"
@@ -18,6 +20,16 @@ var ErrNoLastSession = errors.New("session: no last session recorded")
 // pass <loamPath>/sessions).
 type Store struct {
 	dir string
+
+	// background tracks work (summary generation) that outlives the turn
+	// that started it.
+	background sync.WaitGroup
+
+	// summaryMu serializes summary writes so a generated summary cannot
+	// overwrite one set in between.
+	summaryMu sync.Mutex
+
+	onUpdate func(sessionID string)
 }
 
 // NewStore creates a Store rooted at storePath, creating the directory if
@@ -29,6 +41,26 @@ func NewStore(storePath string) (*Store, error) {
 	return &Store{dir: storePath}, nil
 }
 
+// SetOnUpdate registers fn to be called after a session's saved data (turn,
+// summary) changes. It must be set before the Store is used, and fn may be
+// called from background goroutines.
+func (st *Store) SetOnUpdate(fn func(sessionID string)) {
+	st.onUpdate = fn
+}
+
+func (st *Store) notifyUpdate(sessionID string) {
+	if st.onUpdate != nil {
+		st.onUpdate(sessionID)
+	}
+}
+
+// Wait blocks until all background work started by this Store's plugins has
+// finished. Short-lived processes should call it before exiting so a
+// summary being generated is not lost.
+func (st *Store) Wait() {
+	st.background.Wait()
+}
+
 // NewPlugin returns the session persistence Plugin for the session
 // identified by sessionID (a fresh, unsaved ID is fine). model is used
 // for compaction and summary generation.
@@ -38,6 +70,7 @@ func NewStore(storePath string) (*Store, error) {
 func (st *Store) NewPlugin(sessionID string, model provider.LanguageModel) *agent.Plugin {
 	sp := &SessionPlugin{model: model, store: st, session: &Session{ID: sessionID}}
 	return &agent.Plugin{
+		HookBeforeChat:    sp.BeforeChat,
 		HookBuildMessages: sp.BuildMessages,
 		HookAfterStep:     sp.AfterStep,
 		HookAfterChat:     sp.AfterChat,
@@ -57,6 +90,10 @@ func (st *Store) path(id string) string {
 
 func (st *Store) lastPath() string {
 	return filepath.Join(st.dir, "LAST")
+}
+
+func (st *Store) summaryPath(sessionID string) string {
+	return filepath.Join(st.dir, sessionID, "summary.txt")
 }
 
 func (st *Store) pagePath(sessionID, pageID string) string {
@@ -82,6 +119,12 @@ func (st *Store) Load(id string) (*Session, error) {
 	return &s, nil
 }
 
+// exists reports whether the session has been saved.
+func (st *Store) exists(id string) bool {
+	_, err := os.Stat(st.path(id))
+	return err == nil
+}
+
 // LastID returns ErrNoLastSession if no session has ever been saved.
 func (st *Store) LastID() (string, error) {
 	data, err := os.ReadFile(st.lastPath())
@@ -104,7 +147,73 @@ func (st *Store) Save(sess *Session) error {
 	if err := os.WriteFile(st.path(sess.ID), data, 0o644); err != nil {
 		return err
 	}
-	return os.WriteFile(st.lastPath(), []byte(sess.ID), 0o644)
+	if err := os.WriteFile(st.lastPath(), []byte(sess.ID), 0o644); err != nil {
+		return err
+	}
+	st.notifyUpdate(sess.ID)
+	return nil
+}
+
+// Summary returns the session's summary, or "" if it has none.
+func (st *Store) Summary(sessionID string) string {
+	data, err := os.ReadFile(st.summaryPath(sessionID))
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(data))
+}
+
+// SetSummary replaces the session's summary, flattened to a single line and
+// capped at MaxSummaryLen runes. An empty summary lets it be regenerated
+// after the next turn.
+func (st *Store) SetSummary(sessionID, summary string) error {
+	st.summaryMu.Lock()
+	err := st.writeSummary(sessionID, summary)
+	st.summaryMu.Unlock()
+	if err == nil {
+		st.notifyUpdate(sessionID)
+	}
+	return err
+}
+
+// setSummaryIfEmpty is SetSummary that leaves an existing summary alone.
+func (st *Store) setSummaryIfEmpty(sessionID, summary string) error {
+	st.summaryMu.Lock()
+	if st.Summary(sessionID) != "" {
+		st.summaryMu.Unlock()
+		return nil
+	}
+	err := st.writeSummary(sessionID, summary)
+	st.summaryMu.Unlock()
+	if err == nil {
+		st.notifyUpdate(sessionID)
+	}
+	return err
+}
+
+func (st *Store) writeSummary(sessionID, summary string) error {
+	if err := os.MkdirAll(filepath.Join(st.dir, sessionID), 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(st.summaryPath(sessionID), []byte(oneLine(summary, MaxSummaryLen)), 0o644)
+}
+
+// Delete removes the session and everything stored for it (pages, summary).
+// Deleting a session that does not exist is not an error.
+func (st *Store) Delete(sessionID string) error {
+	if err := os.RemoveAll(filepath.Join(st.dir, sessionID)); err != nil {
+		return err
+	}
+	if err := os.Remove(st.path(sessionID)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if id, err := st.LastID(); err == nil && id == sessionID {
+		if err := os.Remove(st.lastPath()); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	st.notifyUpdate(sessionID)
+	return nil
 }
 
 // LoadPage reads one page of a session from disk.
@@ -172,7 +281,7 @@ func (st *Store) List() ([]SessionMeta, error) {
 		if err != nil {
 			continue
 		}
-		summary := sess.Summary
+		summary := st.Summary(id)
 		if summary == "" {
 			summary = sess.firstUserText(80)
 		}

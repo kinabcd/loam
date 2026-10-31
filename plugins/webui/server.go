@@ -52,7 +52,10 @@ func (s *server) handler() http.Handler {
 	mux.HandleFunc("GET /api/agents/{name}/sessions/{id}/history", s.handleHistory)
 	mux.HandleFunc("POST /api/agents/{name}/sessions", s.handleCreateSession)
 	mux.HandleFunc("POST /api/agents/{name}/sessions/{id}/messages", s.handleSendMessage)
+	mux.HandleFunc("PUT /api/agents/{name}/sessions/{id}/summary", s.handleSetSummary)
+	mux.HandleFunc("DELETE /api/agents/{name}/sessions/{id}", s.handleDeleteSession)
 	mux.HandleFunc("GET /api/sessions/{id}/events", s.handleEvents)
+	mux.HandleFunc("GET /api/events", s.handleGlobalEvents)
 	mux.Handle("GET /", http.FileServer(http.FS(webRoot)))
 	return mux
 }
@@ -102,6 +105,7 @@ func (s *server) handleAgents(w http.ResponseWriter, r *http.Request) {
 		UpdatedAt    time.Time `json:"updated_at"`
 		Summary      string    `json:"summary"`
 		MessageCount int       `json:"message_count"`
+		Working      bool      `json:"working"`
 	}
 	type agentInfo struct {
 		Name     string         `json:"name"`
@@ -121,6 +125,7 @@ func (s *server) handleAgents(w http.ResponseWriter, r *http.Request) {
 				UpdatedAt:    m.UpdatedAt,
 				Summary:      m.Summary,
 				MessageCount: m.MessageCount,
+				Working:      s.hub.hasTurn(m.ID),
 			})
 		}
 		out = append(out, agentInfo{Name: ga.Name, Sessions: sessions})
@@ -352,6 +357,58 @@ func (s *server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"id": session.NewSessionID()})
 }
 
+// handleSetSummary replaces the session's summary; an empty summary lets it
+// be regenerated after the next turn.
+func (s *server) handleSetSummary(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	sessionID := r.PathValue("id")
+	ga, ok := s.agentByName(name)
+	if !ok {
+		writeError(w, http.StatusNotFound, "agent not found: "+name)
+		return
+	}
+	if sessionID == "." || sessionID == ".." {
+		writeError(w, http.StatusBadRequest, "invalid session id")
+		return
+	}
+	var body struct {
+		Summary string `json:"summary"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid body: "+err.Error())
+		return
+	}
+	if err := ga.Store.SetSummary(sessionID, body.Summary); err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to save summary: "+err.Error())
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// handleDeleteSession deletes a session that is not working.
+func (s *server) handleDeleteSession(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	sessionID := r.PathValue("id")
+	ga, ok := s.agentByName(name)
+	if !ok {
+		writeError(w, http.StatusNotFound, "agent not found: "+name)
+		return
+	}
+	if sessionID == "." || sessionID == ".." {
+		writeError(w, http.StatusBadRequest, "invalid session id")
+		return
+	}
+	if s.hub.hasTurn(sessionID) {
+		writeError(w, http.StatusConflict, "session is working")
+		return
+	}
+	if err := ga.Store.Delete(sessionID); err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to delete session: "+err.Error())
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 // handleSendMessage dispatches a message to the session on the internal
 // (empty-channel) path and returns immediately; the result streams back via
 // SSE.
@@ -386,7 +443,15 @@ func (s *server) handleSendMessage(w http.ResponseWriter, r *http.Request) {
 
 // handleEvents streams the session's events as SSE.
 func (s *server) handleEvents(w http.ResponseWriter, r *http.Request) {
-	sessionID := r.PathValue("id")
+	s.streamEvents(w, r, r.PathValue("id"))
+}
+
+// handleGlobalEvents streams events about all sessions as SSE.
+func (s *server) handleGlobalEvents(w http.ResponseWriter, r *http.Request) {
+	s.streamEvents(w, r, globalKey)
+}
+
+func (s *server) streamEvents(w http.ResponseWriter, r *http.Request, sessionID string) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		writeError(w, http.StatusInternalServerError, "streaming unsupported")

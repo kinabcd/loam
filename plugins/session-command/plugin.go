@@ -78,7 +78,7 @@ func statusAndList(ga *gateway.Agent, channelName, target string) string {
 	var b strings.Builder
 	if id, ok := ga.Sessions.Lookup(channelName, target); ok {
 		if sess, err := ga.Store.Load(id); err == nil {
-			fmt.Fprintf(&b, "Current session: %s — %s\n", sess.ID, firstNonEmpty(sess.Summary, "(no summary yet)"))
+			fmt.Fprintf(&b, "Current session: %s — %s\n", sess.ID, firstNonEmpty(ga.Store.Summary(sess.ID), "(no summary yet)"))
 		} else {
 			fmt.Fprintf(&b, "Current session: %s\n", id)
 		}

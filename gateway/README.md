@@ -26,6 +26,14 @@ gateway 在開始處理時會先送一個空的 `SendDraft` 當作「處理中�
 
 不實作 `DraftSender` 就退化成等 Process 完全結束才 `Send` 一次。
 
+**`CommandRegistrar`**（可選）：
+
+| 方法 | 說明 |
+|---|---|
+| `SetCommands` | 註冊 agent 的 slash 指令選單（例如 Telegram 的 `setMyCommands`） |
+
+`Agent.Start` 時呼叫；不實作就不發布指令選單。
+
 ### 1.2 把 channel 包成 plugin
 
 實作 `gateway.ChannelProvider`（`Type()` 回傳 gateway.json 的 `type` 字串、`New(name, cc)` 用 config 建立 `Channel` 實例），提供 `NewPlugin() *gateway.Plugin`，在 `cmd/loam/gateway.go` 把 `NewPlugin()` 傳進 `gateway.New`，並在 `gateway.json` 的 `channels` 加一個對應的 entry（見第 3 節）。

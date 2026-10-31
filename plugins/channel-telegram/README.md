@@ -11,6 +11,14 @@ Bot API 只允許一個 token 同時有一個 client（long polling 連線）。
 - 第一個 `Listen` 會啟動 bot；最後一個 callback 移除時 bot 才停止。
 - 不同 token 之間完全獨立。
 
+## 指令選單 (`setMyCommands`)
+
+`TelegramChannel` 實作 `gateway.CommandRegistrar`：`Agent.Start` 會把該 agent 的 slash 指令（`agent.Plugin.Commands`）傳給 `SetCommands`，再透過 `setMyCommands` 註冊到 bot，讓 Telegram 在輸入 `/` 時顯示。
+
+- **scope 限定 chat**：選單以 `BotCommandScopeChat` 註冊，只對該 channel 的 `allowed_chat_ids` 白名單內的 chat 生效，不會影響同一個 bot 的其他 chat。
+- **去重**：指令按名稱去重（先出現者勝出）。
+- **非阻塞**：在獨立 goroutine 送出，API 慢也不會延遲 agent 啟動；失敗只記 log、不影響啟動。
+
 ## 訊息分段 (`renderOutboundMessage`)
 
 由於 `SendMessage` 與 `SendMessageDraft` 有字數上限（`maxMessageLen` = 4096），若單則訊息超過上限將無法發出，因此使用 `renderOutboundMessage` 將內容切分為 `[]string`：

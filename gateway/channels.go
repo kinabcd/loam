@@ -2,6 +2,8 @@ package gateway
 
 import (
 	"context"
+
+	"github.com/kinabcd/loam/agent"
 )
 
 // A single Channel instance may serve many senders/chats; Send takes an
@@ -49,4 +51,11 @@ type OutboundMessage struct {
 // line). Each channel generates its own draft ID internally.
 type DraftSender interface {
 	SendDraft(ctx context.Context, target string, msg OutboundMessage) error
+}
+
+// CommandRegistrar is an optional capability: a Channel that can publish the
+// agent's slash commands (e.g. Telegram's setMyCommands) implements this.
+// The agent calls it during Start so the channel can register the menu.
+type CommandRegistrar interface {
+	SetCommands(ctx context.Context, commands []agent.Command) error
 }

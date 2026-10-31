@@ -2,7 +2,11 @@ package channeltelegram
 
 import (
 	"context"
+	"log/slog"
 
+	"github.com/go-telegram/bot/models"
+
+	"github.com/kinabcd/loam/agent"
 	"github.com/kinabcd/loam/gateway"
 )
 
@@ -41,4 +45,41 @@ func (c *TelegramChannel) Name() string { return c.name }
 // wrapper's name and filtered by its allowlist.
 func (c *TelegramChannel) Listen(ctx context.Context, fn func(gateway.InboundMessage)) error {
 	return c.sharedTelegram.listen(ctx, callback{name: c.name, allowedChatIDs: c.allowedChatIDs, fn: fn})
+}
+
+// SetCommands publishes the agent's slash commands as the bot's command
+// menu, scoped to each chat in this wrapper's allowlist. It runs in a
+// goroutine so a slow API call never blocks the agent's Start.
+func (c *TelegramChannel) SetCommands(ctx context.Context, commands []agent.Command) error {
+	cmds := toBotCommands(commands)
+	if len(cmds) == 0 {
+		return nil
+	}
+	go func() {
+		for id := range c.allowedChatIDs {
+			scope := &models.BotCommandScopeChat{ChatID: id}
+			if err := c.sharedTelegram.setMyCommands(ctx, scope, cmds); err != nil {
+				slog.Error("telegram: failed to set command menu", tag, "chat_id", id, "error", err)
+			}
+		}
+	}()
+	return nil
+}
+
+// toBotCommands maps agent commands to Telegram bot commands, deduplicated
+// by name in first-seen order.
+func toBotCommands(commands []agent.Command) []models.BotCommand {
+	seen := make(map[string]bool)
+	var out []models.BotCommand
+	for _, c := range commands {
+		if seen[c.Name] {
+			continue
+		}
+		seen[c.Name] = true
+		out = append(out, models.BotCommand{
+			Command:     c.Name,
+			Description: c.Description,
+		})
+	}
+	return out
 }

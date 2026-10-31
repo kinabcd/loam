@@ -92,18 +92,33 @@ func NewGatewayAgent(name string, ac GatewayAgentConfig, providers map[string]on
 }
 
 // Start registers this agent's Listen callback on every channel it's bound
-// to, then fires the plugins' HookAgentStart (e.g. the cron Scheduler).
-// Each Listen call registers one callback that is removed when ctx is done
-// (see the Channel.Listen contract).
+// to, publishes its slash commands to channels that support it
+// (CommandRegistrar), then fires the plugins' HookAgentStart (e.g. the cron
+// Scheduler). Each Listen call registers one callback that is removed when
+// ctx is done (see the Channel.Listen contract).
 func (a *Agent) Start(ctx context.Context) error {
+	var cmds []agent.Command = a.Commands()
 	for _, chName := range a.Channels {
 		ch := a.channelsByName[chName]
 		if err := ch.Listen(ctx, func(msg InboundMessage) { a.Dispatch(ctx, msg) }); err != nil {
 			return fmt.Errorf("channel %q: %w", chName, err)
 		}
+		if reg, ok := ch.(CommandRegistrar); ok {
+			reg.SetCommands(ctx, cmds)
+		}
 	}
 	a.Plugins.HookAgentStart(ctx, a)
 	return nil
+}
+
+// Commands returns the slash commands this agent's per-session agent
+// exposes, built from a throwaway session agent.
+func (a *Agent) Commands() []agent.Command {
+	ag, err := a.newAgent(session.NewSessionID())
+	if err != nil {
+		return nil
+	}
+	return ag.Plugins.Commands()
 }
 
 // newAgent builds a fresh *agent.Agent bound to sessionID, wiring up the

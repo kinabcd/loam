@@ -150,6 +150,12 @@ func (st *sharedTelegram) listen(ctx context.Context, cb callback) error {
 	return nil
 }
 
+// setMyCommands registers the bot's slash-command menu for the given scope.
+func (st *sharedTelegram) setMyCommands(ctx context.Context, scope models.BotCommandScope, cmds []models.BotCommand) error {
+	_, err := st.bot.SetMyCommands(ctx, &bot.SetMyCommandsParams{Commands: cmds, Scope: scope})
+	return err
+}
+
 func (st *sharedTelegram) removeCallback(id int) {
 	st.mu.Lock()
 	delete(st.callbacks, id)

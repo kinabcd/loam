@@ -78,6 +78,20 @@ func newTestGatewayAgent(t *testing.T, model *fakeModel) *Agent {
 	}
 }
 
+func TestAgentCommands(t *testing.T) {
+	ga := newTestGatewayAgent(t, &fakeModel{reply: "hi"})
+
+	names := make(map[string]bool)
+	for _, c := range ga.Commands() {
+		names[c.Name] = true
+	}
+	for _, want := range []string{"exec", "compact"} {
+		if !names[want] {
+			t.Errorf("Commands() missing %q; got %v", want, names)
+		}
+	}
+}
+
 func TestAgentStartListensOnBoundChannels(t *testing.T) {
 	ga := newTestGatewayAgent(t, &fakeModel{reply: "hello there"})
 	out := &syncBuffer{}

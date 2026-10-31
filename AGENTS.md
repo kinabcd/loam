@@ -16,6 +16,7 @@ cd out
 ## Commit 規範
 
 - 只有在使用者明確要求 commit 時才 commit；完成改動後先讓使用者 review，不要主動 commit。
+- commit 訊息不要列合作作者（不要加 `Co-Authored-By`）。
 
 ## 註解規範
 

@@ -90,22 +90,26 @@ func TestTruncate(t *testing.T) {
 	}
 }
 
-func TestHookBeforeChat(t *testing.T) {
+func TestExecCommand(t *testing.T) {
 	p := NewPlugin(t.TempDir())
 	ctx := agent.NewContext(context.Background())
 
+	cmds := p.Commands()
+	if len(cmds) != 1 || cmds[0].Name != "exec" {
+		t.Fatalf("Commands() = %+v, want a single 'exec' command", cmds)
+	}
+	cmd := cmds[0]
+
 	tests := []struct {
-		name     string
-		input    string
-		want     string
-		wantSkip bool
+		name  string
+		input string
+		want  string
 	}{
-		{"plain text passes through", "hello", "", false},
-		{"exec runs command", "/exec echo hi", "hi", true},
-		{"exec with working dir", "/exec -wd /tmp pwd", "/tmp", true},
-		{"exec with timeout", "/exec -t 5 echo ok", "ok", true},
-		{"exec without command shows usage", "/exec", "usage: /exec [-wd <path>] [-t <sec>] cmd", true},
-		{"non-zero exit code", "/exec sh -c 'exit 3'", "exit: 3", true},
+		{"exec runs command", "/exec echo hi", "hi"},
+		{"exec with working dir", "/exec -wd /tmp pwd", "/tmp"},
+		{"exec with timeout", "/exec -t 5 echo ok", "ok"},
+		{"exec without command shows usage", "/exec", "usage: /exec [-wd <path>] [-t <sec>] cmd"},
+		{"non-zero exit code", "/exec sh -c 'exit 3'", "exit: 3"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -114,10 +118,7 @@ func TestHookBeforeChat(t *testing.T) {
 				Content: []provider.Part{{Type: provider.PartText, Text: tt.input}},
 			}}
 			req := &agent.TurnRequest{RequestMessage: msgs[0], InitMessages: msgs}
-			resp, skip := p.HookBeforeChat(ctx, req)
-			if skip != tt.wantSkip {
-				t.Fatalf("skip = %v, want %v (resp %q)", skip, tt.wantSkip, resp)
-			}
+			resp := cmd.Run(ctx, req)
 			if !strings.Contains(resp, tt.want) {
 				t.Fatalf("resp = %q, want it to contain %q", resp, tt.want)
 			}

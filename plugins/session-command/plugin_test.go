@@ -6,6 +6,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/zendev-sh/goai/provider"
+
+	"github.com/kinabcd/loam/agent"
 	"github.com/kinabcd/loam/gateway"
 	"github.com/kinabcd/loam/plugins/session"
 )
@@ -37,10 +40,7 @@ func TestSessionCommandStatusAndSwitch(t *testing.T) {
 	ctx := gateway.WithChannelContext(context.Background(), "test", "u")
 
 	// No session yet for this chat.
-	out, skip := handleSessionCommand(ctx, ga, "/session")
-	if !skip {
-		t.Fatal("expected /session to be handled")
-	}
+	out := handleSessionCommand(ctx, ga, "/session")
 	if !strings.Contains(out, "No session yet") {
 		t.Fatalf("expected 'No session yet', got %q", out)
 	}
@@ -55,9 +55,9 @@ func TestSessionCommandStatusAndSwitch(t *testing.T) {
 	}
 
 	// /session new switches to a different session.
-	out, skip = handleSessionCommand(ctx, ga, "/session new")
-	if !skip || !strings.Contains(out, "Switched to new session") {
-		t.Fatalf("expected 'Switched to new session', got %q (skip=%v)", out, skip)
+	out = handleSessionCommand(ctx, ga, "/session new")
+	if !strings.Contains(out, "Switched to new session") {
+		t.Fatalf("expected 'Switched to new session', got %q", out)
 	}
 	secondID, ok := ga.Sessions.Lookup("test", "u")
 	if !ok || secondID == firstID {
@@ -65,9 +65,9 @@ func TestSessionCommandStatusAndSwitch(t *testing.T) {
 	}
 
 	// /session <id> switches back.
-	out, skip = handleSessionCommand(ctx, ga, "/session "+firstID)
-	if !skip || !strings.Contains(out, "Switched to session "+firstID) {
-		t.Fatalf("expected 'Switched to session %s', got %q (skip=%v)", firstID, out, skip)
+	out = handleSessionCommand(ctx, ga, "/session "+firstID)
+	if !strings.Contains(out, "Switched to session "+firstID) {
+		t.Fatalf("expected 'Switched to session %s', got %q", firstID, out)
 	}
 	gotID, ok := ga.Sessions.Lookup("test", "u")
 	if !ok || gotID != firstID {
@@ -75,10 +75,28 @@ func TestSessionCommandStatusAndSwitch(t *testing.T) {
 	}
 }
 
-func TestSessionCommandIgnoresOtherMessages(t *testing.T) {
+func TestSessionCommandRequiresChannelContext(t *testing.T) {
 	ga := newTestAgent(t)
+	out := handleSessionCommand(context.Background(), ga, "/session")
+	if !strings.Contains(out, "requires a channel context") {
+		t.Fatalf("expected channel context error, got %q", out)
+	}
+}
+
+func TestSessionCommandViaCommands(t *testing.T) {
+	ga := newTestAgent(t)
+	cmds := newAgentPlugin(ga).Commands()
+	if len(cmds) != 1 || cmds[0].Name != "session" {
+		t.Fatalf("Commands() = %+v, want a single 'session' command", cmds)
+	}
 	ctx := gateway.WithChannelContext(context.Background(), "test", "u")
-	if _, skip := handleSessionCommand(ctx, ga, "hello"); skip {
-		t.Fatal("expected non-/session messages to pass through")
+	msgs := agent.Messages{{
+		Role:    provider.RoleUser,
+		Content: []provider.Part{{Type: provider.PartText, Text: "/session"}},
+	}}
+	req := &agent.TurnRequest{RequestMessage: msgs[0], InitMessages: msgs}
+	out := cmds[0].Run(agent.NewContext(ctx), req)
+	if !strings.Contains(out, "No session yet") {
+		t.Fatalf("expected 'No session yet', got %q", out)
 	}
 }

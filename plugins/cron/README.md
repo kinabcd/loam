@@ -3,7 +3,7 @@
 `plugins/cron` 是一個 `gateway.Plugin`，為每個 gateway agent 提供定時任務（cron）功能。它透過 gateway 的三個 hook 掛進生命週期：
 
 - `HookAgentStart`：agent 啟動時建立該 agent 專屬的 `Scheduler`（背景 goroutine，定時檢查到期的 job）。
-- `HookSessionAgentBuilt`：把 `cron_add`／`cron_delete`／`cron_list` 三個工具與 `/cron` 指令攔截（`agent.Plugin.HookBeforeChat`）注入到每次新建的 agent 裡。
+- `HookSessionAgentBuilt`：把 `cron_add`／`cron_delete`／`cron_list` 三個工具與 `/cron` 指令（`agent.Plugin.Commands`）注入到每次新建的 agent 裡。
 
 每個 agent 的 cron 工作獨立存放於 `<loam_path>/cron.json`，互不干擾。
 
@@ -54,7 +54,7 @@
 
 ## 4. `/cron` 指令
 
-`agent.Plugin.HookBeforeChat` 攔截以 `/cron` 開頭的訊息，直接處理並回覆（`skip=true`，不進模型呼叫）：
+`agent.Plugin.Commands` 註冊的 `/cron` 指令直接處理並回覆（不進模型呼叫）：
 
 | 指令 | 行為 |
 |---|---|

@@ -65,18 +65,20 @@ func (sp *SessionPlugin) loadCurrentPage() {
 	sp.currentPage = p
 }
 
-// BeforeChat intercepts the "/compact" command: it compacts the history
-// unconditionally (ignoring HighContextUsage) and sets req.InitMessages to
-// the compacted history, which Process persists as this turn's final
-// history, so the next turn starts from it. Any other input is passed
-// through unchanged.
-func (sp *SessionPlugin) BeforeChat(ctx agent.Context, req *agent.TurnRequest) (string, bool) {
-	if !isCompactCommand(req.Text()) {
-		return "", false
+// compactCommand handles the "/compact" command: it compacts the history
+// unconditionally (ignoring HighContextUsage) and rewrites req.InitMessages
+// to the compacted history, which Process persists as this turn's final
+// history, so the next turn starts from it.
+func (sp *SessionPlugin) compactCommand(ctx agent.Context, req *agent.TurnRequest) string {
+	if strings.TrimSpace(req.Text()) != "/compact" {
+		return "Usage: /compact"
 	}
-	compacted, err := sp.compact(ctx, sp.session.Messages)
+	// Everything before the user's "/compact" message is the history to
+	// compact.
+	history := req.InitMessages[:len(req.InitMessages)-1]
+	compacted, err := sp.compact(ctx, history)
 	if err != nil {
-		return "壓縮失敗：" + err.Error(), true
+		return "壓縮失敗：" + err.Error()
 	}
 	// Re-append the "/compact" user message so the compacted history keeps
 	// alternating roles; otherwise the confirmation reply would sit right
@@ -84,12 +86,7 @@ func (sp *SessionPlugin) BeforeChat(ctx agent.Context, req *agent.TurnRequest) (
 	compacted = append(compacted, req.RequestMessage)
 	req.InitMessages = compacted
 	sp.session.Messages = compacted
-	return "已壓縮對話歷史。", true
-}
-
-// isCompactCommand reports whether input is the "/compact" command.
-func isCompactCommand(input string) bool {
-	return strings.TrimSpace(input) == "/compact"
+	return "已壓縮對話歷史。"
 }
 
 // AfterChat updates sp.session with this turn's final messages (the loop's

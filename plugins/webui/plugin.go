@@ -101,11 +101,10 @@ func (p *Plugin) newStreamPlugin(ga *gateway.Agent) *agent.Plugin {
 		// Forward the user message so the browser shows it even when the
 		// turn was triggered from another channel, not the web UI, and
 		// start recording the in-progress turn.
-		HookBeforeChat: func(ctx agent.Context, req *agent.TurnRequest) (string, bool) {
+		HookBeforeChat: func(ctx agent.Context, req *agent.TurnRequest) {
 			id := sessionID(ctx)
 			p.hub.setTurn(id, req.Text())
 			p.hub.publish(id, sseEvent{Type: "message", Data: map[string]any{"content": req.Text()}})
-			return "", false
 		},
 		HookStepDelta: func(ctx agent.Context, step int, thinking string, text string) {
 			if text == "" {

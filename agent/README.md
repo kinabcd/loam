@@ -83,8 +83,9 @@ fmt.Println(result.Text)
 type Plugin struct {
     Prompt            func() string
     Tools             func() []Tool
+    Commands          func() []Command
     HookBuildMessages func(ctx context.Context, messages Messages) Messages
-    HookBeforeChat    func(ctx context.Context, req *TurnRequest) (response string, skip bool)
+    HookBeforeChat    func(ctx context.Context, req *TurnRequest)
     HookBeforeStep    func(ctx context.Context, step int, messages Messages) Messages
     HookStepDelta     func(ctx context.Context, step int, thinking string, text string)
     HookStepFinish    func(ctx context.Context, step StepResult)
@@ -118,8 +119,9 @@ type AfterStepInfo struct {
 |---|---|
 | `Prompt` | 串接所有 plugin 的輸出，作為 system prompt |
 | `Tools` | 提供本回合可用的 `Tool` |
+| `Commands` | 提供本 plugin 處理的 slash command；觸發時直接執行、跳過 LLM 呼叫（`HookBeforeChat` 仍會先執行） |
 | `HookBuildMessages` | 送出請求前可修改要送出的歷史（`SessionPlugin` 用它從 store 重新載入 session） |
-| `HookBeforeChat` | 收到本回合的 `*TurnRequest`（`req.Text()` 取使用者輸入文字）；要改寫歷史就直接改 `req.InitMessages`；回傳 `skip=true` 時以回傳字串當回應、跳過 LLM 呼叫。所有 hook 都會執行，第一個 `skip=true` 的回應生效 |
+| `HookBeforeChat` | 收到本回合的 `*TurnRequest`（`req.Text()` 取使用者輸入文字）；要改寫歷史就直接改 `req.InitMessages`。要跳過 LLM 直接回應請改用 `Commands` |
 | `HookBeforeStep` | 每個 step 的 model call 前觸發（含第一個 step）；回傳值取代歷史，可用來附加／改寫 |
 | `HookStepDelta` | `Process` 一律走 `DoStream`；任一 plugin 設定後，每個 text／thinking 增量都會餵給所有設定的 hook。每次呼叫 `thinking` 與 `text` 必有一個不為空 |
 | `HookStepFinish` | 每個 generation step 完成後觸發 |
@@ -128,6 +130,22 @@ type AfterStepInfo struct {
 | `HookAfterStep` | 每個 step 的 round-trip 併入歷史後觸發（含最後一個無 tool 的 step）；收到 `AfterStepInfo`（step、messages、`ContextTokens`、`HighContextUsage`），回傳值取代歷史，可用來壓縮／改寫 |
 | `HookAnswer` | 模型答案併入歷史後、`HookAfterChat` 之前觸發 |
 | `HookAfterChat` | 接收 `*TurnRequest` 與 `*TurnResult`（最終歷史在 `result.FinalMessages`，可能已被 `HookAfterStep` 壓縮／改寫），供持久化／記憶類 plugin 使用 |
+
+## `Command`
+
+```go
+type Command struct {
+    Name        string
+    Description string
+    Run         func(ctx Context, req *TurnRequest) string
+}
+```
+
+- `Name`：觸發用的指令名（不含前導 `/`），例如 `"exec"` 對應 `/exec`。
+- `Description`：說明指令用法。
+- `Run`：實際執行的函式；`req` 帶本回合的使用者訊息與歷史（`req.Text()` 取輸入文字），指令可直接改寫 `req.InitMessages`（例如 `/compact`），回傳字串直接顯示給使用者。
+
+`Process` 先執行 `HookBeforeChat`，再檢查使用者輸入：第一個空白分隔的字若以 `/` 開頭且與某個 `Name` 相符，就跳過 LLM 呼叫，改由該 `Command.Run` 處理。多個 plugin 提供同名指令時，slice 順序靠前者生效。指令結果仍會走 `HookBeforeStep`／`HookStepDelta`／`HookStepFinish`／`HookAfterStep`／`HookAnswer`／`HookAfterChat`，所以 session 持久化等 hook 照常運作。
 
 ## `Messages`
 

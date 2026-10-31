@@ -18,21 +18,24 @@ import (
 
 // NewPlugin returns a Plugin exposing the "exec" tool: run an arbitrary
 // shell command in workingDir, auto-executed with no confirmation. It also
-// intercepts the user's "/exec" command via HookBeforeChat.
+// registers the "/exec" command.
 func NewPlugin(workingDir string) *agent.Plugin {
 	return &agent.Plugin{
 		Tools: func() []agent.Tool {
 			return []agent.Tool{newExecTool(workingDir)}
 		},
-		HookBeforeChat: func(ctx agent.Context, req *agent.TurnRequest) (string, bool) {
-			cmd, wd, timeout, ok := parseExecCommand(req.Text())
-			if !ok {
-				return "", false
-			}
-			if cmd == "" {
-				return "usage: /exec [-wd <path>] [-t <sec>] cmd", true
-			}
-			return formatRaw(runCommand(ctx, cmd, wd, timeout, workingDir)), true
+		Commands: func() []agent.Command {
+			return []agent.Command{{
+				Name:        "exec",
+				Description: "run a shell command: /exec [-wd <path>] [-t <sec>] cmd",
+				Run: func(ctx agent.Context, req *agent.TurnRequest) string {
+					cmd, wd, timeout, ok := parseExecCommand(req.Text())
+					if !ok || cmd == "" {
+						return "usage: /exec [-wd <path>] [-t <sec>] cmd"
+					}
+					return formatRaw(runCommand(ctx, cmd, wd, timeout, workingDir))
+				},
+			}}
 		},
 	}
 }

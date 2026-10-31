@@ -65,19 +65,21 @@ func (p *Plugin) hookSessionAgentBuilt(ga *gateway.Agent, ag *agent.Agent) {
 	ag.Plugins = append(ag.Plugins, p.newAgentPlugin(cs))
 }
 
+// dispatchCronCommand handles the subcommand fields of a /cron command
+// (fields[0] is the subcommand, the rest are its arguments).
 func (p *Plugin) dispatchCronCommand(ctx context.Context, cs *CronStore, fields []string) string {
-	if len(fields) < 2 {
+	if len(fields) == 0 {
 		return "Usage: /cron list | /cron add <schedule> <prompt> | /cron del <id>"
 	}
-	switch fields[1] {
+	switch fields[0] {
 	case "list":
 		return listJobs(cs)
 	case "add":
-		return p.handleCronAdd(ctx, cs, fields[2:])
+		return p.handleCronAdd(ctx, cs, fields[1:])
 	case "del":
-		return p.handleCronDel(cs, fields[2:])
+		return p.handleCronDel(cs, fields[1:])
 	default:
-		return "Unknown /cron subcommand: " + fields[1] + "\nUsage: /cron list | /cron add <schedule> <prompt> | /cron del <id>"
+		return "Unknown /cron subcommand: " + fields[0] + "\nUsage: /cron list | /cron add <schedule> <prompt> | /cron del <id>"
 	}
 }
 
@@ -128,20 +130,21 @@ func (p *Plugin) newAgentPlugin(store *CronStore) *agent.Plugin {
 		Tools: func() []agent.Tool {
 			return []agent.Tool{newCronAddTool(store), newCronDeleteTool(store), newCronListTool(store)}
 		},
-		HookBeforeChat: func(ctx agent.Context, req *agent.TurnRequest) (string, bool) {
-			return p.handleCronCommand(ctx, store, req.Text())
+		Commands: func() []agent.Command {
+			return []agent.Command{{
+				Name:        "cron",
+				Description: "manage scheduled jobs: /cron list | /cron add <schedule> <prompt> | /cron del <id>",
+				Run: func(ctx agent.Context, req *agent.TurnRequest) string {
+					fields := strings.Fields(req.Text())
+					// Drop the leading "/cron"; the rest are the subcommand fields.
+					if len(fields) > 0 && strings.HasPrefix(fields[0], "/cron") {
+						fields = fields[1:]
+					}
+					return p.dispatchCronCommand(ctx, store, fields)
+				},
+			}}
 		},
 	}
-}
-
-// handleCronCommand intercepts /cron commands and answers them directly,
-// skipping the model call. Non-/cron input is passed through unchanged.
-func (p *Plugin) handleCronCommand(ctx context.Context, cs *CronStore, input string) (string, bool) {
-	fields := strings.Fields(input)
-	if len(fields) == 0 || fields[0] != "/cron" {
-		return "", false
-	}
-	return p.dispatchCronCommand(ctx, cs, fields), true
 }
 
 type cronAddInput struct {

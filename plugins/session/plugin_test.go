@@ -302,29 +302,10 @@ func TestAfterChatReceivesCompactedHistory(t *testing.T) {
 	}
 }
 
-func TestIsCompactCommand(t *testing.T) {
-	tests := []struct {
-		input string
-		want  bool
-	}{
-		{"/compact", true},
-		{"  /compact  ", true},
-		{"/compact extra", false},
-		{"/compactx", false},
-		{"hello", false},
-		{"", false},
-	}
-	for _, tt := range tests {
-		if got := isCompactCommand(tt.input); got != tt.want {
-			t.Fatalf("isCompactCommand(%q) = %v, want %v", tt.input, got, tt.want)
-		}
-	}
-}
-
-// TestBeforeChatCompact verifies that "/compact" compacts the session
+// TestCompactCommand verifies that "/compact" compacts the session
 // unconditionally and saves it, so the next turn starts from the compacted
 // history. The model is called only for the compaction, not for a reply.
-func TestBeforeChatCompact(t *testing.T) {
+func TestCompactCommand(t *testing.T) {
 	loamPath := t.TempDir()
 	sessionID := NewSessionID()
 
@@ -400,9 +381,9 @@ func TestBeforeChatCompact(t *testing.T) {
 	}
 }
 
-// TestBeforeChatNonCompactPassesThrough verifies that non-command input is
-// not intercepted: no compaction happens and the model is called normally.
-func TestBeforeChatNonCompactPassesThrough(t *testing.T) {
+// TestNonCompactPassesThrough verifies that non-command input is not
+// intercepted: no compaction happens and the model is called normally.
+func TestNonCompactPassesThrough(t *testing.T) {
 	loamPath := t.TempDir()
 	sessionID := NewSessionID()
 

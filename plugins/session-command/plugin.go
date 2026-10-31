@@ -13,8 +13,8 @@ import (
 	"github.com/kinabcd/loam/plugins/session"
 )
 
-// NewPlugin returns a gateway.Plugin that intercepts /session commands and
-// answers them directly, skipping the model call.
+// NewPlugin returns a gateway.Plugin that registers the /session command on
+// each session's agent.
 func NewPlugin() *gateway.Plugin {
 	return &gateway.Plugin{
 		HookSessionAgentBuilt: func(ga *gateway.Agent, ag *agent.Agent) {
@@ -23,47 +23,52 @@ func NewPlugin() *gateway.Plugin {
 	}
 }
 
-// newAgentPlugin exposes the /session command as a HookBeforeChat on the
-// per-session agent.
+// newAgentPlugin exposes the /session command on the per-session agent.
 func newAgentPlugin(ga *gateway.Agent) *agent.Plugin {
 	return &agent.Plugin{
-		HookBeforeChat: func(ctx agent.Context, req *agent.TurnRequest) (string, bool) {
-			return handleSessionCommand(ctx, ga, req.Text())
+		Commands: func() []agent.Command {
+			return []agent.Command{{
+				Name:        "session",
+				Description: "show, start, or switch sessions: /session | /session new | /session <id>",
+				Run: func(ctx agent.Context, req *agent.TurnRequest) string {
+					return handleSessionCommand(ctx, ga, req.Text())
+				},
+			}}
 		},
 	}
 }
 
 // handleSessionCommand handles /session, /session new and /session <id>.
 // The channel/target come from the channel context in ctx.
-func handleSessionCommand(ctx context.Context, ga *gateway.Agent, input string) (string, bool) {
+func handleSessionCommand(ctx context.Context, ga *gateway.Agent, input string) string {
 	channel, target, ok := gateway.ChannelContextFrom(ctx)
 	if !ok {
-		return "", false
+		return "error: /session requires a channel context"
 	}
 	fields := strings.Fields(input)
-	if len(fields) == 0 || fields[0] != "/session" {
-		return "", false
+	if len(fields) > 0 && strings.HasPrefix(fields[0], "/session") {
+		fields = fields[1:]
 	}
 	switch {
-	case len(fields) == 1:
-		return statusAndList(ga, channel, target), true
-	case len(fields) == 2 && fields[1] == "new":
+	case len(fields) == 0:
+		return statusAndList(ga, channel, target)
+	case len(fields) == 1 && fields[0] == "new":
 		sessionID := session.NewSessionID()
 		if err := ga.Sessions.SetSession(channel, target, sessionID); err != nil {
-			return "error: " + err.Error(), true
+			return "error: " + err.Error()
 		}
-		return "Switched to new session " + sessionID, true
-	case len(fields) == 2:
-		id := fields[1]
+		return "Switched to new session " + sessionID
+	case len(fields) == 1:
+		id := fields[0]
 		if _, err := ga.Store.Load(id); err != nil {
-			return "error: " + err.Error(), true
+			return "error: " + err.Error()
 		}
 		if err := ga.Sessions.SetSession(channel, target, id); err != nil {
-			return "error: " + err.Error(), true
+			return "error: " + err.Error()
 		}
-		return "Switched to session " + id, true
+		return "Switched to session " + id
 	default:
-		return "Usage: /session | /session new | /session <id>", true
+		return "Usage: /session | /session new | /session <id>"
 	}
 }
 

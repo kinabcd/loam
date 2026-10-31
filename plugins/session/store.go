@@ -39,9 +39,15 @@ func (st *Store) NewPlugin(sessionID string, model provider.LanguageModel) *agen
 	sp := &SessionPlugin{model: model, store: st, session: &Session{ID: sessionID}}
 	return &agent.Plugin{
 		HookBuildMessages: sp.BuildMessages,
-		HookBeforeChat:    sp.BeforeChat,
 		HookAfterStep:     sp.AfterStep,
 		HookAfterChat:     sp.AfterChat,
+		Commands: func() []agent.Command {
+			return []agent.Command{{
+				Name:        "compact",
+				Description: "compact the conversation history: /compact",
+				Run:         sp.compactCommand,
+			}}
+		},
 	}
 }
 

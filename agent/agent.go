@@ -103,30 +103,15 @@ func (a *Agent) Process(parentCtx context.Context, userInput string, attachments
 	}
 
 	var result *TurnResult
-	// BeforeChat may rewrite req.InitMessages (e.g. compaction).
-	resp, skip := a.Plugins.BeforeChat(ctx, req)
-	messages = slices.Clone(req.InitMessages)
-	if skip {
-		messages = a.Plugins.BeforeStep(ctx, 1, messages)
-		a.Plugins.StepDelta(ctx, 1, "", resp)
-		stepResult := StepResult{Number: 1, Text: resp, FinishReason: provider.FinishStop}
-		a.Plugins.StepFinish(ctx, stepResult)
-		var respMsgs Messages
-		respMsgs.AppendAssistant(resp)
-		result = &TurnResult{
-			ID:               req.ID,
-			FinishReason:     provider.FinishStop,
-			Steps:            []StepResult{stepResult},
-			ResponseMessages: respMsgs,
-			FinalMessages:    append(messages, respMsgs...),
-		}
-		info := AfterStepInfo{
-			Step:             1,
-			Messages:         result.FinalMessages,
-			ContextTokens:    0,
-			HighContextUsage: false,
-		}
-		result.FinalMessages = a.Plugins.AfterStep(ctx, info)
+	// BeforeChat runs for every turn, including triggered commands, and may
+	// rewrite req.InitMessages (e.g. compaction).
+	a.Plugins.BeforeChat(ctx, req)
+
+	// A triggered command is handled directly, skipping the model call. Run
+	// may rewrite req.InitMessages (e.g. /compact); the reply is appended to
+	// whatever it leaves there.
+	if cmd, _, ok := a.Plugins.MatchCommand(userInput); ok {
+		result = a.finishDirectReply(ctx, req, cmd.Run(ctx, req))
 	} else {
 		var err error
 		result, err = runToolLoop(ctx, a.Model, a.Params, req, a.MaxSteps, loopHooks{
@@ -166,6 +151,31 @@ func (a *Agent) Process(parentCtx context.Context, userInput string, attachments
 	a.Plugins.AfterChat(ctx, req, result)
 
 	return result, nil
+}
+
+// finishDirectReply builds a single-step TurnResult for a reply that skips
+// the model call (a triggered command). The reply is appended to
+// req.InitMessages, which the command may have rewritten.
+func (a *Agent) finishDirectReply(ctx Context, req *TurnRequest, resp string) *TurnResult {
+	messages := a.Plugins.BeforeStep(ctx, 1, slices.Clone(req.InitMessages))
+	a.Plugins.StepDelta(ctx, 1, "", resp)
+	a.Plugins.StepFinish(ctx, StepResult{Number: 1, Text: resp, FinishReason: provider.FinishStop})
+	var respMsgs Messages
+	respMsgs.AppendAssistant(resp)
+	result := &TurnResult{
+		ID:               req.ID,
+		FinishReason:     provider.FinishStop,
+		Steps:            []StepResult{{Number: 1, Text: resp, FinishReason: provider.FinishStop}},
+		ResponseMessages: respMsgs,
+		FinalMessages:    append(messages, respMsgs...),
+	}
+	result.FinalMessages = a.Plugins.AfterStep(ctx, AfterStepInfo{
+		Step:             1,
+		Messages:         result.FinalMessages,
+		ContextTokens:    0,
+		HighContextUsage: false,
+	})
+	return result
 }
 
 // attachImageToolResults turns image data URIs in tool results into

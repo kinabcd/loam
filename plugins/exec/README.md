@@ -28,7 +28,7 @@ https://a.b/c?x=1&y=2
 
 ## /exec 指令
 
-透過 `HookBeforeChat` 攔截使用者的 `/exec` 指令，執行方式與 `exec` 工具相同：
+透過 `agent.Plugin.Commands` 註冊 `/exec` 指令，執行方式與 `exec` 工具相同：
 
 ```
 /exec [-wd <path>] [-t <sec>] cmd

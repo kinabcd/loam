@@ -6,6 +6,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/zendev-sh/goai/provider"
+
+	"github.com/kinabcd/loam/agent"
 	"github.com/kinabcd/loam/gateway"
 )
 
@@ -171,26 +174,25 @@ func newTestCronPlugin(t *testing.T) (*Plugin, *CronStore) {
 	return p, cs
 }
 
-func TestCronCommandPassesThroughNonCron(t *testing.T) {
-	p, _ := newTestCronPlugin(t)
-
-	// "hello" is not a /cron command.
-	if _, skip := p.handleCronCommand(context.Background(), nil, "hello"); skip {
-		t.Fatal("expected non-/cron message to pass through")
+// runCronCommand runs the plugin's /cron command on the given input text.
+func runCronCommand(t *testing.T, p *Plugin, cs *CronStore, ctx context.Context, input string) string {
+	t.Helper()
+	cmds := p.newAgentPlugin(cs).Commands()
+	if len(cmds) != 1 || cmds[0].Name != "cron" {
+		t.Fatalf("Commands() = %+v, want a single 'cron' command", cmds)
 	}
-	// /cronfoo is not a /cron command either.
-	if _, skip := p.handleCronCommand(context.Background(), nil, "/cronfoo bar"); skip {
-		t.Fatal("expected /cronfoo to pass through")
-	}
+	msgs := agent.Messages{{
+		Role:    provider.RoleUser,
+		Content: []provider.Part{{Type: provider.PartText, Text: input}},
+	}}
+	req := &agent.TurnRequest{RequestMessage: msgs[0], InitMessages: msgs}
+	return cmds[0].Run(agent.NewContext(ctx), req)
 }
 
 func TestCronCommandList(t *testing.T) {
 	p, cs := newTestCronPlugin(t)
 
-	out, skip := p.handleCronCommand(context.Background(), cs, "/cron list")
-	if !skip {
-		t.Fatal("expected /cron list to be intercepted")
-	}
+	out := runCronCommand(t, p, cs, context.Background(), "/cron list")
 	if out != "No cron jobs scheduled." {
 		t.Fatalf("unexpected list output: %q", out)
 	}
@@ -198,7 +200,7 @@ func TestCronCommandList(t *testing.T) {
 	if _, err := cs.Add("* * * * *", "p", "c", "t"); err != nil {
 		t.Fatal(err)
 	}
-	out, _ = p.handleCronCommand(context.Background(), cs, "/cron list")
+	out = runCronCommand(t, p, cs, context.Background(), "/cron list")
 	if !strings.Contains(out, "schedule=") || !strings.Contains(out, "prompt=") {
 		t.Fatalf("unexpected list output: %q", out)
 	}
@@ -208,10 +210,7 @@ func TestCronCommandAddAndDel(t *testing.T) {
 	p, cs := newTestCronPlugin(t)
 	ctx := gateway.WithChannelContext(context.Background(), "telegram-main", "42")
 
-	out, skip := p.handleCronCommand(ctx, cs, "/cron add 0 9 * * * remind me to stretch")
-	if !skip {
-		t.Fatal("expected /cron add to be intercepted")
-	}
+	out := runCronCommand(t, p, cs, ctx, "/cron add 0 9 * * * remind me to stretch")
 	if !strings.Contains(out, "Created cron job") {
 		t.Fatalf("unexpected add output: %q", out)
 	}
@@ -226,7 +225,7 @@ func TestCronCommandAddAndDel(t *testing.T) {
 		t.Fatalf("unexpected prompt: %q", jobs[0].Prompt)
 	}
 
-	out, _ = p.handleCronCommand(ctx, cs, "/cron del "+jobs[0].ID)
+	out = runCronCommand(t, p, cs, ctx, "/cron del "+jobs[0].ID)
 	if !strings.Contains(out, "Deleted cron job") {
 		t.Fatalf("unexpected del output: %q", out)
 	}
@@ -240,22 +239,22 @@ func TestCronCommandAddErrors(t *testing.T) {
 	ctx := gateway.WithChannelContext(context.Background(), "c", "t")
 
 	// Missing schedule/prompt (fewer than 5 schedule fields).
-	out, _ := p.handleCronCommand(ctx, cs, "/cron add")
+	out := runCronCommand(t, p, cs, ctx, "/cron add")
 	if !strings.Contains(out, "Usage") {
 		t.Fatalf("expected usage hint, got %q", out)
 	}
 	// Invalid schedule.
-	out, _ = p.handleCronCommand(ctx, cs, "/cron add not a schedule here do it")
+	out = runCronCommand(t, p, cs, ctx, "/cron add not a schedule here do it")
 	if !strings.Contains(out, "invalid cron schedule") {
 		t.Fatalf("expected invalid schedule error, got %q", out)
 	}
 	// Unknown subcommand.
-	out, _ = p.handleCronCommand(ctx, cs, "/cron frobnicate")
+	out = runCronCommand(t, p, cs, ctx, "/cron frobnicate")
 	if !strings.Contains(out, "Unknown /cron subcommand") {
 		t.Fatalf("expected unknown subcommand error, got %q", out)
 	}
 	// Deleting a nonexistent id.
-	out, _ = p.handleCronCommand(ctx, cs, "/cron del nope")
+	out = runCronCommand(t, p, cs, ctx, "/cron del nope")
 	if !strings.Contains(out, "no cron job with id") {
 		t.Fatalf("expected delete error, got %q", out)
 	}

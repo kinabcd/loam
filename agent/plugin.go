@@ -27,6 +27,21 @@ func (ac *agentContext) EmitBeforeCompacting(messages Messages) {
 	}
 }
 
+// Command is a user-facing slash command handled directly by a plugin,
+// skipping the model call.
+type Command struct {
+	// Name is the trigger without the leading slash, e.g. "exec" for "/exec".
+	Name string
+
+	// Description explains how to use the command.
+	Description string
+
+	// Run handles the command. req carries the turn's user message and
+	// history; a command may rewrite req.InitMessages (e.g. /compact). The
+	// returned string is shown to the user.
+	Run func(ctx Context, req *TurnRequest) string
+}
+
 // Plugin extends an agent's behavior via optional hooks. Any field may be
 // left nil, in which case that hook is skipped.
 type Plugin struct {
@@ -36,6 +51,11 @@ type Plugin struct {
 	// Tools returns the set of tools the plugin makes available to the agent.
 	Tools func() []Tool
 
+	// Commands returns the slash commands the plugin handles directly. A
+	// triggered command skips the model call; BeforeChat hooks still run
+	// first.
+	Commands func() []Command
+
 	// HookBuildMessages runs before a chat request is sent, letting the plugin
 	// transform or augment the outgoing message list.
 	HookBuildMessages func(ctx Context, messages Messages) Messages
@@ -43,9 +63,7 @@ type Plugin struct {
 	// HookBeforeChat runs before a chat request is sent. req carries the
 	// turn's user message and the built message history. A hook that
 	// rewrites the history (e.g. compaction) sets req.InitMessages directly.
-	// All hooks run even after one returns skip=true; the first skip's
-	// string is used as the response and the chat call is skipped.
-	HookBeforeChat func(ctx Context, req *TurnRequest) (string, bool)
+	HookBeforeChat func(ctx Context, req *TurnRequest)
 
 	// HookBeforeStep runs before every step's model call, including the
 	// first. The returned slice REPLACES the message history for the next
@@ -122,6 +140,34 @@ func (ps Plugins) Tools() []Tool {
 		}
 	}
 	return tools
+}
+
+// Commands returns the combined command set of all plugins, in plugin order.
+func (ps Plugins) Commands() []Command {
+	var cmds []Command
+	for _, p := range ps {
+		if p.Commands != nil {
+			cmds = append(cmds, p.Commands()...)
+		}
+	}
+	return cmds
+}
+
+// MatchCommand reports whether input triggers a command. It matches the
+// first word of input against the command names (case-sensitive, no leading
+// slash) and returns the command plus the remaining input text.
+func (ps Plugins) MatchCommand(input string) (Command, string, bool) {
+	fields := strings.Fields(input)
+	if len(fields) == 0 || !strings.HasPrefix(fields[0], "/") {
+		return Command{}, "", false
+	}
+	name := fields[0][1:]
+	for _, c := range ps.Commands() {
+		if c.Name == name {
+			return c, strings.TrimSpace(input[len(fields[0]):]), true
+		}
+	}
+	return Command{}, "", false
 }
 
 // BeforeStep runs every plugin's HookBeforeStep in order, before each step's
@@ -217,21 +263,13 @@ func (ps Plugins) BuildMessages(ctx Context, messages Messages) Messages {
 	return messages
 }
 
-// BeforeChat runs every plugin's HookBeforeChat in order. All hooks run
-// even after one returns skip=true; the first skip's response is returned.
-func (ps Plugins) BeforeChat(ctx Context, req *TurnRequest) (string, bool) {
-	var resp string
-	skip := false
+// BeforeChat runs every plugin's HookBeforeChat in order.
+func (ps Plugins) BeforeChat(ctx Context, req *TurnRequest) {
 	for _, p := range ps {
-		if p.HookBeforeChat == nil {
-			continue
-		}
-		r, s := p.HookBeforeChat(ctx, req)
-		if s && !skip {
-			resp, skip = r, true
+		if p.HookBeforeChat != nil {
+			p.HookBeforeChat(ctx, req)
 		}
 	}
-	return resp, skip
 }
 
 // Answer runs every plugin's HookAnswer in order.

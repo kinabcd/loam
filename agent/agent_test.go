@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"sync"
 	"testing"
 
@@ -102,65 +103,134 @@ func TestProcessAnswerHookFiresBeforeAfterChat(t *testing.T) {
 	}
 }
 
-// TestProcessBeforeChatSkipAfterChatGetsFullHistory verifies that when
-// BeforeChat skips the model call, AfterChat still receives the full
-// transcript: the user message plus the synthetic assistant reply.
-func TestProcessBeforeChatSkipAfterChatGetsFullHistory(t *testing.T) {
-	a := newTestAgent(t, &streamingFakeModel{text: "unused"})
+// TestProcessCommandSkipsModel verifies that a triggered command is handled
+// by its Run func: the model is not called, BeforeChat still runs (before
+// the command), and the command's output becomes the turn's reply.
+func TestProcessCommandSkipsModel(t *testing.T) {
+	model := &streamingFakeModel{text: "should not be used"}
+	a := newTestAgent(t, model)
 
-	var got Messages
-	var gotReq *TurnRequest
+	var order []string
+	var gotInput string
 	a.Plugins = Plugins{{
-		HookBeforeChat: func(ctx Context, req *TurnRequest) (string, bool) {
-			return "skipped reply", true
+		HookBeforeChat: func(ctx Context, req *TurnRequest) {
+			order = append(order, "before_chat")
 		},
-		HookAfterChat: func(ctx Context, req *TurnRequest, result *TurnResult) {
-			got = result.FinalMessages
-			gotReq = req
+		Commands: func() []Command {
+			return []Command{{
+				Name:        "hello",
+				Description: "greet",
+				Run: func(ctx Context, req *TurnRequest) string {
+					order = append(order, "command")
+					gotInput = strings.TrimSpace(strings.TrimPrefix(req.Text(), "/hello"))
+					return "hello " + gotInput
+				},
+			}}
 		},
 	}}
 
-	if _, err := a.Process(context.Background(), "hello"); err != nil {
+	result, err := a.Process(context.Background(), "/hello world")
+	if err != nil {
 		t.Fatalf("Process: %v", err)
 	}
-	if len(got) != 2 {
-		t.Fatalf("AfterChat got %d messages, want 2: %+v", len(got), got)
+	if len(order) != 2 || order[0] != "before_chat" || order[1] != "command" {
+		t.Fatalf("hook order = %v, want [before_chat command]", order)
 	}
-	if got[0].Role != provider.RoleUser || got[0].Content[0].Text != "hello" {
-		t.Fatalf("first message = %+v, want user 'hello'", got[0])
+	if gotInput != "world" {
+		t.Fatalf("command input = %q, want %q", gotInput, "world")
 	}
-	if got[1].Role != provider.RoleAssistant || got[1].Content[0].Text != "skipped reply" {
-		t.Fatalf("second message = %+v, want assistant 'skipped reply'", got[1])
-	}
-	if gotReq.RequestMessage.Role != provider.RoleUser || gotReq.RequestMessage.Content[0].Text != "hello" {
-		t.Fatalf("RequestMessage = %+v, want user 'hello'", gotReq.RequestMessage)
+	if result.Text() != "hello world" {
+		t.Fatalf("result.Text() = %q, want %q", result.Text(), "hello world")
 	}
 }
 
-// TestBeforeChatRunsAllHooksAfterSkip verifies that a skip=true from an
-// earlier hook does not stop later hooks from running, and that the first
-// skip's response is the one returned.
-func TestBeforeChatRunsAllHooksAfterSkip(t *testing.T) {
-	var secondRan bool
+// TestMatchCommand verifies command matching: leading slash required, first
+// word only, remainder passed through, first plugin wins on duplicates.
+func TestMatchCommand(t *testing.T) {
 	ps := Plugins{
-		{HookBeforeChat: func(ctx Context, req *TurnRequest) (string, bool) {
-			return "first skip", true
+		{Commands: func() []Command {
+			return []Command{{Name: "a", Run: func(Context, *TurnRequest) string { return "a" }}}
 		}},
-		{HookBeforeChat: func(ctx Context, req *TurnRequest) (string, bool) {
-			secondRan = true
-			return "second skip", true
+		{Commands: func() []Command {
+			return []Command{
+				{Name: "a", Run: func(Context, *TurnRequest) string { return "a2" }},
+				{Name: "b", Run: func(Context, *TurnRequest) string { return "b" }},
+			}
 		}},
 	}
 
-	resp, skip := ps.BeforeChat(&agentContext{Context: context.Background()}, &TurnRequest{})
-	if !skip {
-		t.Fatal("skip = false, want true")
+	cases := []struct {
+		input    string
+		wantName string
+		wantRest string
+		wantOK   bool
+	}{
+		{"/a", "a", "", true},
+		{"/a x y", "a", "x y", true},
+		{"/a   spaced   out  ", "a", "spaced   out", true},
+		{"/b", "b", "", true},
+		{"a", "", "", false},
+		{"a b", "", "", false},
+		{"/unknown", "", "", false},
+		{"", "", "", false},
 	}
-	if resp != "first skip" {
-		t.Fatalf("resp = %q, want %q", resp, "first skip")
+	for _, tc := range cases {
+		cmd, rest, ok := ps.MatchCommand(tc.input)
+		if ok != tc.wantOK {
+			t.Fatalf("MatchCommand(%q) ok = %v, want %v", tc.input, ok, tc.wantOK)
+		}
+		if !ok {
+			continue
+		}
+		if cmd.Name != tc.wantName {
+			t.Fatalf("MatchCommand(%q) name = %q, want %q", tc.input, cmd.Name, tc.wantName)
+		}
+		if rest != tc.wantRest {
+			t.Fatalf("MatchCommand(%q) rest = %q, want %q", tc.input, rest, tc.wantRest)
+		}
 	}
-	if !secondRan {
-		t.Fatal("second hook did not run after first hook skipped")
+
+	// First plugin wins on duplicate names.
+	cmd, _, _ := ps.MatchCommand("/a")
+	if resp := cmd.Run(NewContext(context.Background()), &TurnRequest{}); resp != "a" {
+		t.Fatal("duplicate command name: first plugin should win")
+	}
+}
+
+// TestProcessCommandRewritesHistory verifies that a command's Run can
+// rewrite req.InitMessages (e.g. /compact): the reply is appended to the
+// rewritten history, and AfterChat sees it as the final history.
+func TestProcessCommandRewritesHistory(t *testing.T) {
+	a := newTestAgent(t, &streamingFakeModel{text: "unused"})
+
+	var final Messages
+	a.Plugins = Plugins{{
+		Commands: func() []Command {
+			return []Command{{
+				Name: "compact",
+				Run: func(ctx Context, req *TurnRequest) string {
+					// Drop everything except the user's command message.
+					req.InitMessages = Messages{req.InitMessages[len(req.InitMessages)-1]}
+					return "compacted"
+				},
+			}}
+		},
+		HookAfterChat: func(ctx Context, req *TurnRequest, result *TurnResult) {
+			final = result.FinalMessages
+		},
+	}}
+
+	if _, err := a.Process(context.Background(), "/compact"); err != nil {
+		t.Fatalf("Process: %v", err)
+	}
+	if len(final) != 2 {
+		t.Fatalf("final history has %d messages, want 2: %+v", len(final), final)
+	}
+	if final[0].Role != provider.RoleUser || final[0].Content[0].Text != "/compact" {
+		t.Fatalf("first message = %+v, want user '/compact'", final[0])
+	}
+	if final[1].Role != provider.RoleAssistant || final[1].Content[0].Text != "compacted" {
+		t.Fatalf("second message = %+v, want assistant 'compacted'", final[1])
 	}
 }
 

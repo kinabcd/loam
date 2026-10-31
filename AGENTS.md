@@ -13,6 +13,10 @@ cd out
 ./loam-linux-amd64 -config_dir . <some_command>
 ```
 
+## Commit 規範
+
+- 只有在使用者明確要求 commit 時才 commit；完成改動後先讓使用者 review，不要主動 commit。
+
 ## 註解規範
 
 - 註解只需要說明用途和注意事項，不需要寫實作細節（例如「用 loop 實作」、「首次使用時建立」、「最後寫入者勝出」等）。

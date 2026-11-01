@@ -324,8 +324,9 @@ func TestHandleHistoryPagination(t *testing.T) {
 	s, ga := newTestServer(t)
 	ids := seedPages(t, ga, "sess-1", 5)
 
-	// Default limit is 3: the three newest pages, oldest first.
-	out := getJSON(t, s.handler(), "/api/agents/test-agent/sessions/sess-1/history")
+	// Each seeded page has one step, so limit=3 returns the three newest
+	// pages, oldest first.
+	out := getJSON(t, s.handler(), "/api/agents/test-agent/sessions/sess-1/history?limit=3")
 	pages := out["pages"].([]any)
 	if len(pages) != 3 {
 		t.Fatalf("got %d pages, want 3", len(pages))
@@ -345,6 +346,39 @@ func TestHandleHistoryPagination(t *testing.T) {
 	}
 	if pages[0].(map[string]any)["id"] != ids[0] || pages[1].(map[string]any)["id"] != ids[1] {
 		t.Fatalf("got page order %v..%v, want %s..%s", pages[0], pages[1], ids[0], ids[1])
+	}
+	if out["has_more"] != false {
+		t.Fatalf("want has_more=false")
+	}
+
+	// A page with more steps than the limit is still returned whole.
+	p := &session.Page{
+		SessionID:  "sess-2",
+		ID:         "page-1",
+		Messages: agent.Messages{
+			{Role: provider.RoleUser, Content: []provider.Part{{Type: provider.PartText, Text: "a"}}},
+			{Role: provider.RoleUser, Content: []provider.Part{{Type: provider.PartText, Text: "b"}}},
+			{Role: provider.RoleUser, Content: []provider.Part{{Type: provider.PartText, Text: "c"}}},
+		},
+	}
+	if err := ga.Store.SavePage(p); err != nil {
+		t.Fatalf("SavePage: %v", err)
+	}
+	sess, err := ga.Store.Load("sess-2")
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	sess.LastPage = "page-1"
+	if err := ga.Store.Save(sess); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	out = getJSON(t, s.handler(), "/api/agents/test-agent/sessions/sess-2/history?limit=2")
+	pages = out["pages"].([]any)
+	if len(pages) != 1 {
+		t.Fatalf("got %d pages, want 1", len(pages))
+	}
+	if got := len(pages[0].(map[string]any)["messages"].([]any)); got != 3 {
+		t.Fatalf("got %d steps, want 3", got)
 	}
 	if out["has_more"] != false {
 		t.Fatalf("want has_more=false")

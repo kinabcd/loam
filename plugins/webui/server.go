@@ -4,9 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
+	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -18,13 +21,13 @@ import (
 	"github.com/zendev-sh/goai/provider"
 )
 
-// defaultHistoryLimit is how many pages one history request returns when
+// defaultHistoryLimit is how many steps one history request returns when
 // the limit parameter is absent.
-const defaultHistoryLimit = 3
+const defaultHistoryLimit = 30
 
 // maxHistoryLimit caps the limit parameter so a single request cannot pull
 // an unbounded amount of history.
-const maxHistoryLimit = 50
+const maxHistoryLimit = 200
 
 // server holds the state the HTTP handlers need.
 type server struct {
@@ -177,8 +180,9 @@ type viewTool struct {
 	IsError bool   `json:"is_error"`
 }
 
-// handleHistory returns a window of the session's pages, newest-first by
-// default, with cursor pagination via the before parameter.
+// handleHistory returns a window of the session's pages, oldest-first, with
+// cursor pagination via the before parameter. The window is capped by step
+// count, so the returned step count may slightly exceed the limit.
 func (s *server) handleHistory(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
 	sessionID := r.PathValue("id")
@@ -203,43 +207,52 @@ func (s *server) handleHistory(w http.ResponseWriter, r *http.Request) {
 		limit = n
 	}
 
-	pages, err := ga.Store.Pages(sessionID)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to load pages: "+err.Error())
-		return
-	}
-
-	// start is the index of the page the window ends just before; without
-	// before it is one past the newest page.
-	start := len(pages)
+	// start is the newest page to include; without before it is the
+	// session's last page.
+	start := ""
 	if before != "" {
-		start = -1
-		for i, p := range pages {
-			if p.ID == before {
-				start = i
-				break
-			}
-		}
-		if start == -1 {
+		p, err := ga.Store.LoadPage(sessionID, before)
+		if errors.Is(err, os.ErrNotExist) {
 			writeError(w, http.StatusNotFound, "unknown page: "+before)
 			return
 		}
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "failed to load page: "+err.Error())
+			return
+		}
+		start = p.PrevPageID
+	} else {
+		sess, err := ga.Store.Load(sessionID)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "failed to load session: "+err.Error())
+			return
+		}
+		start = sess.LastPage
 	}
 
-	window := pages[max(start-limit, 0):start]
-
 	emojis := s.emojisFor(name)
-	out := make([]historyPage, 0, len(window))
-	for _, p := range window {
+	out := make([]historyPage, 0)
+	steps := 0
+	id := start
+	for id != "" && steps < limit {
+		p, err := ga.Store.LoadPage(sessionID, id)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "failed to load page: "+err.Error())
+			return
+		}
+		msgs := renderMessages(p.Messages, emojis)
+		steps += len(msgs)
 		out = append(out, historyPage{
 			ID:        p.ID,
 			CreatedAt: p.CreatedAt,
-			Messages:  renderMessages(p.Messages, emojis),
+			Messages:  msgs,
 		})
+		id = p.PrevPageID
 	}
+	slices.Reverse(out)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"pages":    out,
-		"has_more": start-limit > 0,
+		"has_more": id != "",
 	})
 }
 

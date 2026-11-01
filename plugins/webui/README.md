@@ -28,8 +28,9 @@
 
 `GET .../history?before=<pageID>&limit=<n>`：
 
-- 預設 `limit=3`（上限 50）；回傳 `{pages: [...], has_more: bool}`，pages 依時間由舊到新。
-- 不帶 `before` 時回傳最新的 `limit` 頁；帶 `before` 時回傳該頁之前的 `limit` 頁（`before` 未知回 404）。
+- `limit` 以 step 數計算，預設 30（上限 200）；回傳 `{pages: [...], has_more: bool}`，pages 依時間由舊到新。
+- 整頁回傳：從最新頁往前收，收滿 `limit` 個 step 為止，所以實際 step 數可能略超 `limit`。
+- 不帶 `before` 時從最新頁往前收；帶 `before` 時從該頁的前一頁往前收（`before` 未知回 404）。
 - 前端先載入最新一批，使用者往上滑動時以 `before=<最舊頁 ID>` 取更早的頁並 prepend。
 
 ## 3. SSE

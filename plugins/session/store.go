@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -265,9 +266,7 @@ func (st *Store) Pages(sessionID string) ([]*Page, error) {
 		pages = append(pages, p)
 		id = p.PrevPageID
 	}
-	for i, j := 0, len(pages)-1; i < j; i, j = i+1, j-1 {
-		pages[i], pages[j] = pages[j], pages[i]
-	}
+	slices.Reverse(pages)
 	return pages, nil
 }
 

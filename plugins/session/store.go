@@ -226,12 +226,18 @@ func (st *Store) LoadPage(sessionID, pageID string) (*Page, error) {
 	if err := json.Unmarshal(data, &p); err != nil {
 		return nil, err
 	}
+	if p.Messages == nil {
+		p.Messages = agent.Messages{}
+	}
 	return &p, nil
 }
 
 // SavePage writes one page to disk, creating the session's page directory
 // if missing.
 func (st *Store) SavePage(p *Page) error {
+	if p.Messages == nil {
+		p.Messages = agent.Messages{}
+	}
 	if err := os.MkdirAll(filepath.Join(st.dir, p.SessionID), 0o755); err != nil {
 		return err
 	}

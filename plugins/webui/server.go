@@ -226,11 +226,7 @@ func (s *server) handleHistory(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	from := start - limit
-	if from < 0 {
-		from = 0
-	}
-	window := pages[from:start]
+	window := pages[max(start-limit, 0):start]
 
 	emojis := s.emojisFor(name)
 	out := make([]historyPage, 0, len(window))
@@ -243,7 +239,7 @@ func (s *server) handleHistory(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"pages":    out,
-		"has_more": from > 0,
+		"has_more": start-limit > 0,
 	})
 }
 
@@ -251,7 +247,7 @@ func (s *server) handleHistory(w http.ResponseWriter, r *http.Request) {
 // messages become text blocks; assistant messages split into text plus tool
 // calls; tool-result messages are folded into their matching tool call.
 func renderMessages(messages agent.Messages, emojis map[string]string) []viewMessage {
-	var out []viewMessage
+	out := make([]viewMessage, 0, len(messages))
 	// toolIndex maps a tool call ID to the (message, tool) position in out
 	// so a later tool-result message can fill in the output.
 	toolIndex := map[string][2]int{}

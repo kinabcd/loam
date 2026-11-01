@@ -1,3 +1,11 @@
+// open links in a new tab instead of navigating away from the chat
+DOMPurify.addHook('afterSanitizeAttributes', node => {
+  if (node.tagName === 'A') {
+    node.target = '_blank';
+    node.rel = 'noopener';
+  }
+});
+
 function renderMarkdown(text) {
   const html = marked.parse(text || '', { breaks: true, gfm: true });
   return DOMPurify.sanitize(html);
@@ -75,8 +83,13 @@ function app() {
       this.sending = false;
       this.answering = false;
       this.resetStreaming();
+      this.messages = [];
+      this.hasMore = false;
+      this.oldestPage = null;
       const res = await fetch(this.historyURL(agent, id, null));
       const data = await res.json();
+      // the user may have switched sessions while the fetch was in flight
+      if (this.selectedAgent !== agent || this.selectedSession !== id) return;
       this.messages = data.pages.flatMap(p => p.messages);
       this.hasMore = data.has_more;
       this.oldestPage = data.pages.length ? data.pages[0].id : null;
@@ -97,16 +110,22 @@ function app() {
       const el = this.$refs.messages;
       const prevHeight = el.scrollHeight;
       const prevTop = el.scrollTop;
-      const res = await fetch(this.historyURL(this.selectedAgent, this.selectedSession, this.oldestPage));
-      if (res.ok) {
-        const data = await res.json();
-        const older = data.pages.flatMap(p => p.messages);
-        this.messages = older.concat(this.messages);
-        this.hasMore = data.has_more;
-        this.oldestPage = data.pages.length ? data.pages[0].id : null;
-        this.$nextTick(() => { el.scrollTop = el.scrollHeight - prevHeight + prevTop; });
+      const agent = this.selectedAgent, id = this.selectedSession;
+      try {
+        const res = await fetch(this.historyURL(agent, id, this.oldestPage));
+        if (res.ok) {
+          const data = await res.json();
+          // the user may have switched sessions while the fetch was in flight
+          if (this.selectedAgent !== agent || this.selectedSession !== id) return;
+          const older = data.pages.flatMap(p => p.messages);
+          this.messages = older.concat(this.messages);
+          this.hasMore = data.has_more;
+          this.oldestPage = data.pages.length ? data.pages[0].id : null;
+          this.$nextTick(() => { el.scrollTop = el.scrollHeight - prevHeight + prevTop; });
+        }
+      } finally {
+        this.loadingOlder = false;
       }
-      this.loadingOlder = false;
     },
 
     onScroll() {

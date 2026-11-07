@@ -14,6 +14,7 @@ import (
 
 	"github.com/kinabcd/loam/agent"
 	"github.com/kinabcd/loam/gateway"
+	"github.com/zendev-sh/goai/provider"
 )
 
 // defaultPort is the port the web UI listens on.
@@ -21,24 +22,57 @@ const defaultPort = 7381
 
 // Plugin is a gateway.Plugin serving the web UI.
 type Plugin struct {
-	hub    *hub
-	srv    *server
-	srvMu  sync.Mutex
+	hub   *hub
+	srv   *server
+	srvMu sync.Mutex
+
+	sessionsMu    sync.Mutex
+	sessionsTimer *time.Timer
 }
+
+// sessionsDebounce is how long session-list changes are gathered into one
+// sessions event.
+const sessionsDebounce = 50 * time.Millisecond
 
 func NewPlugin() *gateway.Plugin {
 	p := &Plugin{hub: newHub()}
 	return &gateway.Plugin{
-		HookGatewayStart:        p.hookGatewayStart,
-		HookSessionAgentBuilt:   p.hookSessionAgentBuilt,
-		HookSessionUpdate:       p.hookSessionUpdate,
+		HookGatewayStart:      p.hookGatewayStart,
+		HookSessionAgentBuilt: p.hookSessionAgentBuilt,
+		HookSessionUpdate:     p.hookSessionUpdate,
 	}
 }
 
-// hookSessionUpdate tells browsers watching the global stream that the
-// session list data changed.
+// hookSessionUpdate refreshes the session list shown in browsers after a
+// session's persisted data changed.
 func (p *Plugin) hookSessionUpdate(ga *gateway.Agent, sessionID string) {
-	p.hub.publish(globalKey, sseEvent{Type: "session", Data: map[string]any{"session": sessionID}})
+	p.notifySessions()
+}
+
+func (p *Plugin) server() *server {
+	p.srvMu.Lock()
+	defer p.srvMu.Unlock()
+	return p.srv
+}
+
+// notifySessions schedules a sessions event carrying the current session
+// list; changes within sessionsDebounce share one event.
+func (p *Plugin) notifySessions() {
+	p.sessionsMu.Lock()
+	defer p.sessionsMu.Unlock()
+	if p.sessionsTimer != nil {
+		return
+	}
+	p.sessionsTimer = time.AfterFunc(sessionsDebounce, p.flushSessions)
+}
+
+func (p *Plugin) flushSessions() {
+	p.sessionsMu.Lock()
+	p.sessionsTimer = nil
+	p.sessionsMu.Unlock()
+	if s := p.server(); s != nil {
+		p.hub.publish(globalKey, sseEvent{Type: "sessions", Data: s.agentsView()})
+	}
 }
 
 // hookGatewayStart starts the HTTP server; it shuts down when ctx is done.
@@ -77,10 +111,7 @@ func (p *Plugin) hookGatewayStart(ctx context.Context, g *gateway.Gateway) {
 // emojis for history rendering.
 func (p *Plugin) hookSessionAgentBuilt(ga *gateway.Agent, ag *agent.Agent) {
 	ag.Plugins = append(ag.Plugins, p.newStreamPlugin(ga))
-	p.srvMu.Lock()
-	s := p.srv
-	p.srvMu.Unlock()
-	if s != nil {
+	if s := p.server(); s != nil {
 		s.recordEmojis(ga, ag)
 	}
 }
@@ -104,74 +135,76 @@ func (p *Plugin) newStreamPlugin(ga *gateway.Agent) *agent.Plugin {
 		}
 		return id
 	}
+	key := func(ctx agent.Context) string { return sessionKey(ga.Name, sessionID(ctx)) }
 	return &agent.Plugin{
-		// Forward the user message so the browser shows it even when the
-		// turn was triggered from another channel, not the web UI, and
-		// start recording the in-progress turn.
+		// Start recording the in-progress turn; browsers see it even when
+		// the turn was triggered from another channel, not the web UI.
 		HookBeforeChat: func(ctx agent.Context, req *agent.TurnRequest) {
 			id := sessionID(ctx)
-			p.hub.setTurn(id, req.Text())
-			p.hub.publish(globalKey, sseEvent{Type: "working", Data: map[string]any{"session": id, "working": true}})
-			p.hub.publish(id, sseEvent{Type: "message", Data: map[string]any{"content": req.Text()}})
+			p.hub.startTurn(sessionKey(ga.Name, id), req.ID, req.Text(), turnBaseOf(ga, id))
+			p.notifySessions()
 		},
 		HookStepDelta: func(ctx agent.Context, step int, thinking string, text string) {
 			if text == "" {
 				return
 			}
-			id := sessionID(ctx)
-			p.hub.appendTurnText(id, step, text)
-			p.hub.publish(id, sseEvent{Type: "delta", Data: map[string]any{"step": step, "text": text}})
-		},
-		HookStepFinish: func(ctx agent.Context, step agent.StepResult) {
-			p.hub.publish(sessionID(ctx), sseEvent{Type: "step", Data: map[string]any{"number": step.Number, "text": step.Text}})
+			p.hub.appendTurnText(key(ctx), step, text)
 		},
 		HookBeforeToolCall: func(ctx agent.Context, step int, tool agent.Tool, toolCall agent.ToolCall) {
 			emoji := tool.Emoji
 			if emoji == "" {
 				emoji = "🔧"
 			}
-			id := sessionID(ctx)
-			input := toolInputString(toolCall.Input)
-			p.hub.addTurnTool(id, step, viewTool{
+			p.hub.addTurnTool(key(ctx), step, viewTool{
 				ID:    toolCall.ID,
 				Name:  toolCall.Name,
 				Emoji: emoji,
-				Input: input,
+				Input: toolInputString(toolCall.Input),
 			})
-			p.hub.publish(id, sseEvent{Type: "tool_call", Data: map[string]any{
-				"step":  step,
-				"id":    toolCall.ID,
-				"name":  toolCall.Name,
-				"emoji": emoji,
-				"input": input,
-			}})
 		},
 		HookAfterToolCall: func(ctx agent.Context, step int, result agent.ToolResult) {
-			id := sessionID(ctx)
-			p.hub.finishTurnTool(id, result.ToolCallID, result.Output, result.IsError)
-			p.hub.publish(id, sseEvent{Type: "tool_result", Data: map[string]any{
-				"step":     step,
-				"id":       result.ToolCallID,
-				"name":     result.ToolName,
-				"output":   result.Output,
-				"is_error": result.IsError,
-			}})
+			p.hub.finishTurnTool(key(ctx), result.ToolCallID, result.Output, result.IsError)
 		},
 		// answer signals the model has finished responding; the browser
-		// stops the typing indicator here. done (HookAfterChat) still
-		// gates the history refresh so the session store is persisted
-		// first.
+		// stops the typing indicator here.
 		HookAnswer: func(ctx agent.Context, result *agent.TurnResult) {
-			id := sessionID(ctx)
-			p.hub.markAnswered(id)
-			p.hub.publish(id, sseEvent{Type: "answer", Data: map[string]any{}})
+			p.hub.markAnswered(key(ctx))
 		},
 		HookAfterChat: func(ctx agent.Context, req *agent.TurnRequest, result *agent.TurnResult) {
-			id := sessionID(ctx)
-			p.hub.clearTurn(id)
-			p.hub.publish(globalKey, sseEvent{Type: "working", Data: map[string]any{"session": id, "working": false}})
-			p.hub.publish(id, sseEvent{Type: "done", Data: map[string]any{}})
+			p.hub.finishTurn(key(ctx), p.renderTurn(ga.Name, req, result))
+			p.notifySessions()
 		},
 	}
 }
 
+// turnBaseOf reports where the session's persisted history ends before a
+// turn adds to it. Count is -1 (keep everything) when it cannot be read.
+func turnBaseOf(ga *gateway.Agent, sessionID string) turnBase {
+	sess, err := ga.Store.Load(sessionID)
+	if err != nil || sess.LastPage == "" {
+		return turnBase{Count: -1}
+	}
+	page, err := ga.Store.LoadPage(sessionID, sess.LastPage)
+	if err != nil {
+		return turnBase{Page: sess.LastPage, Count: -1}
+	}
+	return turnBase{Page: sess.LastPage, Count: len(page.Messages)}
+}
+
+// renderTurn renders the messages the session store persists for the turn
+// (the user message plus the model's round trips), in the same view shape
+// as the history API. It is empty when the web server is not running.
+func (p *Plugin) renderTurn(agentName string, req *agent.TurnRequest, result *agent.TurnResult) []viewMessage {
+	s := p.server()
+	if s == nil {
+		return []viewMessage{}
+	}
+	var turn agent.Messages
+	if req.RequestMessage.Role == provider.RoleUser {
+		turn = append(turn, req.RequestMessage)
+	}
+	if result != nil {
+		turn = append(turn, result.ResponseMessages...)
+	}
+	return renderMessages(turn, s.emojisFor(agentName))
+}

@@ -1,0 +1,4 @@
+node_modules/
+loam-linux-*
+.loam/
+debug-*.png

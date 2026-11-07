@@ -1,0 +1,81 @@
+// Minimal OpenAI-compatible chat-completions server for deterministic webui
+// browser tests. Streams a fixed reply in chunks; the per-chunk delay is
+// controlled by the DELAY_MS env var (set once at startup) so a turn can be
+// made fast (normal scenarios) or slow (mid-turn restart scenario).
+const http = require('http');
+
+const PORT = 8901;
+const DELAY_MS = parseInt(process.env.DELAY_MS || '0', 10);
+// REPLY_WORDS controls the reply length so a turn can be made long (slow
+// streaming) for the mid-turn restart scenario; defaults to the short reply
+const REPLY_WORDS = parseInt(process.env.REPLY_WORDS || '0', 10);
+// CHUNK_LINES > 0 makes each of the REPLY_WORDS chunks a block of that many
+// markdown list lines, so a single delta adds a lot of height
+const CHUNK_LINES = parseInt(process.env.CHUNK_LINES || '0', 10);
+const BASE_REPLY = 'This is a deterministic mock reply for the webui test.';
+const CHUNKS = CHUNK_LINES > 0
+  ? Array.from({ length: REPLY_WORDS || 1 }, (_, i) =>
+    Array.from({ length: CHUNK_LINES }, (_, j) => '- item ' + i + '.' + j + '\n').join(''))
+  : null;
+const REPLY = CHUNKS
+  ? CHUNKS.join('')
+  : REPLY_WORDS > 0
+    ? Array.from({ length: REPLY_WORDS }, (_, i) => 'word' + i).join(' ')
+    : BASE_REPLY;
+
+const server = http.createServer((req, res) => {
+  if (req.method === 'POST' && req.url.endsWith('/chat/completions')) {
+    let body = '';
+    req.on('data', (c) => (body += c));
+    req.on('end', () => {
+      let parsed = {};
+      try { parsed = JSON.parse(body); } catch {}
+      if (!parsed.stream) {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          id: 'cmpl-1',
+          object: 'chat.completion',
+          model: 'mock-model',
+          choices: [{ index: 0, message: { role: 'assistant', content: REPLY }, finish_reason: 'stop' }],
+          usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+        }));
+        return;
+      }
+      res.writeHead(200, {
+        'Content-Type': 'text/event-stream',
+        'Cache-Control': 'no-cache',
+        Connection: 'keep-alive',
+      });
+      const words = CHUNKS || REPLY.split(' ');
+      let i = 0;
+      const send = (obj) => res.write('data: ' + JSON.stringify(obj) + '\n\n');
+      const tick = () => {
+        if (i < words.length) {
+          send({
+            id: 'cmpl-1',
+            object: 'chat.completion.chunk',
+            choices: [{ index: 0, delta: { content: (CHUNKS || !i ? '' : ' ') + words[i] }, finish_reason: null }],
+          });
+          i++;
+          setTimeout(tick, DELAY_MS);
+        } else {
+          send({
+            id: 'cmpl-1',
+            object: 'chat.completion.chunk',
+            choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
+          });
+          res.write('data: [DONE]\n\n');
+          res.end();
+        }
+      };
+      tick();
+    });
+    return;
+  }
+  res.writeHead(404, { 'Content-Type': 'application/json' });
+  res.end(JSON.stringify({ error: 'not found' }));
+});
+
+server.listen(PORT, '127.0.0.1', () => {
+  console.log('mock-server listening on ' + PORT + ' delay=' + DELAY_MS);
+});

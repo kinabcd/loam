@@ -6,18 +6,14 @@
 <title>LoAM</title>
 <link rel="icon" type="image/svg+xml" href="/icon.svg">
 <link rel="stylesheet" href="/style.css">
-<script src="/marked.min.js"></script>
-<script src="/purify.min.js"></script>
-<script src="/app.js" defer></script>
-<script src="/alpine.min.js" defer></script>
+<script type="module" src="/app.js"></script>
 </head>
 <body>
-<div id="app" x-data="app()" x-init="openGlobalSSE()">
+<div id="app" x-data="app" x-init="initSSE()" @keydown.escape.window="closeTool()">
 
   <aside id="sidebar">
     <header>
       <span>Agents</span>
-      <button @click="loadAgents()" title="重新載入">⟳</button>
     </header>
     <template x-for="a in agents" :key="a.name">
       <div>
@@ -84,21 +80,11 @@
             <div class="bubble" x-show="s.text" x-html="renderMarkdown(s.text)"></div>
             <div class="tools" x-show="s.tools.length">
               <template x-for="(t, j) in s.tools" :key="j">
-                <div>
-                  <span class="tool-tag" :class="{error: t.is_error}" @click="t.open = !t.open">
-                    <span x-text="t.emoji"></span>
-                    <span x-text="t.name"></span>
-                    <span x-text="t.open ? '▾' : '▸'"></span>
-                  </span>
-                  <div class="tool-detail" x-show="t.open" x-cloak>
-                    <h4>Input</h4>
-                    <pre x-show="t.input" x-text="t.input"></pre>
-                    <span class="empty" x-show="!t.input">（無）</span>
-                    <h4>Output</h4>
-                    <pre :class="{error: t.is_error}" x-show="t.output" x-text="t.output"></pre>
-                    <span class="empty" x-show="!t.output">（執行中…）</span>
-                  </div>
-                </div>
+                <span class="tool-tag" :class="{error: t.is_error, selected: selectedToolId === t.id}"
+                      @click="selectTool(t)">
+                  <span x-text="t.emoji"></span>
+                  <span x-text="t.name"></span>
+                </span>
               </template>
             </div>
           </div>
@@ -119,6 +105,42 @@
       </div>
     </div>
   </main>
+
+  <!-- tool detail -->
+  <aside id="tool-panel" x-show="toolInfo" x-cloak :style="'--tw:' + toolWidth + 'px'">
+    <div class="tool-resizer" @pointerdown="startResize($event)" @pointermove="moveResize($event)"
+         @pointerup="endResize($event)" @pointercancel="endResize($event)"></div>
+    <template x-if="toolInfo">
+      <div class="tool-panel-inner">
+        <header>
+          <span class="tool-title">
+            <span x-text="toolInfo.tool.emoji"></span>
+            <span x-text="toolInfo.tool.name"></span>
+          </span>
+          <span class="tool-status" :class="toolInfo.state" x-text="toolInfo.status"></span>
+          <span class="spacer"></span>
+          <button @click="stepTool(-1)" :disabled="toolInfo.index === 0" title="上一個 tool">↑</button>
+          <button @click="stepTool(1)" :disabled="toolInfo.index === toolInfo.count - 1" title="下一個 tool">↓</button>
+          <button class="close" @click="closeTool()" title="關閉 (Esc)">✕</button>
+        </header>
+        <div class="tool-body">
+          <section>
+            <h4>Input <button class="copy" x-show="toolInfo.tool.input" @click="copyText(toolInfo.tool.input)">複製</button></h4>
+            <pre x-show="toolInfo.tool.input" x-text="toolInfo.tool.input"></pre>
+            <span class="empty" x-show="!toolInfo.tool.input">（無）</span>
+          </section>
+          <section>
+            <h4>Output <button class="copy" x-show="toolInfo.tool.output" @click="copyText(toolInfo.tool.output)">複製</button></h4>
+            <pre :class="{error: toolInfo.tool.is_error}" x-show="toolInfo.output" x-text="toolInfo.output"></pre>
+            <button class="show-all" x-show="toolInfo.truncated" @click="toolShowAll = true">
+              顯示全部（共 <span x-text="toolInfo.tool.output.length"></span> 字元）
+            </button>
+            <span class="empty" x-show="!toolInfo.tool.output" x-text="toolInfo.state === 'running' ? '（執行中…）' : '（無）'"></span>
+          </section>
+        </div>
+      </div>
+    </template>
+  </aside>
 </div>
 
 </body>

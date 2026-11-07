@@ -2,7 +2,7 @@
 
 `plugins/webui` 是一個 `gateway.Plugin`，在 `:7381` 提供一個 Web UI：內嵌的靜態頁面（Alpine.js，不使用 CDN）＋ REST API ＋ SSE 通知。
 
-畫面分左右兩欄：左邊是 Agent 與 Session 的列表（一行 Agent 跟著多行屬於該 Agent 的 Session）；右邊依選取顯示 Agent 基本資訊（model、context window、建立新 Session 按鈕）或該 Session 的對話紀錄（可發送新訊息、stream 輸出、tool 執行紀錄以標籤顯示、點擊展開輸入參數與輸出）。
+畫面分左右兩欄：左邊是 Agent 與 Session 的列表（一行 Agent 跟著多行屬於該 Agent 的 Session）；右邊依選取顯示 Agent 基本資訊（model、context window、建立新 Session 按鈕）或該 Session 的對話紀錄（可發送新訊息、stream 輸出、tool 執行紀錄以標籤顯示，點擊後在右側面板顯示輸入參數與輸出）。
 
 對話紀錄由 webui 顯示 session plugin 記錄的 pages（`plugins/session`），而非直接顯示 session 內容——原始 session 會壓縮，對話會消失。
 
@@ -10,13 +10,12 @@
 
 - `HookGatewayStart`：啟動 HTTP server（`net.Listen` 在 `:7381`），ctx 結束時 `Shutdown`。
 - `HookSessionAgentBuilt`：把一個 stream agent plugin 注入該 session 的 agent，讓它的執行事件透過 SSE 推給前端；同時記錄該 agent 的 tool emoji 供 history 渲染。
-- `HookSessionUpdate`：session 的已存資料變動（回合存檔、摘要更新）時，經全域事件流通知前端重新載入列表。
+- `HookSessionUpdate`：session 的已存資料變動（回合存檔、摘要更新、刪除）時，推送最新的 session 列表（`sessions` 事件）。
 
 ## 2. REST API
 
 | Method | Path | 說明 |
 |---|---|---|
-| `GET` | `/api/agents` | 所有 agent 及其 session 列表（id、updated_at、summary、message_count） |
 | `GET` | `/api/agents/{name}` | 單一 agent 的資訊（model、context_window、max_steps、workspace） |
 | `GET` | `/api/agents/{name}/sessions/{id}/history` | 對話紀錄，游標分頁（見下） |
 | `POST` | `/api/agents/{name}/sessions` | 建立新 session，回傳 `{id}` |
@@ -35,30 +34,31 @@
 
 ## 3. SSE
 
-`GET /api/sessions/{id}/events`：所有 agent 的 session 共用一個 hub（以 session ID 為 key）。事件：
+`GET /api/stream`：單一多工連線，所有 agent 的 session 共用一個 hub（以事件名為 key）。連線先收到 `id` 事件（連線 ID），前端再以 `POST /api/stream`（body `{id, seq, names}`）訂閱要收的事件名；同一條連線的請求以遞增的 `seq` 編號，server 忽略不比已接受的最新一個新的請求，避免晚到的舊請求蓋掉新請求；連線只收訂閱的事件（全域事件 `sessions` 連線一建立就會收到，不必等訂閱；`POST` 的 names 最多 64 個、每個最長 256 字元，超過或缺少 `seq` 回 400，未知連線 ID 回 404，前端失敗時會重試）。一個 session 的所有事件共用事件名 `session:{agent}/{id}`（子項目見下），全域事件用原名；前端訂閱的事件名就是它註冊的 listener 事件名，不需要另外設定。每個事件都是預設的 `message` 事件，data 為 `{"event": 事件名, "data": payload}`，前端只需一個 `onmessage` 處理、依事件名分派（下表的「payload」欄是 `data`）。事件：
 
-| 事件 | data | 說明 |
+| 事件 | payload | 說明 |
 |---|---|---|
-| `connected` | `{}` | 連線建立 |
-| `state` | `{user, steps: [{text, tools}]}` | 訂閱時若該 session 有進行中的回合，作為 `connected` 後第一個事件送目前狀態（step 順序：step 文字、step tools） |
-| `message` | `{content}` | 使用者訊息進入該 session（由 stream plugin 的 `HookBeforeChat` 轉發，涵蓋所有 channel） |
-| `delta` | `{step, text}` | 文字增量（stream 輸出） |
-| `step` | `{number, text}` | 一個 step 完成 |
-| `tool_call` | `{step, id, name, emoji, input}` | tool 開始執行 |
-| `tool_result` | `{step, id, name, output, is_error}` | tool 執行完成 |
-| `done` | `{}` | 整個回答完成（前端此時重新拉取 history） |
+| `id` | 連線 ID（字串） | 連線建立時第一個事件，前端用它訂閱 session |
+| `sessions` | `[{name, sessions: [{id, updated_at, summary, message_count, working}]}]` | 全域：所有 agent 及其 session 列表（側欄的唯一資料來源）。連線建立後立刻送一次；之後 session 開始／結束回合或已存資料變動（回合存檔、摘要更新、刪除）時再送，50ms 內的多次變動合併為一次 |
+| `session:{agent}/{id}` | `{type, ...}` | 該 session 的所有事件共用這一個事件名，以 `type` 區分子項目（下表）。訂閱後 server 先送 `turn`、再送 `history` |
 
-每 15 秒送一個 keep-alive 註解行。訂閱者緩衝滿時該事件被丟棄（不阻塞 publisher）。
+`session:{agent}/{id}` 的子項目：
 
-進行中的回合狀態（`state` 事件的來源）存在 hub 的記憶體中：`HookBeforeChat` 時建立、`HookAfterChat` 時清除，因此 gateway 重啟後不會保留。
-
-`GET /api/events`：全域事件流（不分 session），用來即時更新左側列表。事件：
-
-| 事件 | data | 說明 |
+| type | 欄位 | 說明 |
 |---|---|---|
-| `connected` | `{}` | 連線建立（前端此時重新載入列表） |
-| `working` | `{session, working}` | 某個 session 開始／結束回合 |
-| `session` | `{session}` | 某個 session 的已存資料有變動（回合存檔、摘要更新；來自 gateway 的 `HookSessionUpdate`） |
+| `history` | `{pages, has_more}` | 最近的 pages（step 數上限同 history API），訂閱後 server 主動送一次。有回合進行中時是「該回合開始時」的歷史，不含進行中的回合；更早的 pages 以 history API 的 `before` 取得 |
+| `turn` | `{turn}` | 目前進行中的回合 `{id, messages, answered}`，沒有則為 `null`。`messages` 依序含該回合至今的所有訊息（user 與 assistant 可交錯，`{role, text, tool_calls}`），訂閱時與回合開始時送出 |
+| `delta` | `{turn, index, role, text}` | 第 `index` 則訊息的文字增量；`role` 為 `assistant`（streaming 輸出）或 `user`。`index` 等於目前訊息數時表示新訊息 |
+| `tool-call` | `{turn, index, tool}` | 第 `index` 則 assistant 訊息開始執行 tool，`tool` 為 `{id, name, emoji, input, output, is_error}` |
+| `tool-result` | `{turn, index, id, output, is_error}` | tool 執行完成 |
+| `answer` | `{turn}` | 模型已回答完（前端停止輸入中指示） |
+| `turn-done` | `{turn, messages}` | 回合結束。`messages` 是該回合存檔的內容（user 訊息加上模型的所有往返），以與 history API 相同的 `renderMessages` 渲染；前端直接併入 history，不需重拉 |
+
+每 15 秒送一個 keep-alive 註解行。訂閱者緩衝滿時（不阻塞 publisher）server 直接關閉該連線，由瀏覽器重連後重新取得完整內容。
+
+連線斷開時瀏覽器會自動重連（SSE 內建，`retry: 3000` 指定 3 秒後重試）；若瀏覽器放棄重連（`readyState` 變為 `CLOSED`），前端在 `onerror` 中 5 秒後手動重建 EventSource。每次連線（含重連與切換 session）都視為全新連線、完整重發：server 先送 `sessions`，前端訂閱 session 後 server 依序送 `turn` 與 `history`，`turn` 還原進行中的回合、`history` 還原歷史，不需另外呼叫 history API（它只用來載入更早的 pages）。
+
+進行中的回合存在 hub 的記憶體中：`HookBeforeChat` 時建立、`HookAfterChat` 時清除，因此 gateway 重啟後不會保留。回合開始時 hub 記下該 session 已存檔的歷史終點（page 與訊息數），`history` 以此為界，所以回合不會同時出現在 `history` 與 `turn`；訂閱期間若有回合開始或結束，server 會重新取得 `turn` 與 `history`。
 
 ## 4. 對話紀錄渲染
 
@@ -68,6 +68,13 @@
 - assistant message → 文字 ＋ tool calls（每個 tool call 是一個標籤：emoji ＋ name，點擊展開 input／output）。
 - tool-result message → 折併進對應的 tool call（以 tool call ID 對照）；output 以 `error: ` 開頭時標記為錯誤。
 - 壓縮摘要不寫入 pages，因此也不會顯示。
+
+### 4.1 tool 詳細面板
+
+- 對話中的 tool 標籤點擊後，在右側面板顯示該 tool 的名稱、狀態（執行中、完成、失敗）、Input 與 Output，各有複製按鈕；再點一次同一個標籤、按 `Esc` 或 `✕` 關閉；`↑` `↓` 切換對話中的上一個、下一個 tool。切換 session 時自動關閉。
+- 面板記的是 tool 的 `id`，每次從目前的訊息中找最新資料，所以 tool 還在執行時會即時更新，回合結束後內容換成存檔版本也不會中斷。
+- 螢幕寬（超過 900px）時面板與訊息區並排，不遮住訊息；拖曳面板左緣可調整寬度（寬度存在 `localStorage`，並保留側欄與訊息區的最小寬度）。螢幕窄時面板蓋滿整個畫面，以 `✕` 關閉。
+- Output 超過 100000 字元時先只顯示前面一段，可按「顯示全部」。
 
 ## 5. 檔案配置
 
@@ -80,15 +87,27 @@ plugins/webui/
     index.html  // 頁面結構（Alpine.js）
     style.css   // 樣式
     app.js      // 前端邏輯
-    alpine.min.js // 內嵌的 Alpine.js（不使用 CDN）
-    marked.min.js // 內嵌的 marked（Markdown 解析）
-    purify.min.js // 內嵌的 DOMPurify（HTML 消毒）
+    sse.js      // SseClient（ES module）：單一多工 SSE 連線，斷線自動重連
+    alpine.esm.js // 內嵌的 Alpine.js（ES module，不使用 CDN）
+    marked.esm.js // 內嵌的 marked（Markdown 解析，ES module）
+    purify.es.js  // 內嵌的 DOMPurify（HTML 消毒，ES module）
 ```
 
 第三方檔案皆為原樣複製，不使用 CDN：
 
 | 檔案 | 版本 | 來源 |
 |------|------|------|
-| `alpine.min.js` | 3.17.5（npm 套件的 `dist/cdn.min.js`） | https://github.com/alpinejs/alpine |
-| `marked.min.js` | 18.1.2（npm 套件的 `lib/marked.umd.js`） | https://github.com/markedjs/marked |
-| `purify.min.js` | 3.4.17（npm 套件的 `dist/purify.min.js`） | https://github.com/cure53/DOMPurify |
+| `alpine.esm.js` | 3.17.5（npm 套件的 `dist/module.esm.min.js`） | https://github.com/alpinejs/alpine |
+| `marked.esm.js` | 18.1.2（npm 套件的 `lib/marked.esm.js`，移除 sourceMappingURL） | https://github.com/markedjs/marked |
+| `purify.es.js` | 3.4.17（npm 套件的 `dist/purify.es.mjs`，移除 sourceMappingURL；改名 `.js` 以確保 MIME type） | https://github.com/cure53/DOMPurify |
+
+## 6. 瀏覽器測試
+
+`test/` 是一個 Playwright 瀏覽器測試，用真實的 gateway 執行檔＋一個 mock model server＋一個 reverse proxy 跑完整流程（重連、history、中斷還原、session 切換不重複、live 使用者訊息、回合結束不閃爍、刪除 session）。
+
+```bash
+cd plugins/webui/test
+./run.sh
+```
+
+`run.sh` 會先 `go tool make` 建置執行檔、複製到 `test/`、`npm ci` 裝依賴（首次），再在 Playwright container（host networking）裡跑 `test.js`。需要 `podman` 與 `node`。

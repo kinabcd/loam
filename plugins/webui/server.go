@@ -3,6 +3,8 @@ package webui
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -50,15 +52,14 @@ func (p *Plugin) newServer(g *gateway.Gateway) *server {
 // handler builds the HTTP handler for the web UI server.
 func (s *server) handler() http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /api/agents", s.handleAgents)
 	mux.HandleFunc("GET /api/agents/{name}", s.handleAgent)
 	mux.HandleFunc("GET /api/agents/{name}/sessions/{id}/history", s.handleHistory)
 	mux.HandleFunc("POST /api/agents/{name}/sessions", s.handleCreateSession)
 	mux.HandleFunc("POST /api/agents/{name}/sessions/{id}/messages", s.handleSendMessage)
 	mux.HandleFunc("PUT /api/agents/{name}/sessions/{id}/summary", s.handleSetSummary)
 	mux.HandleFunc("DELETE /api/agents/{name}/sessions/{id}", s.handleDeleteSession)
-	mux.HandleFunc("GET /api/sessions/{id}/events", s.handleEvents)
-	mux.HandleFunc("GET /api/events", s.handleGlobalEvents)
+	mux.HandleFunc("GET /api/stream", s.handleStream)
+	mux.HandleFunc("POST /api/stream", s.handleStreamListen)
 	mux.Handle("GET /", http.FileServer(http.FS(webRoot)))
 	return mux
 }
@@ -101,39 +102,43 @@ func writeError(w http.ResponseWriter, status int, msg string) {
 	writeJSON(w, status, map[string]string{"error": msg})
 }
 
-// handleAgents lists every agent with its sessions.
-func (s *server) handleAgents(w http.ResponseWriter, r *http.Request) {
-	type agentSession struct {
-		ID           string    `json:"id"`
-		UpdatedAt    time.Time `json:"updated_at"`
-		Summary      string    `json:"summary"`
-		MessageCount int       `json:"message_count"`
-		Working      bool      `json:"working"`
-	}
-	type agentInfo struct {
-		Name     string         `json:"name"`
-		Sessions []agentSession `json:"sessions"`
-	}
-	out := make([]agentInfo, 0, len(s.gw.Agents()))
+// sessionView is one session in the list shown in the sidebar.
+type sessionView struct {
+	ID           string    `json:"id"`
+	UpdatedAt    time.Time `json:"updated_at"`
+	Summary      string    `json:"summary"`
+	MessageCount int       `json:"message_count"`
+	Working      bool      `json:"working"`
+}
+
+// agentView is one agent with its sessions.
+type agentView struct {
+	Name     string        `json:"name"`
+	Sessions []sessionView `json:"sessions"`
+}
+
+// agentsView lists every agent with its sessions.
+func (s *server) agentsView() []agentView {
+	out := make([]agentView, 0, len(s.gw.Agents()))
 	for _, ga := range s.gw.Agents() {
 		metas, err := ga.Store.List()
 		if err != nil {
 			slog.Warn("webui: failed to list sessions", "agent", ga.Name, "error", err)
 			metas = nil
 		}
-		sessions := make([]agentSession, 0, len(metas))
+		sessions := make([]sessionView, 0, len(metas))
 		for _, m := range metas {
-			sessions = append(sessions, agentSession{
+			sessions = append(sessions, sessionView{
 				ID:           m.ID,
 				UpdatedAt:    m.UpdatedAt,
 				Summary:      m.Summary,
 				MessageCount: m.MessageCount,
-				Working:      s.hub.hasTurn(m.ID),
+				Working:      s.hub.hasTurn(sessionKey(ga.Name, m.ID)),
 			})
 		}
-		out = append(out, agentInfo{Name: ga.Name, Sessions: sessions})
+		out = append(out, agentView{Name: ga.Name, Sessions: sessions})
 	}
-	writeJSON(w, http.StatusOK, out)
+	return out
 }
 
 // handleAgent returns one agent's info.
@@ -230,15 +235,29 @@ func (s *server) handleHistory(w http.ResponseWriter, r *http.Request) {
 		start = sess.LastPage
 	}
 
-	emojis := s.emojisFor(name)
+	pages, hasMore, err := s.historyWindow(ga, sessionID, start, -1, limit)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"pages": pages, "has_more": hasMore})
+}
+
+// historyWindow renders pages oldest-first, walking back from page start
+// until limit steps are collected. A non-negative keep cuts the first page
+// (start) down to its first keep raw messages.
+func (s *server) historyWindow(ga *gateway.Agent, sessionID, start string, keep, limit int) ([]historyPage, bool, error) {
+	emojis := s.emojisFor(ga.Name)
 	out := make([]historyPage, 0)
 	steps := 0
 	id := start
 	for id != "" && steps < limit {
 		p, err := ga.Store.LoadPage(sessionID, id)
 		if err != nil {
-			writeError(w, http.StatusInternalServerError, "failed to load page: "+err.Error())
-			return
+			return nil, false, fmt.Errorf("failed to load page: %w", err)
+		}
+		if keep >= 0 && id == start && keep < len(p.Messages) {
+			p.Messages = p.Messages[:keep]
 		}
 		msgs := renderMessages(p.Messages, emojis)
 		steps += len(msgs)
@@ -250,10 +269,48 @@ func (s *server) handleHistory(w http.ResponseWriter, r *http.Request) {
 		id = p.PrevPageID
 	}
 	slices.Reverse(out)
-	writeJSON(w, http.StatusOK, map[string]any{
-		"pages":    out,
-		"has_more": id != "",
-	})
+	return out, id != "", nil
+}
+
+// historyEvent is the recent history of the session with the given key.
+// While a turn is running it is the history as the turn found it, since the
+// turn reaches browsers on its own and must not appear twice.
+func (s *server) historyEvent(key string, ts *turnState) sseEvent {
+	pages := []historyPage{}
+	hasMore := false
+	agentName, sessionID, _ := strings.Cut(key, "/")
+	if ga, ok := s.agentByName(agentName); ok {
+		start, keep := "", -1
+		if ts != nil {
+			start, keep = ts.base.Page, ts.base.Count
+		} else if sess, err := ga.Store.Load(sessionID); err == nil {
+			start = sess.LastPage
+		} else {
+			slog.Warn("webui: failed to load session", "session", sessionID, "error", err)
+		}
+		var err error
+		pages, hasMore, err = s.historyWindow(ga, sessionID, start, keep, defaultHistoryLimit)
+		if err != nil {
+			slog.Warn("webui: failed to load history", "session", sessionID, "error", err)
+			pages = []historyPage{}
+		}
+	}
+	return sessionEvent("history", map[string]any{"pages": pages, "has_more": hasMore})
+}
+
+// maxHistoryAttempts bounds how often sendHistory starts over because a turn
+// started or ended while it was reading.
+const maxHistoryAttempts = 5
+
+// sendHistory brings a connection that just subscribed to a session up to
+// date: the in-progress turn (or none), then the history before it.
+func (s *server) sendHistory(c *hubConn, key string) {
+	for range maxHistoryAttempts {
+		ts, gen := s.hub.sendTurn(c, key)
+		if s.hub.sendIfGen(c, key, gen, s.historyEvent(key, ts)) {
+			return
+		}
+	}
 }
 
 // renderMessages converts raw provider messages into the view shape. User
@@ -407,7 +464,7 @@ func (s *server) handleDeleteSession(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid session id")
 		return
 	}
-	if s.hub.hasTurn(sessionID) {
+	if s.hub.hasTurn(sessionKey(ga.Name, sessionID)) {
 		writeError(w, http.StatusConflict, "session is working")
 		return
 	}
@@ -450,17 +507,10 @@ func (s *server) handleSendMessage(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusAccepted)
 }
 
-// handleEvents streams the session's events as SSE.
-func (s *server) handleEvents(w http.ResponseWriter, r *http.Request) {
-	s.streamEvents(w, r, r.PathValue("id"))
-}
-
-// handleGlobalEvents streams events about all sessions as SSE.
-func (s *server) handleGlobalEvents(w http.ResponseWriter, r *http.Request) {
-	s.streamEvents(w, r, globalKey)
-}
-
-func (s *server) streamEvents(w http.ResponseWriter, r *http.Request, sessionID string) {
+// handleStream is the single multiplexed SSE endpoint. The connection
+// receives global events plus events for the session keys it has requested
+// via handleStreamListen.
+func (s *server) handleStream(w http.ResponseWriter, r *http.Request) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		writeError(w, http.StatusInternalServerError, "streaming unsupported")
@@ -468,13 +518,18 @@ func (s *server) streamEvents(w http.ResponseWriter, r *http.Request, sessionID 
 	}
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
-	w.Header().Set("Connection", "keep-alive")
 	w.Header().Set("X-Accel-Buffering", "no")
 
-	ch := s.hub.subscribe(sessionID)
-	defer s.hub.unsubscribe(sessionID, ch)
+	id := newConnID()
+	conn := s.hub.subscribeConn(id)
+	defer s.hub.unsubscribeConn(id)
 
-	fmt.Fprint(w, "event: connected\ndata: {}\n\n")
+	// retry tells the browser how long to wait before reconnecting after a
+	// dropped connection. The session list is sent right away so a new or
+	// reconnected browser starts from the current state.
+	writeSSE(w, "id", id)
+	fmt.Fprint(w, "retry: 3000\n\n")
+	writeSSE(w, "sessions", s.agentsView())
 	flusher.Flush()
 
 	keepAlive := time.NewTicker(15 * time.Second)
@@ -484,16 +539,81 @@ func (s *server) streamEvents(w http.ResponseWriter, r *http.Request, sessionID 
 		select {
 		case <-r.Context().Done():
 			return
+		case <-conn.dead:
+			// the browser reconnects and gets everything afresh
+			return
 		case <-keepAlive.C:
 			fmt.Fprint(w, ": keep-alive\n\n")
 			flusher.Flush()
-		case ev := <-ch:
-			data, err := json.Marshal(ev.Data)
-			if err != nil {
-				continue
-			}
-			fmt.Fprintf(w, "event: %s\ndata: %s\n\n", ev.Type, data)
+		case ev := <-conn.events:
+			// session events are namespaced by session ID so the client
+			// subscribes per session; global events keep their plain names
+			writeSSE(w, eventName(ev.Key, ev.Type), ev.Data)
 			flusher.Flush()
 		}
 	}
+}
+
+// writeSSE writes one event. Every event is a default "message" event whose
+// data is {"event": name, "data": payload}, so the browser needs a single
+// handler instead of one per event name.
+func writeSSE(w http.ResponseWriter, name string, data any) {
+	b, err := json.Marshal(struct {
+		Event string `json:"event"`
+		Data  any    `json:"data"`
+	}{name, data})
+	if err != nil {
+		slog.Warn("webui: failed to encode event", "event", name, "error", err)
+		return
+	}
+	fmt.Fprintf(w, "data: %s\n\n", b)
+}
+
+// limits on a listen request, so one client cannot grow the hub unboundedly
+const (
+	maxListenNames   = 64
+	maxListenNameLen = 256
+)
+
+// handleStreamListen updates which event names a stream connection
+// receives.
+func (s *server) handleStreamListen(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		ID    string   `json:"id"`
+		Seq   int64    `json:"seq"`
+		Names []string `json:"names"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.ID == "" || body.Seq <= 0 {
+		writeError(w, http.StatusBadRequest, "id and a positive seq are required")
+		return
+	}
+	if len(body.Names) > maxListenNames {
+		writeError(w, http.StatusBadRequest, "too many names")
+		return
+	}
+	for _, n := range body.Names {
+		if len(n) > maxListenNameLen {
+			writeError(w, http.StatusBadRequest, "name too long")
+			return
+		}
+	}
+	c, added := s.hub.setConnEvents(body.ID, body.Seq, body.Names)
+	if c == nil {
+		// the connection is gone (or the id is stale); let the client know
+		writeError(w, http.StatusNotFound, "unknown connection")
+		return
+	}
+	for _, key := range added {
+		go s.sendHistory(c, key)
+	}
+	w.WriteHeader(http.StatusOK)
+}
+
+// newConnID returns a random hex string identifying a stream connection.
+func newConnID() string {
+	b := make([]byte, 16)
+	if _, err := rand.Read(b); err != nil {
+		panic(err)
+	}
+	return hex.EncodeToString(b)
 }

@@ -1,0 +1,25 @@
+{
+  "providers": {
+    "mock": {
+      "type": "openai-compat",
+      "base_url": "http://127.0.0.1:8901/v1",
+      "api_key": "test",
+      "models": {
+        "default": { "id": "mock-model" }
+      }
+    }
+  },
+  "channels": {
+    "cli": {
+      "type": "console",
+      "allowed_chat_ids": ["console"]
+    }
+  },
+  "agents": {
+    "assistant": {
+      "channels": ["cli"],
+      "model": "mock/default",
+      "workspace": "."
+    }
+  }
+}

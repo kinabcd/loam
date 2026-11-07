@@ -1,0 +1,812 @@
+// Browser test for the webui SSE streaming. Run via run.sh, which builds the
+// binary and runs this file inside the Playwright container (host networking)
+// so it can reach the gateway on 127.0.0.1:7381 and the mock model on
+// 127.0.0.1:8901.
+//
+// Scenarios:
+//   1. reconnect: restart gateway while a session is selected -> live dot
+//      goes gray then green, agent list + history refresh.
+//   2. select a session loads /history exactly once.
+//   3. disconnect mid-turn (drop the reverse proxy, gateway stays up) ->
+//      after reconnect the state event restores the in-progress view and the
+//      turn keeps streaming to completion.
+//   4. delete the selected session -> back to the un-subscribed state.
+//   5. no duplicate streaming after switching sessions mid-turn.
+//   6. a message sent from the UI shows via the live "message" event while
+//      the turn is in flight.
+const { firefox } = require('playwright');
+const { spawn } = require('child_process');
+const fs = require('fs');
+const path = require('path');
+
+const WORK = __dirname;
+const BIN = path.join(WORK, 'loam-linux-amd64');
+const WEBUI = 'http://127.0.0.1:7381';      // gateway (direct, for the test's own API calls)
+const WEBUI_PROXY = 'http://127.0.0.1:7382'; // reverse proxy the browser connects through
+const MOCK_PORT = 8901;
+const AGENT = 'assistant';
+
+let mockProc = null;
+let gwProc = null;
+let proxyProc = null;
+const results = [];
+
+function log(...a) { console.log(new Date().toISOString().slice(11, 19), ...a); }
+function sleep(ms) { return new Promise((r) => setTimeout(r, ms)); }
+
+function startMock(delayMs, replyWords, chunkLines) {
+  mockProc = spawn('node', [path.join(WORK, 'mock-server.js')], {
+    cwd: WORK,
+    env: { ...process.env, DELAY_MS: String(delayMs), REPLY_WORDS: String(replyWords || 0), CHUNK_LINES: String(chunkLines || 0) },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  mockProc.stdout.on('data', (d) => log('[mock]', d.toString().trim()));
+  mockProc.stderr.on('data', (d) => log('[mock!]', d.toString().trim()));
+}
+
+function stopMock() {
+  if (mockProc) { mockProc.kill('SIGKILL'); mockProc = null; }
+}
+
+function startGateway() {
+  gwProc = spawn(BIN, ['--gateway', '-config_dir', WORK], {
+    cwd: WORK,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  gwProc.stdout.on('data', (d) => log('[gw]', d.toString().trim()));
+  gwProc.stderr.on('data', (d) => log('[gw!]', d.toString().trim()));
+}
+
+function stopGateway() {
+  if (gwProc) { gwProc.kill('SIGINT'); gwProc = null; }
+}
+
+function startProxy() {
+  proxyProc = spawn('node', [path.join(WORK, 'proxy.js')], {
+    cwd: WORK,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  proxyProc.stdout.on('data', (d) => log('[proxy]', d.toString().trim()));
+  proxyProc.stderr.on('data', (d) => log('[proxy!]', d.toString().trim()));
+}
+
+function stopProxy() {
+  if (proxyProc) { proxyProc.kill('SIGKILL'); proxyProc = null; }
+}
+
+async function restartProxy() {
+  stopProxy();
+  await sleep(300);
+  startProxy();
+  const ok = await waitHttp(WEBUI_PROXY + `/api/agents/${AGENT}`);
+  if (!ok) throw new Error('proxy did not come back up');
+}
+
+async function waitHttp(url, ms = 15000) {
+  const t0 = Date.now();
+  while (Date.now() - t0 < ms) {
+    try {
+      const r = await fetch(url);
+      if (r.status < 500) return true;
+    } catch {}
+    await sleep(200);
+  }
+  return false;
+}
+
+async function restartGateway() {
+  stopGateway();
+  await sleep(700);
+  startGateway();
+  const ok = await waitHttp(WEBUI + `/api/agents/${AGENT}`);
+  if (!ok) throw new Error('gateway did not come back up');
+}
+
+// seed a session with one page of history on disk (before the gateway starts)
+function seedSession(id, userText, assistantText) {
+  const dir = path.join(WORK, '.loam', 'sessions', id);
+  fs.mkdirSync(dir, { recursive: true });
+  const now = new Date().toISOString();
+  const page = {
+    session_id: id,
+    id: 'page-seed',
+    prev_page_id: '',
+    created_at: now,
+    messages: [
+      { role: 'user', content: [{ type: 'text', text: userText }] },
+      { role: 'assistant', content: [{ type: 'text', text: assistantText }] },
+    ],
+  };
+  fs.writeFileSync(path.join(dir, 'page-seed.json'), JSON.stringify(page));
+  const sess = { id, created_at: now, updated_at: now, messages: [], last_page: 'page-seed' };
+  fs.writeFileSync(path.join(WORK, '.loam', 'sessions', id + '.json'), JSON.stringify(sess));
+}
+
+// seed a session whose page has two tool calls: one that succeeds, one that fails
+function seedToolSession(id) {
+  const dir = path.join(WORK, '.loam', 'sessions', id);
+  fs.mkdirSync(dir, { recursive: true });
+  const now = new Date().toISOString();
+  const text = (role, s) => ({ role, content: [{ type: 'text', text: s }] });
+  const page = {
+    session_id: id,
+    id: 'page-tools',
+    prev_page_id: '',
+    created_at: now,
+    messages: [
+      text('user', 'run two tools'),
+      {
+        role: 'assistant',
+        content: [
+          { type: 'text', text: 'running them' },
+          { type: 'tool-call', toolcallid: 'tc1', toolname: 'exec', toolinput: { cmd: 'ls -la' } },
+          { type: 'tool-call', toolcallid: 'tc2', toolname: 'read_file', toolinput: { path: '/nope' } },
+        ],
+      },
+      {
+        role: 'tool',
+        content: [
+          { type: 'tool-result', toolcallid: 'tc1', toolname: 'exec', tooloutput: 'file-one.txt\nfile-two.txt' },
+          { type: 'tool-result', toolcallid: 'tc2', toolname: 'read_file', tooloutput: 'error: no such file' },
+        ],
+      },
+      text('assistant', 'all done'),
+    ],
+  };
+  fs.writeFileSync(path.join(dir, page.id + '.json'), JSON.stringify(page));
+  const sess = { id, created_at: now, updated_at: new Date().toISOString(), messages: [], last_page: page.id };
+  fs.writeFileSync(path.join(WORK, '.loam', 'sessions', id + '.json'), JSON.stringify(sess));
+}
+
+// seed a session with n linked pages (one user and one assistant message each)
+function seedPagedSession(id, n) {
+  const dir = path.join(WORK, '.loam', 'sessions', id);
+  fs.mkdirSync(dir, { recursive: true });
+  const now = new Date().toISOString();
+  for (let i = 0; i < n; i++) {
+    const page = {
+      session_id: id,
+      id: 'page-' + String(i).padStart(3, '0'),
+      prev_page_id: i ? 'page-' + String(i - 1).padStart(3, '0') : '',
+      created_at: now,
+      messages: [
+        { role: 'user', content: [{ type: 'text', text: 'user ' + i }] },
+        { role: 'assistant', content: [{ type: 'text', text: 'assistant ' + i + '\n' + Array.from({ length: 6 }, (_, j) => 'detail ' + j).join('\n') }] },
+      ],
+    };
+    fs.writeFileSync(path.join(dir, page.id + '.json'), JSON.stringify(page));
+  }
+  const sess = { id, created_at: now, updated_at: new Date().toISOString(), messages: [], last_page: 'page-' + String(n - 1).padStart(3, '0') };
+  fs.writeFileSync(path.join(WORK, '.loam', 'sessions', id + '.json'), JSON.stringify(sess));
+}
+
+async function api(method, p, body) {
+  const r = await fetch(WEBUI + p, {
+    method,
+    headers: body ? { 'Content-Type': 'application/json' } : {},
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  return { status: r.status, json: r.status === 204 ? null : await r.json().catch(() => null) };
+}
+
+async function createSession() {
+  const r = await api('POST', `/api/agents/${AGENT}/sessions`);
+  return r.json.id;
+}
+
+async function sendMessage(id, content) {
+  return api('POST', `/api/agents/${AGENT}/sessions/${id}/messages`, { content });
+}
+
+async function waitFor(fn, ms, what) {
+  const t0 = Date.now();
+  while (Date.now() - t0 < ms) {
+    if (await fn()) return true;
+    await sleep(150);
+  }
+  throw new Error('timeout waiting for: ' + what);
+}
+
+async function check(name, cond, detail) {
+  const ok = !!cond;
+  results.push({ name, ok, detail });
+  log((ok ? 'PASS' : 'FAIL') + ' - ' + name + (detail ? ' :: ' + detail : ''));
+  return ok;
+}
+
+async function dumpDebug(page, tag) {
+  try {
+    const shot = path.join(WORK, 'debug-' + tag + '.png');
+    await page.screenshot({ path: shot, fullPage: true });
+    const sidebar = await page.locator('#sidebar').innerText().catch(() => '');
+    const conv = await page.locator('#conversation').innerText().catch(() => '');
+    const convVisible = await page.locator('#conversation').isVisible().catch(() => false);
+    log('[debug ' + tag + '] screenshot=' + shot);
+    log('[debug ' + tag + '] convVisible=' + convVisible);
+    log('[debug ' + tag + '] sidebar=' + JSON.stringify(sidebar.slice(0, 400)));
+    log('[debug ' + tag + '] conversation=' + JSON.stringify(conv.slice(0, 400)));
+  } catch (e) { log('[debug ' + tag + '] dump failed: ' + e.message); }
+}
+
+// click a session row by index (0 = newest). Each scenario has exactly one
+// session, so index 0 is the one we created. Returns true if clicked.
+async function clickSessionRow(page, index) {
+  const rows = page.locator('.session-row');
+  const n = await rows.count();
+  const texts = [];
+  for (let i = 0; i < n; i++) texts.push((await rows.nth(i).innerText()).replace(/\s+/g, ' '));
+  log('session rows (' + n + '): ' + JSON.stringify(texts));
+  if (index >= n) return false;
+  await rows.nth(index).click();
+  return true;
+}
+
+// agentsList returns the agents and their sessions as the server pushes them
+// in the first event of a new stream connection.
+async function agentsList() {
+  const ac = new AbortController();
+  try {
+    const res = await fetch(WEBUI + '/api/stream', { signal: ac.signal });
+    const dec = new TextDecoder();
+    let buf = '';
+    for await (const chunk of res.body) {
+      buf += dec.decode(chunk, { stream: true });
+      for (const line of buf.split('\n')) {
+        if (!line.startsWith('data: ')) continue;
+        try {
+          const ev = JSON.parse(line.slice(6));
+          if (ev.event === 'sessions') return ev.data;
+        } catch {}
+      }
+    }
+    return [];
+  } catch {
+    return [];
+  } finally {
+    ac.abort();
+  }
+}
+
+// wait until the session appears in the agent list. A session is only
+// persisted once its first message is dispatched (async), so a just-created
+// session may not be listed yet.
+async function waitSessionInList(id, ms = 10000) {
+  const t0 = Date.now();
+  while (Date.now() - t0 < ms) {
+    const a = (await agentsList())[0];
+    if (a && a.sessions && a.sessions.some((s) => s.id === id)) return true;
+    await sleep(200);
+  }
+  return false;
+}
+
+// wait until the session list shows a non-empty summary (summary generation
+// is async and runs after the turn), so the row is fully populated
+async function waitSummary(page, ms = 15000) {
+  const t0 = Date.now();
+  while (Date.now() - t0 < ms) {
+    const a = (await agentsList())[0];
+    if (a && a.sessions && a.sessions.length && a.sessions[0].summary) return true;
+    await sleep(300);
+  }
+  return false;
+}
+
+// ---- scenario 1: reconnect -------------------------------------------------
+async function scenario1(page) {
+  log('=== scenario 1: reconnect ===');
+  const id = await createSession();
+  await sendMessage(id, 'hello scenario 1');
+  // wait for the turn to finish so history has a user + assistant message
+  await waitFor(async () => {
+    const r = await api('GET', `/api/agents/${AGENT}/sessions/${id}/history`);
+    const msgs = (r.json.pages || []).flatMap((p) => p.messages);
+    return msgs.some((m) => m.role === 'assistant');
+  }, 15000, 'assistant reply in history');
+
+  await page.goto(WEBUI_PROXY + '/');
+  await page.waitForSelector('.agent-row');
+  // select the session
+  await page.waitForSelector('.session-row', { timeout: 10000 });
+  await waitSummary(page);
+  const clicked = await clickSessionRow(page, 0);
+  if (!clicked) { await dumpDebug(page, 's1-norow'); throw new Error('s1: no session row'); }
+  try {
+    await page.waitForSelector('#conversation .msg', { timeout: 10000 });
+  } catch (e) { await dumpDebug(page, 's1-nomsg'); throw e; }
+  await check('s1: live dot green before restart', await page.locator('#conv-header .dot.live').count() === 1);
+  const histBefore = await page.locator('#conversation .msg').count();
+  log('s1: history messages before restart =', histBefore);
+
+  // restart the gateway
+  await restartGateway();
+  // live dot should go gray (disconnected)
+  await waitFor(async () => (await page.locator('#conv-header .dot.live').count()) === 0, 8000, 'live dot gray after restart');
+  await check('s1: live dot gray after restart', (await page.locator('#conv-header .dot.live').count()) === 0);
+
+  // then reconnect -> green again
+  await waitFor(async () => (await page.locator('#conv-header .dot.live').count()) === 1, 15000, 'live dot green after reconnect');
+  await check('s1: live dot green after reconnect', (await page.locator('#conv-header .dot.live').count()) === 1);
+
+  // history still present (refreshed)
+  await waitFor(async () => (await page.locator('#conversation .msg').count()) >= 2, 10000, 'history refreshed');
+  const histAfter = await page.locator('#conversation .msg').count();
+  await check('s1: history present after reconnect', histAfter >= 2, `before=${histBefore} after=${histAfter}`);
+
+  // agent list refreshed: the session row is present (it was the only one)
+  await waitFor(async () => (await page.locator('.session-row').count()) >= 1, 10000, 'session row in agent list after reconnect');
+  await check('s1: agent list refreshed (session row present)', (await page.locator('.session-row').count()) >= 1);
+}
+
+// ---- scenario 2: history comes over the stream --------------------------------------
+async function scenario2(page) {
+  log('=== scenario 2: history comes over the stream ===');
+  const id = 'seeded-' + Date.now().toString(36);
+  seedSession(id, 'seeded user message', 'seeded assistant message');
+  // restart gateway so it picks up the seeded session from disk
+  await restartGateway();
+
+  let historyCalls = 0;
+  await page.route('**/api/agents/*/sessions/*/history', (route) => {
+    historyCalls++;
+    route.continue();
+  });
+  await page.goto(WEBUI_PROXY + '/');
+  await page.waitForSelector('.agent-row');
+  await page.waitForSelector('.session-row', { timeout: 10000 });
+  if (!(await clickSessionRow(page, 0))) { await dumpDebug(page, 's2-norow'); throw new Error('s2: no session row'); }
+  await page.waitForSelector('#conversation .msg', { timeout: 10000 });
+  // let any duplicate request settle
+  await sleep(1500);
+  await check('s2: no /history request needed (history arrives over the stream)', historyCalls === 0, `calls=${historyCalls}`);
+  const body = await page.locator('#conversation').innerText();
+  await check('s2: seeded messages rendered', body.includes('seeded user message') && body.includes('seeded assistant message'));
+}
+
+// ---- scenario 8: opening a session scrolls to the bottom -------------------
+async function scenario8(page) {
+  log('=== scenario 8: session opens scrolled to the bottom ===');
+  const id = 'long-' + Date.now().toString(36);
+  const long = Array.from({ length: 120 }, (_, i) => 'line ' + i).join('\n');
+  seedSession(id, 'long user message', long);
+  let failures = 0;
+  for (let i = 0; i < 5; i++) {
+    await page.goto(WEBUI_PROXY + '/');
+    await page.waitForSelector('.session-row', { timeout: 10000 });
+    if (!(await clickSessionRow(page, 0))) { await dumpDebug(page, 's8-norow'); throw new Error('s8: no session row'); }
+    await page.waitForSelector('#conversation .msg', { timeout: 10000 });
+    await sleep(400);
+    const gap = await page.evaluate(() => {
+      const el = document.querySelector('#messages');
+      return el.scrollHeight - el.scrollTop - el.clientHeight;
+    });
+    if (gap > 5) failures++;
+    log('s8: attempt ' + i + ' gap=' + gap);
+  }
+  await check('s8: always scrolled to the bottom when a session opens', failures === 0, `failures=${failures}/5`);
+}
+
+// ---- scenario 10: a multi-page session opens at the bottom -------------------
+// Opening must not load older pages by itself: that would push the content
+// down and leave the view away from the bottom.
+async function scenario10(page) {
+  log('=== scenario 10: multi-page session opens at the bottom ===');
+  const id = 'paged-' + Date.now().toString(36);
+  seedPagedSession(id, 20);
+  let loadOlderCalls = 0;
+  await page.route('**/api/agents/*/sessions/*/history?before=*', (route) => {
+    loadOlderCalls++;
+    route.continue();
+  });
+  let worst = 0;
+  for (let i = 0; i < 6; i++) {
+    await page.goto(WEBUI_PROXY + '/');
+    await page.waitForSelector('.session-row', { timeout: 10000 });
+    if (!(await clickSessionRow(page, 0))) throw new Error('s10: no session row');
+    await page.waitForSelector('#conversation .msg', { timeout: 10000 });
+    await sleep(500);
+    const gap = await page.evaluate(() => {
+      const el = document.querySelector('#messages');
+      return el.scrollHeight - el.scrollTop - el.clientHeight;
+    });
+    worst = Math.max(worst, gap);
+    log('s10: attempt ' + i + ' gap=' + gap + ' olderLoads=' + loadOlderCalls);
+  }
+  // scrolling up afterwards still loads older pages
+  const before = await page.locator('#conversation .msg').count();
+  await page.evaluate(() => { document.querySelector('#messages').scrollTop = 0; });
+  await waitFor(async () => (await page.locator('#conversation .msg').count()) > before, 8000, 'older pages loaded on scroll up');
+  const loadedOnScroll = loadOlderCalls;
+  await check('s10: scrolling to the top loads older pages', loadedOnScroll >= 1, `loads=${loadedOnScroll}`);
+  await page.unroute('**/api/agents/*/sessions/*/history?before=*');
+  await check('s10: opens at the bottom', worst <= 5, `worst gap=${worst}`);
+  await check('s10: opening loads no older pages', loadedOnScroll === 1, `loads before scrolling up were ${loadedOnScroll - 1}`);
+}
+
+// ---- scenario 11: follows the bottom while streaming multi-line markdown ----
+async function scenario11(page) {
+  log('=== scenario 11: follows the bottom while streaming markdown ===');
+  stopMock();
+  startMock(60, 40, 8);
+  await waitHttp(`http://127.0.0.1:${MOCK_PORT}/v1/models`, 5000);
+  const id = await createSession();
+  await sendMessage(id, 'markdown scenario 11');
+  if (!(await waitSessionInList(id))) throw new Error('s11: session not in list');
+  await page.goto(WEBUI_PROXY + '/');
+  await page.waitForSelector('.session-row', { timeout: 10000 });
+  if (!(await clickSessionRow(page, 0))) throw new Error('s11: no session row');
+  await page.waitForSelector('#conversation .msg', { timeout: 10000 });
+  let worst = 0, samples = 0;
+  const gaps = [];
+  const t0 = Date.now();
+  while (Date.now() - t0 < 30000) {
+    const s = await page.evaluate(() => {
+      const el = document.querySelector('#messages');
+      const d = document.querySelector('#app')._x_dataStack[0];
+      return { gap: el.scrollHeight - el.scrollTop - el.clientHeight, stick: d.stick, busy: document.querySelector('#composer button').disabled };
+    });
+    if (s.busy) { samples++; worst = Math.max(worst, s.gap); gaps.push(Math.round(s.gap) + (s.stick ? 's' : 'u')); }
+    else if (samples > 5) break;
+    await sleep(100);
+  }
+  log('s11: samples=' + samples + ' worst gap=' + worst + ' gaps=' + gaps.join(','));
+  await check('s11: stays at the bottom while streaming', samples > 5 && worst <= 40, `samples=${samples} worst gap=${worst}`);
+}
+
+// ---- scenario 12: tool detail side panel -----------------------------------
+async function scenario12(page) {
+  log('=== scenario 12: tool detail panel ===');
+  const id = 'tools-' + Date.now().toString(36);
+  seedToolSession(id);
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto(WEBUI_PROXY + '/');
+  await page.waitForSelector('.session-row', { timeout: 10000 });
+  if (!(await clickSessionRow(page, 0))) throw new Error('s12: no session row');
+  await page.waitForSelector('.tool-tag', { timeout: 10000 });
+  const panel = page.locator('#tool-panel');
+  const box = (sel) => page.locator(sel).boundingBox();
+
+  await check('s12: panel hidden until a tool is selected', !(await panel.isVisible()));
+  await page.locator('.tool-tag').nth(0).click();
+  await check('s12: panel opens on click', await panel.isVisible());
+  const text = await panel.innerText();
+  await check('s12: panel shows the tool', text.includes('exec') && text.includes('ls -la') && text.includes('file-two.txt'), text.replace(/\s+/g, ' ').slice(0, 120));
+  await check('s12: selected tag highlighted', (await page.locator('.tool-tag.selected').count()) === 1);
+
+  // wide screen: the panel sits beside the messages, not over them
+  const pb = await box('#tool-panel'), mb = await box('#messages');
+  await check('s12: panel does not cover messages on a wide screen', pb.x >= mb.x + mb.width - 1, `panel.x=${pb.x} messages.right=${mb.x + mb.width}`);
+
+  // dragging the left edge resizes it
+  const rb = await box('.tool-resizer');
+  await page.mouse.move(rb.x + rb.width / 2, rb.y + rb.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(rb.x + rb.width / 2 - 120, rb.y + rb.height / 2, { steps: 5 });
+  await page.mouse.up();
+  const pb2 = await box('#tool-panel'), mb2 = await box('#messages');
+  await check('s12: panel widens when dragged', Math.abs(pb2.width - pb.width - 120) <= 6, `before=${pb.width} after=${pb2.width}`);
+  await check('s12: messages stay beside the widened panel', pb2.x >= mb2.x + mb2.width - 1);
+
+  // the failed tool, and stepping back with the previous button
+  await page.locator('.tool-tag').nth(1).click();
+  const t2 = await panel.innerText();
+  await check('s12: failed tool shown with its state', t2.includes('read_file') && t2.includes('失敗') && t2.includes('no such file'));
+  await page.locator('#tool-panel button[title^="上一個"]').click();
+  await check('s12: previous button selects the earlier tool', (await panel.innerText()).includes('ls -la'));
+
+  // clicking the selected tag again, or Esc, closes it
+  await page.locator('.tool-tag').nth(0).click();
+  await check('s12: clicking the selected tool closes the panel', !(await panel.isVisible()));
+  await page.locator('.tool-tag').nth(0).click();
+  await page.keyboard.press('Escape');
+  await sleep(200);
+  await check('s12: Esc closes the panel', !(await panel.isVisible()));
+
+  // narrow screen: the panel covers the page and has a close button
+  await page.setViewportSize({ width: 600, height: 800 });
+  await page.locator('.tool-tag').nth(0).click();
+  const nb = await box('#tool-panel'), nm = await box('#messages');
+  await check('s12: panel covers the messages on a narrow screen', nb.x <= nm.x && nb.x + nb.width >= nm.x + nm.width, `panel=${nb.x}+${nb.width} messages=${nm.x}+${nm.width}`);
+  await page.locator('#tool-panel button.close').click();
+  await check('s12: close button hides the panel', !(await panel.isVisible()));
+  await page.setViewportSize({ width: 1280, height: 800 });
+}
+
+// ---- scenario 9: stays at the bottom when switching sessions mid-turn -------
+async function scenario9(page) {
+  log('=== scenario 9: bottom while switching sessions mid-turn ===');
+  stopMock();
+  startMock(100, 400);
+  await waitHttp(`http://127.0.0.1:${MOCK_PORT}/v1/models`, 5000);
+  const id = 'busy-' + Date.now().toString(36);
+  seedSession(id, 'busy user message', Array.from({ length: 120 }, (_, i) => 'line ' + i).join('\n'));
+  await sendMessage(id, 'continue scenario 9');
+  await page.goto(WEBUI_PROXY + '/');
+  await page.waitForSelector('.session-row', { timeout: 10000 });
+  if (!(await clickSessionRow(page, 0))) throw new Error('s9: no session row');
+  await page.waitForSelector('#conversation .msg', { timeout: 10000 });
+  const gapOf = () => page.evaluate(() => {
+    const el = document.querySelector('#messages');
+    return el.scrollHeight - el.scrollTop - el.clientHeight;
+  });
+  let worst = 0;
+  for (let i = 0; i < 6; i++) {
+    await page.locator('.session-row').nth(1).click();
+    await sleep(120 + i * 40);
+    await page.locator('.session-row').nth(0).click();
+    await sleep(500);
+    const gap = await gapOf();
+    worst = Math.max(worst, gap);
+    log('s9: round ' + i + ' gap=' + gap);
+  }
+  await check('s9: at the bottom after switching back mid-turn', worst <= 40, `worst gap=${worst}`);
+}
+
+// ---- scenario 3: disconnect mid-turn (via proxy) --------------------------
+async function scenario3(page) {
+  log('=== scenario 3: disconnect mid-turn (proxy) ===');
+  // long, slow reply so the turn is still in flight when we drop the proxy
+  // (300 words x 100ms ~= 30s, far longer than the disconnect window). The
+  // gateway keeps running, so the in-memory turn survives and the browser
+  // restores the in-progress view from the state event on reconnect.
+  stopMock();
+  startMock(100, 300);
+  await waitHttp(`http://127.0.0.1:${MOCK_PORT}/v1/models`, 5000);
+
+  const id = await createSession();
+  // send the message first: dispatch triggers BeforeChat which persists the
+  // (empty) session, so it appears in the list before the page loads and is
+  // row 0 (newest). The slow mock keeps the turn in flight.
+  await sendMessage(id, 'slow turn scenario 3');
+  if (!(await waitSessionInList(id))) { await dumpDebug(page, 's3-nolist'); throw new Error('s3: session not in list'); }
+  await page.goto(WEBUI_PROXY + '/');
+  await page.waitForSelector('.agent-row');
+  await page.waitForSelector('.session-row', { timeout: 10000 });
+  if (!(await clickSessionRow(page, 0))) { await dumpDebug(page, 's3-norow'); throw new Error('s3: no session row'); }
+  await page.waitForSelector('#conversation', { timeout: 10000 });
+  // wait for the user message + streaming to appear (restored from the state
+  // event, since the turn is in progress)
+  await waitFor(async () => (await page.locator('#conversation .msg.user').count()) >= 1, 8000, 'user message shown');
+  await check('s3: user message shown mid-turn', (await page.locator('#conversation .msg.user').count()) >= 1);
+  // wait until a streaming assistant bubble is visible (turn in flight)
+  await waitFor(async () => (await page.locator('#conversation .msg.assistant').count()) >= 1, 8000, 'streaming assistant bubble');
+  log('s3: turn in flight, dropping the proxy');
+  stopProxy();
+
+  // live dot goes gray (disconnected)
+  await waitFor(async () => (await page.locator('#conv-header .dot.live').count()) === 0, 8000, 'live dot gray after proxy drop');
+  await check('s3: live dot gray after proxy drop', (await page.locator('#conv-header .dot.live').count()) === 0);
+
+  // restore the proxy -> the browser reconnects (EventSource retry: 3000)
+  await restartProxy();
+  await waitFor(async () => (await page.locator('#conv-header .dot.live').count()) === 1, 15000, 'reconnect after proxy restore');
+  await check('s3: live dot green after reconnect', (await page.locator('#conv-header .dot.live').count()) === 1);
+
+  // the state event restores the in-progress view: user message + a streaming
+  // assistant bubble with the partial text, and sending stays on
+  await waitFor(async () => (await page.locator('#conversation .msg.assistant').count()) >= 1, 10000, 'streaming bubble restored');
+  const userCount = await page.locator('#conversation .msg.user').count();
+  const bubbleText = await page.locator('#conversation .msg.assistant .bubble').first().innerText().catch(() => '');
+  log('s3: after reconnect user=' + userCount + ' bubbleText=' + JSON.stringify(bubbleText.slice(0, 60)));
+  await check('s3: user message restored', userCount === 1, `user=${userCount}`);
+  await check('s3: streaming bubble restored with partial text', bubbleText.length > 0, `len=${bubbleText.length}`);
+  await check('s3: send button disabled (turn in progress)', (await page.locator('#composer button').isDisabled()) === true);
+
+  // the turn keeps streaming after reconnect and eventually completes
+  await waitFor(async () => (await page.locator('#composer button').isDisabled()) === false, 40000, 'turn completes after reconnect');
+  await check('s3: turn completes after reconnect (send re-enabled)', (await page.locator('#composer button').isDisabled()) === false);
+  const finalText = await page.locator('#conversation .msg.assistant .bubble').last().innerText().catch(() => '');
+  await check('s3: full reply rendered', finalText.length > bubbleText.length, `before=${bubbleText.length} after=${finalText.length}`);
+}
+
+// ---- scenario 5: no duplicate streaming after a session switch ------------
+// Regression test: SseClient used to install a new EventSource dispatch
+// handler on every addEventListener, so switching sessions accumulated
+// duplicates and each delta was applied N times (text shown N times).
+async function scenario5(page) {
+  log('=== scenario 5: no duplicate streaming after session switch ===');
+  // slow mock so the turn is in flight while we switch sessions
+  stopMock();
+  startMock(100, 300);
+  await waitHttp(`http://127.0.0.1:${MOCK_PORT}/v1/models`, 5000);
+
+  const id = await createSession();
+  await sendMessage(id, 'switch scenario 5');
+  if (!(await waitSessionInList(id))) { await dumpDebug(page, 's5-nolist'); throw new Error('s5: session not in list'); }
+  await page.goto(WEBUI_PROXY + '/');
+  await page.waitForSelector('.agent-row');
+  await page.waitForSelector('.session-row', { timeout: 10000 });
+  if (!(await clickSessionRow(page, 0))) { await dumpDebug(page, 's5-norow'); throw new Error('s5: no session row'); }
+  // wait for streaming to be visible and a few words to have arrived
+  await waitFor(async () => {
+    const t = await page.locator('#conversation .msg.assistant .bubble').first().innerText().catch(() => '');
+    return t.includes('word10');
+  }, 10000, 'streaming with word10');
+
+  // switch to another session (row 1) and back (row 0) mid-stream. The send
+  // button is the switch signal: it is disabled while viewing the in-flight
+  // session A, and becomes enabled when viewing a non-working session.
+  log('s5: switching away and back mid-stream');
+  await page.locator('.session-row').nth(1).click();
+  await waitFor(async () => (await page.locator('#composer button').isDisabled()) === false, 8000, 'switched away (send enabled)');
+  await sleep(500);
+  await page.locator('.session-row').nth(0).click();
+  await waitFor(async () => (await page.locator('#composer button').isDisabled()) === true, 8000, 'switched back (send disabled)');
+
+  // wait for the turn to complete, then the reply must appear exactly once
+  await waitFor(async () => (await page.locator('#composer button').isDisabled()) === false, 40000, 'turn completes');
+  const finalText = (await page.locator('#conversation .msg.assistant .bubble').last().innerText().catch(() => '')).replace(/\s+/g, ' ').trim();
+  const expected = Array.from({ length: 300 }, (_, i) => 'word' + i).join(' ');
+  log('s5: final len=' + finalText.length + ' expected len=' + expected.length);
+  await check('s5: reply not duplicated after session switch', finalText === expected, `len=${finalText.length} expected=${expected.length}`);
+}
+
+// ---- scenario 6: live user message via the "message" SSE event -----------
+// Regression test: selecting a session fires a burst of #sendListen POSTs
+// (one per newly-subscribed event name). Without debouncing they could arrive
+// out of order and drop the {id}:message subscription, so a message sent from
+// the UI would not show until the turn's done-refresh.
+async function scenario6(page) {
+  log('=== scenario 6: live user message via message event ===');
+  stopMock();
+  startMock(100, 100); // slow enough that the turn is in flight while we check
+  await waitHttp(`http://127.0.0.1:${MOCK_PORT}/v1/models`, 5000);
+
+  const id = await createSession();
+  // send one message via the API so the session is persisted and listed;
+  // wait for that turn to finish so the UI send below starts a fresh turn
+  await sendMessage(id, 'warmup scenario 6');
+  await waitFor(async () => {
+    const r = await api('GET', `/api/agents/${AGENT}/sessions/${id}/history`);
+    const msgs = (r.json.pages || []).flatMap((p) => p.messages);
+    return msgs.some((m) => m.role === 'assistant');
+  }, 15000, 'warmup turn done');
+  if (!(await waitSessionInList(id))) { await dumpDebug(page, 's6-nolist'); throw new Error('s6: session not in list'); }
+  await page.goto(WEBUI_PROXY + '/');
+  await page.waitForSelector('.agent-row');
+  await page.waitForSelector('.session-row', { timeout: 10000 });
+  if (!(await clickSessionRow(page, 0))) { await dumpDebug(page, 's6-norow'); throw new Error('s6: no session row'); }
+  await page.waitForSelector('#conversation', { timeout: 10000 });
+
+  // send from the UI composer; the user bubble must appear via the live
+  // "message" event while the turn is still in flight (send disabled)
+  const text = 'live message scenario 6';
+  await page.locator('#composer textarea').fill(text);
+  await page.locator('#composer button').click();
+
+  await waitFor(async () => {
+    const t = await page.locator('#conversation .msg.user').last().innerText().catch(() => '');
+    return t.includes(text);
+  }, 8000, 'live user message shown');
+  const userText = await page.locator('#conversation .msg.user').last().innerText().catch(() => '');
+  const sendDisabled = await page.locator('#composer button').isDisabled();
+  log('s6: userText=' + JSON.stringify(userText.slice(0, 40)) + ' sendDisabled=' + sendDisabled);
+  await check('s6: live user message content shown', userText.includes(text), `text=${JSON.stringify(userText.slice(0, 40))}`);
+  await check('s6: shown while turn in flight (live event, not done-refresh)', sendDisabled === true, `sendDisabled=${sendDisabled}`);
+
+  // let the turn finish so later scenarios start clean
+  await waitFor(async () => (await page.locator('#composer button').isDisabled()) === false, 40000, 'turn completes');
+}
+
+// ---- scenario 7: no flicker when a turn finishes ---------------------------
+// The streamed turn must be replaced by the recorded one in a single step: the
+// number of messages and the last reply's length never shrink while the turn
+// completes.
+async function scenario7(page) {
+  log('=== scenario 7: no flicker at turn completion ===');
+  stopMock();
+  startMock(100, 60);
+  await waitHttp(`http://127.0.0.1:${MOCK_PORT}/v1/models`, 5000);
+
+  const id = await createSession();
+  await sendMessage(id, 'warmup scenario 7');
+  await waitFor(async () => {
+    const r = await api('GET', `/api/agents/${AGENT}/sessions/${id}/history`);
+    return (r.json.pages || []).flatMap((p) => p.messages).some((m) => m.role === 'assistant');
+  }, 30000, 'warmup turn recorded');
+  await page.goto(WEBUI_PROXY + '/');
+  await page.waitForSelector('.session-row', { timeout: 10000 });
+  if (!(await clickSessionRow(page, 0))) throw new Error('s7: no session row');
+  await waitFor(async () => (await page.locator('#conversation .msg').count()) >= 2, 10000, 'session history shown');
+
+  await page.evaluate(() => {
+    const root = document.querySelector('#conversation');
+    window.__samples = [];
+    // sampling starts once the new turn's streaming bubble exists
+    const base = root.querySelectorAll('.msg').length;
+    let armed = false;
+    const sample = () => {
+      const msgs = root.querySelectorAll('.msg');
+      if (!armed && msgs.length < base + 2) return;
+      armed = true;
+      const last = [...root.querySelectorAll('.msg.assistant .bubble')].pop();
+      window.__samples.push({ n: msgs.length, len: last ? last.innerText.length : 0 });
+    };
+    new MutationObserver(sample).observe(root, { childList: true, subtree: true, characterData: true });
+  });
+  await page.fill('#composer textarea', 'flicker scenario 7');
+  await page.locator('#composer button').click();
+  await waitFor(async () => (await page.locator('#composer button').isDisabled()) === true, 10000, 'turn started');
+  await waitFor(async () => (await page.locator('#composer button').isDisabled()) === false, 40000, 'turn completes');
+  await sleep(500);
+  const samples = await page.evaluate(() => window.__samples);
+  let shrank = null;
+  for (let i = 1; i < samples.length; i++) {
+    if (samples[i].n < samples[i - 1].n || samples[i].len < samples[i - 1].len) { shrank = { i, prev: samples[i - 1], cur: samples[i] }; break; }
+  }
+  await check('s7: content never shrinks while the turn completes', samples.length > 2 && !shrank, shrank ? JSON.stringify(shrank) : `samples=${samples.length}`);
+}
+
+// ---- scenario 4: delete selected session ----------------------------------
+async function scenario4(page) {
+  log('=== scenario 4: delete selected session ===');
+  const id = await createSession();
+  await page.goto(WEBUI_PROXY + '/');
+  await page.waitForSelector('.agent-row');
+  await page.waitForSelector('.session-row', { timeout: 10000 });
+  if (!(await clickSessionRow(page, 0))) { await dumpDebug(page, 's4-norow'); throw new Error('s4: no session row'); }
+  await page.waitForSelector('#conversation', { timeout: 10000 });
+  await check('s4: session selected (conversation shown)', await page.locator('#conversation').isVisible());
+  const beforeCount = await page.locator('.session-row').count();
+
+  // delete via the UI button (auto-accepts confirm())
+  page.once('dialog', (d) => d.accept());
+  await page.locator('.session-row .delete-btn').first().click();
+  // back to the un-subscribed state: conversation hidden, agent info shown
+  await waitFor(async () => !(await page.locator('#conversation').isVisible()), 8000, 'conversation hidden after delete');
+  await check('s4: back to un-subscribed state (conversation hidden)', !(await page.locator('#conversation').isVisible()));
+  // session gone from the list (count drops by one)
+  await waitFor(async () => (await page.locator('.session-row').count()) === beforeCount - 1, 8000, 'session removed from list');
+  await check('s4: session removed from list', (await page.locator('.session-row').count()) === beforeCount - 1, `before=${beforeCount} after=${await page.locator('.session-row').count()}`);
+  // backend confirms deletion
+  const r = await api('GET', `/api/agents/${AGENT}/sessions/${id}/history`);
+  await check('s4: session deleted on backend', r.status === 404 || (r.json && (r.json.pages || []).length === 0), `status=${r.status}`);
+}
+
+(async () => {
+  fs.rmSync(path.join(WORK, '.loam'), { recursive: true, force: true });
+  startMock(0);
+  await waitHttp(`http://127.0.0.1:${MOCK_PORT}/v1/models`, 5000);
+  startGateway();
+  if (!(await waitHttp(WEBUI + `/api/agents/${AGENT}`, 20000))) throw new Error('gateway did not start');
+  startProxy();
+  if (!(await waitHttp(WEBUI_PROXY + `/api/agents/${AGENT}`, 10000))) throw new Error('proxy did not start');
+
+  const browser = await firefox.launch({ headless: true });
+  try {
+    const ctx = await browser.newContext();
+    const page = await ctx.newPage();
+    page.on('console', (m) => { if (m.type() === 'error') log('[page-console-error]', m.text()); });
+    page.on('pageerror', (e) => log('[page-error]', e.message));
+
+    await scenario1(page);
+    await scenario2(page);
+    await scenario8(page);
+    await scenario9(page);
+    await scenario10(page);
+    await scenario11(page);
+    await scenario12(page);
+    await scenario3(page);
+    await scenario5(page);
+    await scenario6(page);
+    await scenario7(page);
+    await scenario4(page);
+  } finally {
+    await browser.close();
+    stopProxy();
+    stopGateway();
+    stopMock();
+  }
+
+  const failed = results.filter((r) => !r.ok);
+  log('=================================');
+  log(`TOTAL ${results.length}, PASS ${results.length - failed.length}, FAIL ${failed.length}`);
+  for (const r of results) log((r.ok ? '  PASS' : '  FAIL') + '  ' + r.name + (r.detail ? '  :: ' + r.detail : ''));
+  process.exit(failed.length ? 1 : 0);
+})().catch((e) => {
+  log('FATAL', e && e.stack ? e.stack : e);
+  stopProxy();
+  stopGateway();
+  stopMock();
+  process.exit(2);
+});

@@ -9,7 +9,10 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -68,7 +71,9 @@ func (c *noopChannel) Listen(ctx context.Context, callback func(gateway.InboundM
 	<-ctx.Done()
 	return nil
 }
-func (c *noopChannel) Send(ctx context.Context, target string, msg gateway.OutboundMessage) error { return nil }
+func (c *noopChannel) Send(ctx context.Context, target string, msg gateway.OutboundMessage) error {
+	return nil
+}
 
 type noopChannelProvider struct{}
 
@@ -165,41 +170,78 @@ func getJSONList(t *testing.T, h http.Handler, path string) []map[string]any {
 	return out
 }
 
-func TestHubPublishSubscribe(t *testing.T) {
-	h := newHub()
-	ch := h.subscribe("s1")
-	h.publish("s1", sseEvent{Type: "delta", Data: "hi"})
-	h.publish("s2", sseEvent{Type: "delta", Data: "other"}) // different session: ignored
-	ev, ok := <-ch
-	if !ok || ev.Type != "delta" || ev.Data != "hi" {
-		t.Fatalf("got %+v (ok=%v), want delta/hi", ev, ok)
-	}
-	if len(ch) != 0 {
-		t.Fatalf("expected no leftover events, got %d", len(ch))
+var subscribeSeq, listenSeq atomic.Int64
+
+// nextSeq returns a listen sequence number newer than any before it.
+func nextSeq() int64 { return listenSeq.Add(1) }
+
+// subscribeTest subscribes a fresh connection to a single event name.
+func subscribeTest(h *hub, name string) chan sseEvent {
+	id := fmt.Sprintf("test-%d", subscribeSeq.Add(1))
+	h.subscribeConn(id)
+	c, _ := h.setConnEvents(id, nextSeq(), []string{name})
+	return c.events
+}
+
+// recvEvent returns the next event of the given type on ch (skipping other
+// types, such as the global sessions events), failing the test if none
+// arrives.
+func recvEvent(t *testing.T, ch chan sseEvent, typ string) sseEvent {
+	t.Helper()
+	deadline := time.After(2 * time.Second)
+	for {
+		select {
+		case ev := <-ch:
+			if ev.Type == typ {
+				return ev
+			}
+		case <-deadline:
+			t.Fatalf("timed out waiting for a %q event", typ)
+			return sseEvent{}
+		}
 	}
 }
 
-func TestHubUnsubscribe(t *testing.T) {
-	h := newHub()
-	ch := h.subscribe("s1")
-	h.unsubscribe("s1", ch)
-	h.publish("s1", sseEvent{Type: "delta", Data: "hi"})
+// eventData returns an event's payload map.
+func eventData(t *testing.T, ev sseEvent) map[string]any {
+	t.Helper()
+	m, ok := ev.Data.(map[string]any)
+	if !ok {
+		t.Fatalf("event %s data = %T, want map", ev.Type, ev.Data)
+	}
+	return m
+}
+
+func noEvents(t *testing.T, ch chan sseEvent) {
+	t.Helper()
 	select {
 	case ev := <-ch:
-		t.Fatalf("unsubscribed channel received %+v", ev)
+		t.Fatalf("got event %+v, want none", ev)
 	default:
 	}
 }
 
-func TestHubPublishDropsWhenFull(t *testing.T) {
+func TestHubPublishSubscribe(t *testing.T) {
 	h := newHub()
-	ch := h.subscribe("s1")
+	ch := subscribeTest(h, "session:s1")
+	h.publish("s1", sessionEvent("delta", map[string]any{"text": "hi"}))
+	h.publish("s2", sessionEvent("delta", map[string]any{"text": "other"})) // different session: ignored
+	ev := <-ch
+	if d := eventData(t, ev); d["type"] != "delta" || d["text"] != "hi" {
+		t.Fatalf("got %+v, want delta/hi", ev)
+	}
+	noEvents(t, ch)
+}
+
+func TestHubPublishDropsConnWhenFull(t *testing.T) {
+	h := newHub()
+	ch := subscribeTest(h, "session:s1")
 	for i := 0; i < cap(ch); i++ {
-		h.publish("s1", sseEvent{Type: "delta", Data: i})
+		h.publish("s1", sessionEvent("delta", map[string]any{"text": i}))
 	}
 	done := make(chan struct{})
 	go func() {
-		h.publish("s1", sseEvent{Type: "delta", Data: "overflow"})
+		h.publish("s1", sessionEvent("delta", map[string]any{"text": "overflow"}))
 		close(done)
 	}()
 	select {
@@ -209,101 +251,298 @@ func TestHubPublishDropsWhenFull(t *testing.T) {
 	}
 }
 
-// firstState returns the first event on ch, which must be a "state" event
-// carrying the current turnState.
-func firstState(t *testing.T, ch chan sseEvent) *turnState {
-	t.Helper()
-	ev, ok := <-ch
-	if !ok || ev.Type != "state" {
-		t.Fatalf("first event = %+v (ok=%v), want state", ev, ok)
+func TestHubTurnLifecycleEvents(t *testing.T) {
+	h := newHub()
+	ch := subscribeTest(h, "session:s1")
+	h.startTurn("s1", "t1", "hello", turnBase{})
+	d := eventData(t, <-ch)
+	turn := d["turn"].(*turnState)
+	if d["type"] != "turn" || turn.ID != "t1" || len(turn.Messages) != 1 || turn.Messages[0].Role != "user" || turn.Messages[0].Text != "hello" {
+		t.Fatalf("turn event = %+v", d)
 	}
-	ts, ok := ev.Data.(turnState)
-	if !ok {
-		t.Fatalf("state data = %T, want turnState", ev.Data)
+	h.appendTurnText("s1", 1, "wor")
+	h.appendTurnText("s1", 1, "ld")
+	h.addTurnTool("s1", 1, viewTool{ID: "tc1", Name: "bash", Emoji: "💻", Input: "ls"})
+	h.finishTurnTool("s1", "tc1", "ok", false)
+	h.appendTurnText("s1", 2, "next")
+	h.markAnswered("s1")
+
+	d = eventData(t, <-ch)
+	if d["type"] != "delta" || d["index"] != 1 || d["role"] != "assistant" || d["text"] != "wor" || d["turn"] != "t1" {
+		t.Fatalf("first delta = %+v", d)
 	}
-	return &ts
+	if d = eventData(t, <-ch); d["index"] != 1 || d["text"] != "ld" {
+		t.Fatalf("second delta = %+v", d)
+	}
+	if d = eventData(t, <-ch); d["type"] != "tool-call" || d["index"] != 1 || d["tool"].(viewTool).ID != "tc1" {
+		t.Fatalf("tool-call = %+v", d)
+	}
+	if d = eventData(t, <-ch); d["type"] != "tool-result" || d["index"] != 1 || d["id"] != "tc1" || d["output"] != "ok" || d["is_error"] != false {
+		t.Fatalf("tool-result = %+v", d)
+	}
+	if d = eventData(t, <-ch); d["type"] != "delta" || d["index"] != 2 || d["text"] != "next" {
+		t.Fatalf("step 2 delta = %+v", d)
+	}
+	if d = eventData(t, <-ch); d["type"] != "answer" {
+		t.Fatalf("answer = %+v", d)
+	}
+
+	done := []viewMessage{{Role: "user", Text: "hello"}, {Role: "assistant", Text: "world"}}
+	h.finishTurn("s1", done)
+	d = eventData(t, <-ch)
+	if d["type"] != "turn-done" || d["turn"] != "t1" || !reflect.DeepEqual(d["messages"], done) {
+		t.Fatalf("turn-done = %+v", d)
+	}
+	if h.hasTurn("s1") {
+		t.Fatal("turn still in progress after finishTurn")
+	}
 }
 
-func TestHubSubscribeSeedsState(t *testing.T) {
+func TestHubSendTurnSnapshot(t *testing.T) {
 	h := newHub()
-	h.setTurn("s1", "hello")
+	c := h.subscribeConn("c1")
+	h.startTurn("s1", "t1", "hello", turnBase{})
 	h.appendTurnText("s1", 1, "world")
-	h.addTurnTool("s1", 1, viewTool{ID: "t1", Name: "bash", Emoji: "💻", Input: "ls"})
-	h.finishTurnTool("s1", "t1", "ok", false)
+	h.addTurnTool("s1", 1, viewTool{ID: "tc1", Name: "bash"})
+	h.finishTurnTool("s1", "tc1", "ok", true)
 	h.appendTurnText("s1", 2, "next")
 
-	ch := h.subscribe("s1")
-	ts := firstState(t, ch)
-	if ts.User != "hello" {
-		t.Fatalf("got user=%q, want hello", ts.User)
+	ts, gen := h.sendTurn(c, "s1")
+	got := eventData(t, <-c.events)["turn"].(*turnState)
+	if got.ID != "t1" || len(got.Messages) != 3 || got.Messages[1].Text != "world" || got.Messages[2].Text != "next" {
+		t.Fatalf("snapshot = %+v", got)
 	}
-	if len(ts.Steps) != 2 {
-		t.Fatalf("got %d steps, want 2", len(ts.Steps))
+	if tc := got.Messages[1].ToolCalls; len(tc) != 1 || tc[0].Output != "ok" || !tc[0].IsError {
+		t.Fatalf("snapshot tools = %+v", tc)
 	}
-	if ts.Steps[0].Text != "world" {
-		t.Fatalf("step 1 text = %q, want world", ts.Steps[0].Text)
-	}
-	if len(ts.Steps[0].Tools) != 1 || ts.Steps[0].Tools[0].ID != "t1" || ts.Steps[0].Tools[0].Output != "ok" || ts.Steps[0].Tools[0].IsError {
-		t.Fatalf("got tools %+v", ts.Steps[0].Tools)
-	}
-	if ts.Steps[1].Text != "next" {
-		t.Fatalf("step 2 text = %q, want next", ts.Steps[1].Text)
-	}
-	// the seeded state is a copy: later mutations must not leak into it
+	// the snapshot is a copy: later mutations must not leak into it
 	h.appendTurnText("s1", 1, " more")
-	if ts.Steps[0].Text != "world" {
-		t.Fatalf("seeded state mutated: %q", ts.Steps[0].Text)
+	if ts.Messages[1].Text != "world" || got.Messages[1].Text != "world" {
+		t.Fatalf("snapshot mutated: %q", ts.Messages[1].Text)
+	}
+	if gen == 0 {
+		t.Fatal("generation not advanced by startTurn")
 	}
 }
 
-func TestHubSubscribeNoStateWithoutTurn(t *testing.T) {
+func TestHubSendTurnWithoutTurnIsNull(t *testing.T) {
 	h := newHub()
-	ch := h.subscribe("s1")
-	select {
-	case ev := <-ch:
-		t.Fatalf("got event %+v, want none", ev)
-	default:
+	c := h.subscribeConn("c1")
+	if ts, _ := h.sendTurn(c, "s1"); ts != nil {
+		t.Fatalf("got turn %+v, want nil", ts)
 	}
-	h.setTurn("s1", "hello")
-	h.clearTurn("s1")
-	ch2 := h.subscribe("s1")
-	select {
-	case ev := <-ch2:
-		t.Fatalf("got event %+v after clearTurn, want none", ev)
-	default:
+	if d := eventData(t, <-c.events); d["type"] != "turn" || d["turn"] != nil {
+		t.Fatalf("got %+v, want turn event with null turn", d)
 	}
+	h.startTurn("s1", "t1", "hi", turnBase{})
+	h.finishTurn("s1", nil)
+	h.sendTurn(c, "s1")
+	for ev := range c.events {
+		if d := eventData(t, ev); d["type"] == "turn" && d["turn"] == nil {
+			return
+		}
+		if len(c.events) == 0 {
+			break
+		}
+	}
+	t.Fatal("no null turn event after the turn finished")
 }
 
 func TestHubTurnMutationsWithoutTurnAreNoOps(t *testing.T) {
 	h := newHub()
+	ch := subscribeTest(h, "session:s1")
 	h.appendTurnText("s1", 1, "x")
 	h.addTurnTool("s1", 1, viewTool{ID: "t1"})
 	h.finishTurnTool("s1", "t1", "out", false)
-	h.clearTurn("s1")
-	ch := h.subscribe("s1")
-	select {
-	case ev := <-ch:
-		t.Fatalf("got event %+v, want none", ev)
-	default:
+	h.markAnswered("s1")
+	h.finishTurn("s1", nil)
+	noEvents(t, ch)
+}
+
+func TestHubSendIfGen(t *testing.T) {
+	h := newHub()
+	c := h.subscribeConn("c1")
+	_, gen := h.sendTurn(c, "s1")
+	<-c.events
+	ev := sessionEvent("history", nil)
+	if !h.sendIfGen(c, "s1", gen, ev) {
+		t.Fatal("sendIfGen refused with an unchanged generation")
+	}
+	<-c.events
+	h.startTurn("s1", "t1", "hi", turnBase{})
+	if h.sendIfGen(c, "s1", gen, ev) {
+		t.Fatal("sendIfGen sent although a turn started")
+	}
+	_, gen = h.sendTurn(c, "s1")
+	h.finishTurn("s1", nil)
+	if h.sendIfGen(c, "s1", gen, ev) {
+		t.Fatal("sendIfGen sent although the turn ended")
 	}
 }
 
-func TestHandleAgents(t *testing.T) {
+func TestHubConnGlobalEventsAlwaysDelivered(t *testing.T) {
+	h := newHub()
+	ch := h.subscribeConn("c1").events
+	// received before any listen request
+	h.publish(globalKey, sseEvent{Type: "sessions", Data: 1})
+	if ev := <-ch; ev.Type != "sessions" {
+		t.Fatalf("got %+v, want sessions", ev)
+	}
+	// and kept when the listen set omits them
+	h.setConnEvents("c1", nextSeq(), []string{"session:s1"})
+	h.publish(globalKey, sseEvent{Type: "sessions", Data: 2})
+	if ev := <-ch; ev.Type != "sessions" {
+		t.Fatalf("got %+v, want sessions", ev)
+	}
+}
+
+func TestHubDropsConnWhenBufferFull(t *testing.T) {
+	h := newHub()
+	c := h.subscribeConn("c1")
+	c2 := h.subscribeConn("c2")
+	for i := 0; i < cap(c.events); i++ {
+		h.publish(globalKey, sseEvent{Type: "sessions", Data: i})
+		<-c2.events
+	}
+	select {
+	case <-c.dead:
+		t.Fatal("conn dropped before its buffer overflowed")
+	default:
+	}
+	h.publish(globalKey, sseEvent{Type: "sessions", Data: "overflow"})
+	select {
+	case <-c.dead:
+	default:
+		t.Fatal("conn not dropped after its buffer overflowed")
+	}
+	// the dropped conn cannot be re-subscribed; only c2 still receives
+	if got, _ := h.setConnEvents("c1", nextSeq(), []string{"session:s1"}); got != nil {
+		t.Fatal("setConnEvents on a dropped connection succeeded")
+	}
+	if n := len(h.subs["sessions"]); n != 1 {
+		t.Fatalf("got %d subscribers left, want 1", n)
+	}
+	h.unsubscribeConn("c1")
+}
+
+func TestHubSetConnEventsReportsNewSessions(t *testing.T) {
+	h := newHub()
+	h.subscribeConn("c1")
+	c, added := h.setConnEvents("c1", nextSeq(), []string{"session:s1", "session:s2", "other"})
+	if c == nil {
+		t.Fatal("setConnEvents on a live connection failed")
+	}
+	slices.Sort(added)
+	if !slices.Equal(added, []string{"s1", "s2"}) {
+		t.Fatalf("added = %v, want [s1 s2]", added)
+	}
+	// unchanged names are not new
+	if _, added = h.setConnEvents("c1", nextSeq(), []string{"session:s1", "session:s3"}); !slices.Equal(added, []string{"s3"}) {
+		t.Fatalf("added = %v, want [s3]", added)
+	}
+	// dropping and re-adding reports it again
+	h.setConnEvents("c1", nextSeq(), nil)
+	if _, added = h.setConnEvents("c1", nextSeq(), []string{"session:s1"}); !slices.Equal(added, []string{"s1"}) {
+		t.Fatalf("added = %v, want [s1]", added)
+	}
+	// and a dropped name stops receiving
+	h.setConnEvents("c1", nextSeq(), nil)
+	h.publish("s1", sessionEvent("delta", nil))
+	noEvents(t, h.conns["c1"].events)
+	if got, _ := h.setConnEvents("nope", nextSeq(), []string{"x"}); got != nil {
+		t.Fatal("setConnEvents on an unknown connection succeeded")
+	}
+}
+
+func TestHubSetConnEventsIgnoresStaleRequests(t *testing.T) {
+	h := newHub()
+	h.subscribeConn("c1")
+	if _, added := h.setConnEvents("c1", 5, []string{"session:s1"}); !slices.Equal(added, []string{"s1"}) {
+		t.Fatalf("added = %v, want [s1]", added)
+	}
+	// an older request arriving late must not undo the newer one
+	for _, seq := range []int64{4, 5} {
+		c, added := h.setConnEvents("c1", seq, []string{"session:s2"})
+		if c == nil || len(added) != 0 {
+			t.Fatalf("seq %d: got conn=%v added=%v, want the request ignored", seq, c != nil, added)
+		}
+	}
+	if _, ok := h.connEvents["c1"]["session:s1"]; !ok {
+		t.Fatalf("subscriptions = %v, want session:s1 kept", h.connEvents["c1"])
+	}
+	if _, ok := h.connEvents["c1"]["session:s2"]; ok {
+		t.Fatal("stale request was applied")
+	}
+	if _, added := h.setConnEvents("c1", 6, []string{"session:s2"}); !slices.Equal(added, []string{"s2"}) {
+		t.Fatalf("added = %v, want [s2]", added)
+	}
+}
+
+func TestHubUnsubscribeConn(t *testing.T) {
+	h := newHub()
+	ch := h.subscribeConn("c1").events
+	h.setConnEvents("c1", nextSeq(), []string{"session:s1"})
+	h.unsubscribeConn("c1")
+	h.publish("s1", sessionEvent("delta", nil))
+	h.publish(globalKey, sseEvent{Type: "sessions"})
+	if len(ch) != 0 {
+		t.Fatalf("got %d events after unsubscribe, want 0", len(ch))
+	}
+	if len(h.subs) != 0 || len(h.conns) != 0 || len(h.connEvents) != 0 {
+		t.Fatalf("hub leaked state: subs=%d conns=%d connEvents=%d", len(h.subs), len(h.conns), len(h.connEvents))
+	}
+}
+
+func TestHandleStreamListenValidation(t *testing.T) {
+	s, _ := newTestServer(t)
+	s.hub.subscribeConn("c1")
+	post := func(body string) int {
+		rec := httptest.NewRecorder()
+		s.handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/stream", strings.NewReader(body)))
+		return rec.Code
+	}
+	if code := post(`{"names":["a"]}`); code != http.StatusBadRequest {
+		t.Fatalf("missing id: got %d, want 400", code)
+	}
+	if code := post(`{"id":"c1","names":["a"]}`); code != http.StatusBadRequest {
+		t.Fatalf("missing seq: got %d, want 400", code)
+	}
+	if code := post(`{"id":"nope","seq":1,"names":["a"]}`); code != http.StatusNotFound {
+		t.Fatalf("unknown id: got %d, want 404", code)
+	}
+	names := make([]string, maxListenNames+1)
+	for i := range names {
+		names[i] = fmt.Sprintf("n%d", i)
+	}
+	b, _ := json.Marshal(map[string]any{"id": "c1", "seq": 1, "names": names})
+	if code := post(string(b)); code != http.StatusBadRequest {
+		t.Fatalf("too many names: got %d, want 400", code)
+	}
+	long := strings.Repeat("x", maxListenNameLen+1)
+	if code := post(`{"id":"c1","seq":1,"names":["` + long + `"]}`); code != http.StatusBadRequest {
+		t.Fatalf("long name: got %d, want 400", code)
+	}
+	if code := post(`{"id":"c1","seq":1,"names":["s1:delta"]}`); code != http.StatusOK {
+		t.Fatalf("valid: got %d, want 200", code)
+	}
+}
+
+func TestAgentsView(t *testing.T) {
 	s, ga := newTestServer(t)
 	seedPages(t, ga, "sess-1", 1)
-	out := getJSONList(t, s.handler(), "/api/agents")
+	s.hub.startTurn(sessionKey("test-agent", "sess-1"), "t1", "hi", turnBase{})
+	out := s.agentsView()
 	if len(out) != 1 {
 		t.Fatalf("got %d agents, want 1", len(out))
 	}
-	if out[0]["name"] != "test-agent" {
-		t.Fatalf("got agent name %v", out[0]["name"])
+	if out[0].Name != "test-agent" {
+		t.Fatalf("got agent name %v", out[0].Name)
 	}
-	sessions := out[0]["sessions"].([]any)
-	if len(sessions) != 1 {
-		t.Fatalf("got %d sessions, want 1", len(sessions))
+	if len(out[0].Sessions) != 1 {
+		t.Fatalf("got %d sessions, want 1", len(out[0].Sessions))
 	}
-	if sessions[0].(map[string]any)["id"] != "sess-1" {
-		t.Fatalf("got session %v", sessions[0])
+	if got := out[0].Sessions[0]; got.ID != "sess-1" || !got.Working {
+		t.Fatalf("got session %+v, want sess-1 working", got)
 	}
 }
 
@@ -353,8 +592,8 @@ func TestHandleHistoryPagination(t *testing.T) {
 
 	// A page with more steps than the limit is still returned whole.
 	p := &session.Page{
-		SessionID:  "sess-2",
-		ID:         "page-1",
+		SessionID: "sess-2",
+		ID:        "page-1",
 		Messages: agent.Messages{
 			{Role: provider.RoleUser, Content: []provider.Part{{Type: provider.PartText, Text: "a"}}},
 			{Role: provider.RoleUser, Content: []provider.Part{{Type: provider.PartText, Text: "b"}}},
@@ -483,64 +722,170 @@ func TestHandleSendMessage(t *testing.T) {
 	})
 }
 
-func TestHandleEventsSSE(t *testing.T) {
+func TestHandleStreamSSE(t *testing.T) {
 	s, _ := newTestServer(t)
 	ts := httptest.NewServer(s.handler())
 	defer ts.Close()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, ts.URL+"/api/sessions/sess-1/events", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, ts.URL+"/api/stream", nil)
 	if err != nil {
 		t.Fatalf("NewRequest: %v", err)
 	}
 	res, err := http.DefaultClient.Do(req)
 	if err != nil {
-		t.Fatalf("GET events: %v", err)
+		t.Fatalf("GET stream: %v", err)
 	}
 	defer res.Body.Close()
 
 	sc := bufio.NewScanner(res.Body)
-	readLine := func() string {
-		waitFor(t, 2*time.Second, func() bool { return sc.Scan() })
-		return sc.Text()
+	// readEvent returns the next event's name and payload, skipping blank
+	// and retry lines.
+	readEvent := func() (string, json.RawMessage) {
+		t.Helper()
+		for {
+			waitFor(t, 2*time.Second, func() bool { return sc.Scan() })
+			line := sc.Text()
+			if !strings.HasPrefix(line, "data: ") {
+				continue
+			}
+			var ev struct {
+				Event string          `json:"event"`
+				Data  json.RawMessage `json:"data"`
+			}
+			if err := json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &ev); err != nil {
+				t.Fatalf("bad event line %q: %v", line, err)
+			}
+			return ev.Event, ev.Data
+		}
 	}
-	if line := readLine(); line != "event: connected" {
-		t.Fatalf("first line %q, want connected", line)
-	}
-	readLine() // data: {}
-	readLine() // blank line
 
-	s.hub.publish("sess-1", sseEvent{Type: "delta", Data: map[string]any{"text": "hi"}})
-	if line := readLine(); line != "event: delta" {
-		t.Fatalf("got %q, want delta", line)
+	name, data := readEvent()
+	if name != "id" {
+		t.Fatalf("first event %q, want id", name)
 	}
-	data := readLine()
-	if !strings.HasPrefix(data, "data: ") || !strings.Contains(data, `"text":"hi"`) {
-		t.Fatalf("got data line %q", data)
+	var connID string
+	if err := json.Unmarshal(data, &connID); err != nil || connID == "" {
+		t.Fatalf("id data %s: %v", data, err)
+	}
+	// the session list arrives right after connecting
+	name, data = readEvent()
+	if name != "sessions" || !strings.Contains(string(data), `"name":"test-agent"`) {
+		t.Fatalf("got %q %s, want sessions listing test-agent", name, data)
+	}
+
+	// subscribe this connection to sess-1: it gets the current turn (none)
+	// and the history (empty, nothing is persisted)
+	listen := httptest.NewRequest(http.MethodPost, "/api/stream", strings.NewReader(`{"id":"`+connID+`","seq":1,"names":["session:sess-1"]}`))
+	listen.Header.Set("Content-Type", "application/json")
+	lres := httptest.NewRecorder()
+	s.handler().ServeHTTP(lres, listen)
+	if lres.Code != http.StatusOK {
+		t.Fatalf("POST stream listen: got %d, want 200: %s", lres.Code, lres.Body.String())
+	}
+	name, data = readEvent()
+	if name != "session:sess-1" || !strings.Contains(string(data), `"type":"turn"`) || !strings.Contains(string(data), `"turn":null`) {
+		t.Fatalf("got %q %s, want a turn event with no turn", name, data)
+	}
+	name, data = readEvent()
+	if name != "session:sess-1" || !strings.Contains(string(data), `"type":"history"`) {
+		t.Fatalf("got %q %s, want a history event", name, data)
+	}
+
+	s.hub.publish("sess-1", sessionEvent("delta", map[string]any{"text": "hi"}))
+	name, data = readEvent()
+	if name != "session:sess-1" || !strings.Contains(string(data), `"type":"delta"`) || !strings.Contains(string(data), `"text":"hi"`) {
+		t.Fatalf("got %q %s, want a delta with text hi", name, data)
 	}
 }
 
-func TestStreamPluginPublishesWorking(t *testing.T) {
-	_, ga := newTestServer(t)
-	id, err := ga.Sessions.EnsureSession("c", "alice")
-	if err != nil {
-		t.Fatalf("EnsureSession: %v", err)
+func TestSendHistoryExcludesRunningTurn(t *testing.T) {
+	s, ga := newTestServer(t)
+	ids := seedPages(t, ga, "sess-1", 2) // two pages, one user message each
+	c := s.hub.subscribeConn("c1")
+	key := sessionKey(ga.Name, "sess-1")
+	s.hub.setConnEvents("c1", nextSeq(), []string{sessionEventPrefix + key})
+
+	// no turn: the whole persisted history, after a null turn
+	s.sendHistory(c, key)
+	if d := eventData(t, recvEvent(t, c.events, "turn")); d["turn"] != nil {
+		t.Fatalf("turn = %v, want nil", d["turn"])
 	}
-	p := &Plugin{hub: newHub()}
+	d := eventData(t, recvEvent(t, c.events, "history"))
+	if n := len(d["pages"].([]historyPage)); n != 2 {
+		t.Fatalf("got %d pages, want 2", n)
+	}
+
+	// a turn started when the history ended at the first page: the running
+	// turn's persisted messages (here the second page) are left out
+	s.hub.startTurn(key, "t1", "hi", turnBase{Page: ids[0], Count: 1})
+	s.sendHistory(c, key)
+	if d := eventData(t, recvEvent(t, c.events, "turn")); d["turn"] == nil {
+		t.Fatal("turn = nil, want the running turn")
+	}
+	d = eventData(t, recvEvent(t, c.events, "history"))
+	pages := d["pages"].([]historyPage)
+	if len(pages) != 1 || pages[0].ID != ids[0] {
+		t.Fatalf("got pages %+v, want only %s", pages, ids[0])
+	}
+}
+
+func TestStreamPluginPublishesTurn(t *testing.T) {
+	s, ga := newTestServer(t)
+	id := "sess-1"
+	if err := ga.Store.Save(&session.Session{ID: id}); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	p := &Plugin{hub: s.hub, srv: s}
 	sp := p.newStreamPlugin(ga)
-	ch := p.hub.subscribe(globalKey)
+	ch := subscribeTest(p.hub, sessionEventPrefix+sessionKey(ga.Name, id)) // also receives sessions
 	ctx := agent.NewContext(gateway.WithChannelContext(context.Background(), "", id))
-	req := &agent.TurnRequest{RequestMessage: provider.Message{Role: provider.RoleUser, Content: []provider.Part{{Type: provider.PartText, Text: "hi"}}}}
+	user := provider.Message{Role: provider.RoleUser, Content: []provider.Part{{Type: provider.PartText, Text: "hi"}}}
+	req := &agent.TurnRequest{ID: "turn-1", RequestMessage: user}
 
 	sp.HookBeforeChat(ctx, req)
-	if ev := <-ch; ev.Type != "working" || ev.Data.(map[string]any)["working"] != true {
-		t.Fatalf("got %+v, want working=true", ev)
+	d := eventData(t, recvEvent(t, ch, "turn"))
+	if turn := d["turn"].(*turnState); turn.ID != "turn-1" || turn.Messages[0].Text != "hi" {
+		t.Fatalf("turn event = %+v", turn)
 	}
-	sp.HookAfterChat(ctx, req, &agent.TurnResult{})
-	if ev := <-ch; ev.Type != "working" || ev.Data.(map[string]any)["working"] != false {
-		t.Fatalf("got %+v, want working=false", ev)
+	ev := recvEvent(t, ch, "sessions")
+	if !sessionWorking(ev.Data.([]agentView), id) {
+		t.Fatalf("got %+v, want sessions with %s working", ev, id)
 	}
+
+	sp.HookStepDelta(ctx, 1, "", "hello")
+	if d := eventData(t, recvEvent(t, ch, "delta")); d["text"] != "hello" || d["index"] != 1 {
+		t.Fatalf("delta = %+v", d)
+	}
+
+	reply := provider.Message{Role: provider.RoleAssistant, Content: []provider.Part{{Type: provider.PartText, Text: "hello"}}}
+	result := &agent.TurnResult{ID: "turn-1", ResponseMessages: agent.Messages{reply}}
+	sp.HookAfterChat(ctx, req, result)
+	done := eventData(t, recvEvent(t, ch, "turn-done"))
+	if done["turn"] != "turn-1" {
+		t.Fatalf("done turn = %v, want turn-1", done["turn"])
+	}
+	// done carries exactly what the history API renders for the persisted turn
+	want := renderMessages(agent.Messages{user, reply}, s.emojisFor(ga.Name))
+	if !reflect.DeepEqual(done["messages"], want) {
+		t.Fatalf("done messages = %+v, want %+v", done["messages"], want)
+	}
+	ev = recvEvent(t, ch, "sessions")
+	if sessionWorking(ev.Data.([]agentView), id) {
+		t.Fatalf("got %+v, want sessions with %s idle", ev, id)
+	}
+}
+
+func sessionWorking(agents []agentView, id string) bool {
+	for _, a := range agents {
+		for _, s := range a.Sessions {
+			if s.ID == id {
+				return s.Working
+			}
+		}
+	}
+	return false
 }
 
 func TestRenderMessagesFoldsToolResults(t *testing.T) {
@@ -567,7 +912,6 @@ func TestRenderMessagesFoldsToolResults(t *testing.T) {
 		t.Fatalf("tool-call message should have no text, got %q", out[1].Text)
 	}
 }
-
 
 func TestToolInputString(t *testing.T) {
 	cases := []struct {
@@ -604,14 +948,14 @@ func TestStreamPluginSessionID(t *testing.T) {
 	// Internal message: Target is the session ID.
 	ctx := agent.NewContext(gateway.WithChannelContext(context.Background(), "", id))
 	sp.HookBeforeChat(ctx, req)
-	if ts := p.hub.turns[id]; ts == nil || ts.User != "hi" {
+	if ts := p.hub.turns[sessionKey(ga.Name, id)]; ts == nil || len(ts.Messages) == 0 || ts.Messages[0].Text != "hi" {
 		t.Fatalf("internal: turn not recorded under %q: %+v", id, p.hub.turns)
 	}
 
 	// Channel message: (channel, target) resolves to the session ID.
 	ctx = agent.NewContext(gateway.WithChannelContext(context.Background(), "c", "alice"))
 	sp.HookBeforeChat(ctx, req)
-	if ts := p.hub.turns[id]; ts == nil {
+	if ts := p.hub.turns[sessionKey(ga.Name, id)]; ts == nil {
 		t.Fatalf("channel: turn not recorded under %q: %+v", id, p.hub.turns)
 	}
 
@@ -619,7 +963,7 @@ func TestStreamPluginSessionID(t *testing.T) {
 	ctx = agent.NewContext(gateway.WithChannelContext(context.Background(), "c", "nobody"))
 	sp.HookBeforeChat(ctx, req)
 	for sid := range p.hub.turns {
-		if sid != "" && sid != id {
+		if sid != sessionKey(ga.Name, "") && sid != sessionKey(ga.Name, id) {
 			t.Fatalf("unknown target: unexpected turn under %q", sid)
 		}
 	}
@@ -651,13 +995,20 @@ func TestHandleSetSummary(t *testing.T) {
 	}
 }
 
-func TestHookSessionUpdatePublishes(t *testing.T) {
-	p := &Plugin{hub: newHub()}
-	ch := p.hub.subscribe(globalKey)
-	p.hookSessionUpdate(nil, "s1")
-	ev := <-ch
-	if ev.Type != "session" || ev.Data.(map[string]any)["session"] != "s1" {
-		t.Fatalf("got %+v, want session event for s1", ev)
+func TestSessionsEventsAreDebounced(t *testing.T) {
+	s, ga := newTestServer(t)
+	if err := ga.Store.Save(&session.Session{ID: "s1"}); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	p := &Plugin{hub: s.hub, srv: s}
+	ch := subscribeTest(p.hub, "unused")
+	for i := 0; i < 5; i++ {
+		p.hookSessionUpdate(nil, "s1")
+	}
+	recvEvent(t, ch, "sessions")
+	time.Sleep(3 * sessionsDebounce)
+	if len(ch) != 0 {
+		t.Fatalf("got %d extra events, want the updates coalesced into one", len(ch))
 	}
 }
 
@@ -674,11 +1025,11 @@ func TestHandleDeleteSession(t *testing.T) {
 	}
 	base := "/api/agents/" + ga.Name + "/sessions/"
 
-	s.hub.setTurn("sess-1", "hi")
+	s.hub.startTurn(sessionKey("test-agent", "sess-1"), "t1", "hi", turnBase{})
 	if code := del(base + "sess-1"); code != http.StatusConflict {
 		t.Fatalf("working session: status %d, want 409", code)
 	}
-	s.hub.clearTurn("sess-1")
+	s.hub.finishTurn(sessionKey("test-agent", "sess-1"), nil)
 	if code := del(base + "sess-1"); code != http.StatusNoContent {
 		t.Fatalf("delete: status %d, want 204", code)
 	}

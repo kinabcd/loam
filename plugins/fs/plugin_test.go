@@ -69,7 +69,7 @@ func TestWriteToolCreatesParentDirs(t *testing.T) {
 	path := filepath.Join(dir, "nested", "sub", "f.txt")
 
 	tool := newWriteTool()
-	_, err := tool.Execute(context.Background(), []byte(`{"path":"`+path+`","content":"hi"}`))
+	_, err := tool.Execute(context.Background(), []byte(`{"path":"`+path+`","content":"hi","mode":"Create"}`))
 	if err != nil {
 		t.Fatalf("Execute: %v", err)
 	}
@@ -79,6 +79,42 @@ func TestWriteToolCreatesParentDirs(t *testing.T) {
 	}
 	if string(got) != "hi" {
 		t.Fatalf("got %q, want %q", got, "hi")
+	}
+}
+
+func TestWriteToolModes(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "f.txt")
+	tool := newWriteTool()
+	run := func(mode, content string) error {
+		_, err := tool.Execute(context.Background(), []byte(`{"path":"`+path+`","content":"`+content+`","mode":"`+mode+`"}`))
+		return err
+	}
+	read := func() string {
+		b, _ := os.ReadFile(path)
+		return string(b)
+	}
+
+	if run("Override", "x") == nil || run("Append", "x") == nil {
+		t.Fatal("Override/Append on missing file should fail")
+	}
+	if _, err := os.Stat(path); err == nil {
+		t.Fatal("failed writes must not create the file")
+	}
+	if err := run("Create", "a"); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if run("Create", "b") == nil || read() != "a" {
+		t.Fatalf("Create on existing file should fail without writing, got %q", read())
+	}
+	if err := run("Append", "b"); err != nil || read() != "a\nb" {
+		t.Fatalf("Append: err=%v got %q", err, read())
+	}
+	if err := run("Override", "c"); err != nil || read() != "c" {
+		t.Fatalf("Override: err=%v got %q", err, read())
+	}
+	if run("", "d") == nil || run("Bogus", "d") == nil {
+		t.Fatal("missing or invalid mode should fail")
 	}
 }
 

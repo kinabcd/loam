@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -97,26 +98,48 @@ func newReadTool() agent.Tool {
 }
 
 type writeInput struct {
-	Path    string `json:"path" jsonschema:"description=Path to the file to write (relative or absolute); created if missing and overwritten if it exists"`
-	Content string `json:"content" jsonschema:"description=Full content to write to the file"`
-	Append  bool   `json:"append,omitempty" jsonschema:"description=Append the content to the end of the file instead of overwriting it"`
+	Path    string `json:"path" jsonschema:"description=Path to the file to write (relative or absolute)"`
+	Content string `json:"content" jsonschema:"description=Content to write to the file"`
+	Mode    string `json:"mode" jsonschema:"description=Create: new file (fails if it exists); Override: replace an existing file (fails if missing); Append: add to the end of an existing file (fails if missing), enum=Create|Override|Append"`
 }
 
 func newWriteTool() agent.Tool {
-	tool := agent.NewTool("write", "Write content to a file, creating it (and any parent directories) if it does not exist, or overwriting it if it does. Set append to add the content to the end of an existing file instead.", "📝",
+	tool := agent.NewTool("write", "Write content to a file. mode is required: Create makes a new file (and any parent directories) and fails if it already exists; Override replaces an existing file and fails if it does not exist; Append adds to the end of an existing file and fails if it does not exist.", "📝",
 		func(ctx context.Context, in writeInput) (string, error) {
 			if in.Path == "" {
 				return "", fmt.Errorf("path is required")
 			}
-			if dir := filepath.Dir(in.Path); dir != "" {
-				if err := os.MkdirAll(dir, 0o755); err != nil {
+			switch in.Mode {
+			case "Create":
+				if err := os.MkdirAll(filepath.Dir(in.Path), 0o755); err != nil {
 					return "", fmt.Errorf("failed to create directory for %s: %w", in.Path, err)
 				}
-			}
-			if in.Append {
-				f, err := os.OpenFile(in.Path, os.O_RDWR|os.O_CREATE, 0o644)
+				f, err := os.OpenFile(in.Path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
 				if err != nil {
-					return "", fmt.Errorf("failed to open %s: %w", in.Path, err)
+					if errors.Is(err, os.ErrExist) {
+						return "", fmt.Errorf("%s already exists; use mode Override or Append", in.Path)
+					}
+					return "", fmt.Errorf("failed to create %s: %w", in.Path, err)
+				}
+				defer f.Close()
+				if _, err := f.WriteString(in.Content); err != nil {
+					return "", fmt.Errorf("failed to write %s: %w", in.Path, err)
+				}
+				return fmt.Sprintf("Created %s with %d bytes", in.Path, len(in.Content)), nil
+			case "Override":
+				f, err := openExisting(in.Path, os.O_WRONLY|os.O_TRUNC)
+				if err != nil {
+					return "", err
+				}
+				defer f.Close()
+				if _, err := f.WriteString(in.Content); err != nil {
+					return "", fmt.Errorf("failed to write %s: %w", in.Path, err)
+				}
+				return fmt.Sprintf("Overwrote %s with %d bytes", in.Path, len(in.Content)), nil
+			case "Append":
+				f, err := openExisting(in.Path, os.O_RDWR)
+				if err != nil {
+					return "", err
 				}
 				defer f.Close()
 				if size, err := f.Seek(0, io.SeekEnd); err != nil {
@@ -139,16 +162,26 @@ func newWriteTool() agent.Tool {
 					return "", fmt.Errorf("failed to write %s: %w", in.Path, err)
 				}
 				return fmt.Sprintf("Appended %d bytes to %s", len(in.Content), in.Path), nil
+			default:
+				return "", fmt.Errorf("invalid mode %q: must be Create, Override or Append", in.Mode)
 			}
-			if err := os.WriteFile(in.Path, []byte(in.Content), 0o644); err != nil {
-				return "", fmt.Errorf("failed to write %s: %w", in.Path, err)
-			}
-			return fmt.Sprintf("Wrote %d bytes to %s", len(in.Content), in.Path), nil
 		})
 	tool.ResolveInput = agent.ResolveInputThen("write", func(ctx context.Context, in writeInput) (string, error) {
 		return in.Path, nil
 	})
 	return tool
+}
+
+// openExisting opens an existing file and fails if it does not exist.
+func openExisting(path string, flag int) (*os.File, error) {
+	f, err := os.OpenFile(path, flag, 0)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, fmt.Errorf("%s does not exist; use mode Create", path)
+		}
+		return nil, fmt.Errorf("failed to open %s: %w", path, err)
+	}
+	return f, nil
 }
 
 type editInput struct {

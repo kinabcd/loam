@@ -5,6 +5,6 @@
 | 工具 | 說明 |
 |---|---|
 | `read` | 讀檔案內容；支援 offset/limit 按行讀取；圖片回傳 base64 data URI；二進位檔拒絕 |
-| `write` | 整檔寫入；不存在則建立（含必要目錄）；`append=true` 附加到檔尾（缺行尾換行會先補 `\n`） |
+| `write` | 必填 `mode`：`Create` 建新檔（含必要目錄，已存在則報錯）；`Override` 取代整檔（不存在則報錯）；`Append` 附加到檔尾（不存在則報錯；缺行尾換行會先補 `\n`） |
 | `edit` | 以 `old_string`→`new_string` 取代；預設要求唯一匹配，`replace_all=true` 可取代全部；`mode=regex` 時 `old_string` 為正規表示式，`max_length` 過長的匹配跳過但回報；結果逐筆印出行號與舊/新長度 |
 | `grep` | 以正規表示式搜尋檔案內容，回傳 `file:line:content`；可用 `glob` 過濾檔名；略過二進位檔與 `.git` |

@@ -56,9 +56,6 @@ func (c *GatewayConfig) Validate() error {
 		if _, _, err := providerCfg.Resolve(ag.Model); err != nil {
 			return fmt.Errorf("gateway: agent %q: %w", name, err)
 		}
-		if len(ag.Channels) == 0 {
-			return fmt.Errorf("gateway: agent %q: no channels bound", name)
-		}
 		for _, chName := range ag.Channels {
 			if _, ok := c.Channels[chName]; !ok {
 				return fmt.Errorf("gateway: agent %q: unknown channel %q", name, chName)

@@ -86,8 +86,8 @@ func TestGatewayConfigValidateNoChannels(t *testing.T) {
 		Model:     "p/m",
 		Workspace: "/tmp/ws",
 	}
-	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "no channels") {
-		t.Fatalf("expected no-channels error, got %v", err)
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("an agent without channels should be valid (webui-only), got %v", err)
 	}
 }
 

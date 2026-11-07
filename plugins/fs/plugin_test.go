@@ -13,7 +13,7 @@ func TestEditToolRequiresUniqueMatch(t *testing.T) {
 	path := filepath.Join(dir, "f.txt")
 	os.WriteFile(path, []byte("foo bar foo"), 0o644)
 
-	tool := newEditTool()
+	tool := newEditTool("")
 	_, err := tool.Execute(context.Background(), []byte(`{"path":"`+path+`","old_string":"foo","new_string":"baz"}`))
 	if err == nil || !strings.Contains(err.Error(), "not unique") {
 		t.Fatalf("expected not-unique error, got %v", err)
@@ -25,7 +25,7 @@ func TestEditToolReplaceAll(t *testing.T) {
 	path := filepath.Join(dir, "f.txt")
 	os.WriteFile(path, []byte("foo bar foo"), 0o644)
 
-	tool := newEditTool()
+	tool := newEditTool("")
 	_, err := tool.Execute(context.Background(), []byte(`{"path":"`+path+`","old_string":"foo","new_string":"baz","replace_all":true}`))
 	if err != nil {
 		t.Fatalf("Execute: %v", err)
@@ -41,7 +41,7 @@ func TestEditToolUniqueMatchSucceeds(t *testing.T) {
 	path := filepath.Join(dir, "f.txt")
 	os.WriteFile(path, []byte("hello world"), 0o644)
 
-	tool := newEditTool()
+	tool := newEditTool("")
 	_, err := tool.Execute(context.Background(), []byte(`{"path":"`+path+`","old_string":"world","new_string":"there"}`))
 	if err != nil {
 		t.Fatalf("Execute: %v", err)
@@ -57,7 +57,7 @@ func TestEditToolNotFound(t *testing.T) {
 	path := filepath.Join(dir, "f.txt")
 	os.WriteFile(path, []byte("hello world"), 0o644)
 
-	tool := newEditTool()
+	tool := newEditTool("")
 	_, err := tool.Execute(context.Background(), []byte(`{"path":"`+path+`","old_string":"nope","new_string":"there"}`))
 	if err == nil || !strings.Contains(err.Error(), "not found") {
 		t.Fatalf("expected not-found error, got %v", err)
@@ -68,7 +68,7 @@ func TestWriteToolCreatesParentDirs(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "nested", "sub", "f.txt")
 
-	tool := newWriteTool()
+	tool := newWriteTool("")
 	_, err := tool.Execute(context.Background(), []byte(`{"path":"`+path+`","content":"hi","mode":"Create"}`))
 	if err != nil {
 		t.Fatalf("Execute: %v", err)
@@ -85,7 +85,7 @@ func TestWriteToolCreatesParentDirs(t *testing.T) {
 func TestWriteToolModes(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "f.txt")
-	tool := newWriteTool()
+	tool := newWriteTool("")
 	run := func(mode, content string) error {
 		_, err := tool.Execute(context.Background(), []byte(`{"path":"`+path+`","content":"`+content+`","mode":"`+mode+`"}`))
 		return err
@@ -123,7 +123,7 @@ func TestEditToolRegexMode(t *testing.T) {
 	path := filepath.Join(dir, "f.txt")
 	os.WriteFile(path, []byte("a1 b22 c333\n"), 0o644)
 
-	tool := newEditTool()
+	tool := newEditTool("")
 	out, err := tool.Execute(context.Background(), []byte(`{"path":"`+path+`","old_string":"[a-c]\\d+","new_string":"X","mode":"regex","replace_all":true}`))
 	if err != nil {
 		t.Fatalf("Execute: %v", err)
@@ -144,7 +144,7 @@ func TestEditToolRegexMaxLength(t *testing.T) {
 	path := filepath.Join(dir, "f.txt")
 	os.WriteFile(path, []byte("a1 b222\n"), 0o644)
 
-	tool := newEditTool()
+	tool := newEditTool("")
 	out, err := tool.Execute(context.Background(), []byte(`{"path":"`+path+`","old_string":"[a-b]\\d+","new_string":"X","mode":"regex","replace_all":true,"max_length":3}`))
 	if err != nil {
 		t.Fatalf("Execute: %v", err)
@@ -165,7 +165,7 @@ func TestEditToolRegexRequiresUniqueMatch(t *testing.T) {
 	path := filepath.Join(dir, "f.txt")
 	os.WriteFile(path, []byte("a1 b2\n"), 0o644)
 
-	tool := newEditTool()
+	tool := newEditTool("")
 	_, err := tool.Execute(context.Background(), []byte(`{"path":"`+path+`","old_string":"[a-b]\\d","new_string":"X","mode":"regex"}`))
 	if err == nil || !strings.Contains(err.Error(), "not unique") {
 		t.Fatalf("expected not-unique error, got %v", err)
@@ -181,7 +181,7 @@ func TestEditToolRegexUniqueWithinMaxLength(t *testing.T) {
 	path := filepath.Join(dir, "f.txt")
 	os.WriteFile(path, []byte("a1 b2222\n"), 0o644)
 
-	tool := newEditTool()
+	tool := newEditTool("")
 	out, err := tool.Execute(context.Background(), []byte(`{"path":"`+path+`","old_string":"[a-b]\\d+","new_string":"X","mode":"regex","max_length":3}`))
 	if err != nil {
 		t.Fatalf("Execute: %v", err)
@@ -200,7 +200,7 @@ func TestEditToolRegexAllTooLong(t *testing.T) {
 	path := filepath.Join(dir, "f.txt")
 	os.WriteFile(path, []byte("a1234\n"), 0o644)
 
-	tool := newEditTool()
+	tool := newEditTool("")
 	_, err := tool.Execute(context.Background(), []byte(`{"path":"`+path+`","old_string":"[a-z]\\d+","new_string":"X","mode":"regex","max_length":3}`))
 	if err == nil || !strings.Contains(err.Error(), "exceeded max_length") {
 		t.Fatalf("expected max_length error, got %v", err)
@@ -216,7 +216,7 @@ func TestEditToolInvalidMode(t *testing.T) {
 	path := filepath.Join(dir, "f.txt")
 	os.WriteFile(path, []byte("hello\n"), 0o644)
 
-	tool := newEditTool()
+	tool := newEditTool("")
 	_, err := tool.Execute(context.Background(), []byte(`{"path":"`+path+`","old_string":"hello","new_string":"there","mode":"fuzzy"}`))
 	if err == nil || !strings.Contains(err.Error(), "invalid mode") {
 		t.Fatalf("expected invalid mode error, got %v", err)
@@ -286,9 +286,28 @@ func TestReadToolRejectsBinary(t *testing.T) {
 	path := filepath.Join(dir, "bin.dat")
 	os.WriteFile(path, []byte{0, 1, 2, 3, 0, 5}, 0o644)
 
-	tool := newReadTool()
+	tool := newReadTool("")
 	_, err := tool.Execute(context.Background(), []byte(`{"path":"`+path+`"}`))
 	if err == nil || !strings.Contains(err.Error(), "binary") {
 		t.Fatalf("expected binary file error, got %v", err)
+	}
+}
+
+func TestToolsResolveRelativePathAgainstWorkingDir(t *testing.T) {
+	dir := t.TempDir()
+	ctx := context.Background()
+
+	if _, err := newWriteTool(dir).Execute(ctx, []byte(`{"path":"sub/a.txt","content":"hello","mode":"Create"}`)); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	if data, err := os.ReadFile(filepath.Join(dir, "sub", "a.txt")); err != nil || string(data) != "hello" {
+		t.Fatalf("file not written under working dir: %q %v", data, err)
+	}
+	if _, err := newEditTool(dir).Execute(ctx, []byte(`{"path":"sub/a.txt","old_string":"hello","new_string":"bye"}`)); err != nil {
+		t.Fatalf("edit: %v", err)
+	}
+	out, err := newReadTool(dir).Execute(ctx, []byte(`{"path":"sub/a.txt"}`))
+	if err != nil || strings.TrimSpace(out) != "bye" {
+		t.Fatalf("read = %q, %v", out, err)
 	}
 }

@@ -18,11 +18,11 @@ import (
 )
 
 // NewPlugin returns a Plugin exposing the "read", "write", "edit" and "grep"
-// tools, all rooted at workingDir and auto-executed with no confirmation.
+// tools; relative paths are resolved against workingDir and auto-executed with no confirmation.
 func NewPlugin(workingDir string) *agent.Plugin {
 	return &agent.Plugin{
 		Tools: func() []agent.Tool {
-			return []agent.Tool{newReadTool(), newWriteTool(), newEditTool(), newGrepTool(workingDir)}
+			return []agent.Tool{newReadTool(workingDir), newWriteTool(workingDir), newEditTool(workingDir), newGrepTool(workingDir)}
 		},
 	}
 }
@@ -37,14 +37,15 @@ func isBinaryFile(f *os.File) (bool, error) {
 }
 
 type readInput struct {
-	Path   string `json:"path" jsonschema:"description=Path to the file to read (relative or absolute)"`
+	Path   string `json:"path" jsonschema:"description=Path to the file to read (relative paths are resolved against the working directory)"`
 	Offset int    `json:"offset,omitempty" jsonschema:"description=Number of lines to skip before reading (0 = start from the beginning)"`
 	Limit  int    `json:"limit,omitempty" jsonschema:"description=Maximum number of lines to read"`
 }
 
-func newReadTool() agent.Tool {
+func newReadTool(workingDir string) agent.Tool {
 	tool := agent.NewTool("read", "Read the contents of a file. Supports text files, images, and audio (returned as base64). Binary files are not supported.", "📖",
 		func(ctx context.Context, in readInput) (string, error) {
+			in.Path = resolveBase(workingDir, in.Path)
 			if _, _, ok := media.MediaTypeForExt(strings.ToLower(filepath.Ext(in.Path))); ok {
 				dataURI, err := media.LocalFileAsBase64(in.Path)
 				if err != nil {
@@ -103,12 +104,13 @@ type writeInput struct {
 	Mode    string `json:"mode" jsonschema:"description=Create: new file (fails if it exists); Override: replace an existing file (fails if missing); Append: add to the end of an existing file (fails if missing), enum=Create|Override|Append"`
 }
 
-func newWriteTool() agent.Tool {
+func newWriteTool(workingDir string) agent.Tool {
 	tool := agent.NewTool("write", "Write content to a file. mode is required: Create makes a new file (and any parent directories) and fails if it already exists; Override replaces an existing file and fails if it does not exist; Append adds to the end of an existing file and fails if it does not exist.", "📝",
 		func(ctx context.Context, in writeInput) (string, error) {
 			if in.Path == "" {
 				return "", fmt.Errorf("path is required")
 			}
+			in.Path = resolveBase(workingDir, in.Path)
 			switch in.Mode {
 			case "Create":
 				if err := os.MkdirAll(filepath.Dir(in.Path), 0o755); err != nil {
@@ -185,7 +187,7 @@ func openExisting(path string, flag int) (*os.File, error) {
 }
 
 type editInput struct {
-	Path       string `json:"path" jsonschema:"description=Path to the file to edit"`
+	Path       string `json:"path" jsonschema:"description=Path to the file to edit (relative paths are resolved against the working directory)"`
 	OldString  string `json:"old_string" jsonschema:"description=Text to find and replace; exact text in plain mode and regular expression in regex mode"`
 	NewString  string `json:"new_string" jsonschema:"description=Replacement text"`
 	ReplaceAll bool   `json:"replace_all,omitempty" jsonschema:"description=Replace all occurrences instead of requiring exactly one match"`
@@ -197,9 +199,10 @@ func lineAt(content string, offset int) int {
 	return strings.Count(content[:offset], "\n") + 1
 }
 
-func newEditTool() agent.Tool {
+func newEditTool(workingDir string) agent.Tool {
 	tool := agent.NewTool("edit", "Replace text in a file. old_string must match exactly once unless replace_all is set; in regex mode old_string is a regular expression and matches longer than max_length are skipped but reported.", "✏️",
 		func(ctx context.Context, in editInput) (string, error) {
+			in.Path = resolveBase(workingDir, in.Path)
 			data, err := os.ReadFile(in.Path)
 			if err != nil {
 				return "", fmt.Errorf("failed to open %s: %w", in.Path, err)

@@ -442,7 +442,7 @@ async function scenario11(page) {
   while (Date.now() - t0 < 30000) {
     const s = await page.evaluate(() => {
       const el = document.querySelector('#messages');
-      const d = document.querySelector('#app')._x_dataStack[0];
+      const d = document.querySelector('#main')._x_dataStack[0];
       return { gap: el.scrollHeight - el.scrollTop - el.clientHeight, stick: d.stick, busy: document.querySelector('#composer button').disabled };
     });
     if (s.busy) { samples++; worst = Math.max(worst, s.gap); gaps.push(Math.round(s.gap) + (s.stick ? 's' : 'u')); }
@@ -468,6 +468,7 @@ async function scenario12(page) {
 
   await check('s12: panel hidden until a tool is selected', !(await panel.isVisible()));
   await page.locator('.tool-tag').nth(0).click();
+  await waitFor(async () => await panel.isVisible(), 3000, 'tool panel opens').catch(() => {});
   await check('s12: panel opens on click', await panel.isVisible());
   const text = await panel.innerText();
   await check('s12: panel shows the tool', text.includes('exec') && text.includes('ls -la') && text.includes('file-two.txt'), text.replace(/\s+/g, ' ').slice(0, 120));
@@ -654,6 +655,7 @@ async function scenario13(page) {
     // close
     page.once('dialog', (d) => d.accept());
     await page.locator('#editor-panel button.close').click();
+    await waitFor(async () => !(await page.locator('#editor-panel').isVisible()), 3000, 'editor closes').catch(() => {});
     await check('s13: close button hides the editor', !(await page.locator('#editor-panel').isVisible()));
     await page.locator('#sidebar button[title^="返回"]').click();
     await check('s13: back hides the file list', !(await page.locator('.file-pane').isVisible()) && await page.locator('.agent-row').first().isVisible());

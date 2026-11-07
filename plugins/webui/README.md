@@ -90,7 +90,16 @@
 - 編輯器有自動換行與行號兩個開關（設定存在 `localStorage`）。行號開著時，點行號選取該行（`Ctrl`/`Cmd` 點為加減、`Shift` 點為選到上次點的行），輸入框上方會顯示選取，送出訊息時在開頭加上 `[selected: "絕對路徑" line:100,101]` 一行，成功送出後清除；只有檔案所屬的 agent 就是目前 session 的 agent 時才會附上。
 - 編輯器與 tool 面板共用右側位置與寬度，同時只開一個。
 
-## 5. 檔案配置
+## 5. 前端結構
+
+每個區塊（側邊欄、檔案列表、對話區、編輯器）是各自獨立的 Alpine 元件，彼此不直接呼叫對方的方法，只透過兩種方式溝通：
+
+- 共用的 store（`stores.js`）：每個 store 有一個寫入者，其他區塊只讀取或呼叫它的方法。例如側邊欄改變 `nav`，對話區監看 `nav.key` 來切換 session；編輯器把選取的行號寫進 `attach`，對話區送訊息時取用。
+- 事件（`bus.js`）：用於「請求另一個區塊做事」，例如檔案列表發出 `file:open`，由編輯器接手。
+
+右側面板由 `panel` store 協調：開啟前先 `request`，已開著的面板可用 guard 拒絕（編輯器有未存檔修改時會詢問使用者）。
+
+## 6. 檔案配置
 
 ```
 plugins/webui/
@@ -101,7 +110,17 @@ plugins/webui/
   web/
     index.html  // 頁面結構（Alpine.js）
     style.css   // 樣式
-    app.js      // 前端邏輯
+    app.js      // 組裝：註冊 store 與元件、啟動 Alpine、連上 SSE
+    stores.js   // 區塊間共用的狀態：nav（目前的 agent/session）、browse、openFile、attach、conn
+    panel.js    // 右側面板（tool 詳細、編輯器）同一時間只開一個，共用可拖曳的寬度
+    tools.js    // tool 詳細面板的狀態與呈現
+    sidebar.js  // 左側的 agent / session 列表
+    filebrowser.js // 左側的 workspace 檔案列表
+    chat.js     // 對話區：history、進行中的 turn、輸入框、捲動
+    editor.js   // 右側的文字編輯器
+    markdown.js // Markdown 轉 HTML（marked + DOMPurify）
+    bus.js      // 區塊間的請求事件（例如檔案列表要求編輯器開檔）
+    stream.js   // 整個頁面共用的 SseClient 實例
     sse.js      // SseClient（ES module）：單一多工 SSE 連線，斷線自動重連
     alpine.esm.js // 內嵌的 Alpine.js（ES module，不使用 CDN）
     marked.esm.js // 內嵌的 marked（Markdown 解析，ES module）
@@ -116,7 +135,7 @@ plugins/webui/
 | `marked.esm.js` | 18.1.2（npm 套件的 `lib/marked.esm.js`，移除 sourceMappingURL） | https://github.com/markedjs/marked |
 | `purify.es.js` | 3.4.17（npm 套件的 `dist/purify.es.mjs`，移除 sourceMappingURL；改名 `.js` 以確保 MIME type） | https://github.com/cure53/DOMPurify |
 
-## 6. 瀏覽器測試
+## 7. 瀏覽器測試
 
 `test/` 是一個 Playwright 瀏覽器測試，用真實的 gateway 執行檔＋一個 mock model server＋一個 reverse proxy 跑完整流程（重連、history、中斷還原、session 切換不重複、live 使用者訊息、回合結束不閃爍、刪除 session）。
 

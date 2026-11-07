@@ -9,28 +9,28 @@
 <script type="module" src="/app.js"></script>
 </head>
 <body>
-<div id="app" :style="'--tw:' + toolWidth + 'px'" x-data="app" x-init="initSSE()" @keydown.escape.window="closeTool()">
+<div id="app" x-data :style="'--tw:' + $store.panel.width + 'px'" @keydown.escape.window="$store.tools.close()">
 
-  <aside id="sidebar">
+  <aside id="sidebar" x-data="sidebar">
     <header>
-      <button title="返回 Agent 列表" x-show="filesAgent" x-cloak @click="closeFiles()">←</button>
+      <button title="返回 Agent 列表" x-show="$store.browse.agent" x-cloak @click="$store.browse.agent = null">←</button>
       <span>Agents</span>
     </header>
     <div class="agent-list">
-    <template x-for="a in (filesAgent ? agents.filter(x => x.name === filesAgent) : agents)" :key="a.name">
+    <template x-for="a in visibleAgents" :key="a.name">
       <div>
-        <div class="agent-row" :class="{selected: selectedAgent === a.name && !selectedSession}"
-             @click="selectAgent(a.name)">
+        <div class="agent-row" :class="{selected: $store.nav.agent === a.name && !$store.nav.session}"
+             @click="$store.nav.selectAgent(a.name)">
           <span>🤖</span>
           <span x-text="a.name"></span>
           <span class="working-dot" x-show="a.sessions.some(s => s.working)" title="工作中"></span>
           <span class="count" x-text="a.sessions.length"></span>
-          <button class="files-btn" title="檔案列表" @click.stop="openFiles(a.name)">📁</button>
-          <button class="new-btn" title="建立新 Session" @click.stop="newSession(a.name)">＋</button>
+          <button class="files-btn" title="檔案列表" @click.stop="$store.browse.agent = a.name">📁</button>
+          <button class="new-btn" title="建立新 Session" @click.stop="$store.nav.newSession(a.name)">＋</button>
         </div>
         <template x-for="s in a.sessions" :key="s.id">
-          <div class="session-row" :class="{selected: selectedSession === s.id}"
-               @click="selectSession(a.name, s.id)">
+          <div class="session-row" :class="{selected: $store.nav.session === s.id}"
+               @click="$store.nav.selectSession(a.name, s.id)">
             <input class="summary-edit" x-show="editingSession === s.id" x-model="editText"
                    @click.stop @keydown.enter="saveSummary(a.name, s.id)" @keydown.escape="editingSession = null"
                    @blur="saveSummary(a.name, s.id)"
@@ -46,57 +46,57 @@
         </template>
       </div>
     </template>
-    <div x-show="!filesAgent && agents.length === 0" style="padding: 14px; color: var(--muted);">
+    <div x-show="!$store.browse.agent && agents.length === 0" style="padding: 14px; color: var(--muted);">
       沒有 agent
     </div>
     </div>
 
     <!-- file browser -->
-    <div class="file-pane" x-show="filesAgent" x-cloak>
+    <div class="file-pane" x-data="fileBrowser" x-show="$store.browse.agent" x-cloak>
     <header class="file-head">
-      <button title="上一層" :disabled="!fileDir" @click="fileUp()">↑</button>
-      <span class="file-dir" :title="filesAgent + ':' + fileDirLabel"><bdo dir="ltr" x-text="fileDirLabel"></bdo></span>
+      <button title="上一層" :disabled="!dir" @click="up()">↑</button>
+      <span class="file-dir" :title="agent + ':' + dirLabel"><bdo dir="ltr" x-text="dirLabel"></bdo></span>
     </header>
     <div class="file-list">
-      <template x-for="row in fileRows" :key="row.path">
-        <div class="file-row" :class="{selected: !row.is_dir && openPath === row.path && openAgent === filesAgent}"
+      <template x-for="row in rows" :key="row.path">
+        <div class="file-row" :class="{selected: isOpen(row)}"
              :style="'padding-left:' + (8 + row.depth * 16) + 'px'" :title="row.path"
-             @click="onFileRowClick(row)">
+             @click="onRowClick(row)">
           <span class="arrow" :class="{hidden: !row.is_dir}" @click.stop="toggleDir(row)"
                 x-text="row.expanded ? '▾' : '▸'"></span>
           <span class="icon" x-text="row.is_dir ? '📁' : '📄'"></span>
           <span class="file-name" x-text="row.name"></span>
         </div>
       </template>
-      <div class="file-empty" x-show="fileRows.length === 0">（空）</div>
+      <div class="file-empty" x-show="rows.length === 0">（空）</div>
     </div>
     </div>
   </aside>
 
-  <main id="main">
-    <div class="placeholder" x-show="!selectedAgent">
+  <main id="main" x-data="chat">
+    <div class="placeholder" x-show="!$store.nav.agent">
       從左邊選取一個 Agent 或 Session
     </div>
 
     <!-- agent info -->
-    <div class="agent-info" x-show="selectedAgent && !selectedSession" x-cloak>
-      <h2>🤖 <span x-text="selectedAgent"></span></h2>
+    <div class="agent-info" x-show="$store.nav.agent && !$store.nav.session" x-cloak>
+      <h2>🤖 <span x-text="$store.nav.agent"></span></h2>
       <table>
         <tr><td>Model</td><td x-text="agentInfo.model || '…'"></td></tr>
         <tr><td>Context window</td><td x-text="agentInfo.context_window || '…'"></td></tr>
         <tr><td>Max steps</td><td x-text="agentInfo.max_steps || '…'"></td></tr>
         <tr><td>Workspace</td><td x-text="agentInfo.workspace || '…'"></td></tr>
       </table>
-      <button class="btn" @click="newSession(selectedAgent)">＋ 建立新 Session</button>
+      <button class="btn" @click="$store.nav.newSession($store.nav.agent)">＋ 建立新 Session</button>
     </div>
 
     <!-- conversation -->
-    <div id="conversation" x-show="selectedSession" x-cloak>
+    <div id="conversation" x-show="$store.nav.session" x-cloak>
       <div id="conv-header">
-        <span class="dot" :class="{live: sseLive}"></span>
-        <span x-text="selectedAgent"></span>
+        <span class="dot" :class="{live: $store.conn.live}"></span>
+        <span x-text="$store.nav.agent"></span>
         <span>/</span>
-        <span x-text="selectedSession"></span>
+        <span x-text="$store.nav.session"></span>
       </div>
       <div id="messages" x-ref="messages" @scroll="onScroll()">
         <button class="load-older" x-show="hasMore" @click="loadOlder()">載入更早的訊息</button>
@@ -105,8 +105,8 @@
             <div class="bubble" x-show="s.text" x-html="renderMarkdown(s.text)"></div>
             <div class="tools" x-show="s.tool_calls && s.tool_calls.length">
               <template x-for="(t, j) in (s.tool_calls || [])" :key="j">
-                <span class="tool-tag" :class="{error: t.is_error, selected: selectedToolId === t.id}"
-                      @click="selectTool(t)">
+                <span class="tool-tag" :class="{error: t.is_error, selected: $store.tools.selectedId === t.id}"
+                      @click="$store.tools.select(t.id)">
                   <span x-text="t.emoji"></span>
                   <span x-text="t.name"></span>
                 </span>
@@ -119,10 +119,10 @@
       <div class="typing">
         <span class="dots" x-show="answering"><i></i><i></i><i></i></span>
       </div>
-      <div class="sel-chip" x-show="selChip" x-cloak>
+      <div class="sel-chip" x-show="$store.attach.label" x-cloak>
         <span>📄</span>
-        <span class="sel-text" x-text="selChip" :title="selChip"></span>
-        <button title="取消選取" @click="clearSelection()">✕</button>
+        <span class="sel-text" x-text="$store.attach.label" :title="$store.attach.label"></span>
+        <button title="取消選取" @click="$store.attach.clear()">✕</button>
       </div>
       <div id="composer">
         <textarea x-ref="input" rows="1" placeholder="輸入訊息，Enter 發送（Shift+Enter 換行）"
@@ -137,23 +137,22 @@
   </main>
 
   <!-- text editor -->
-  <aside id="editor-panel" class="side-panel" x-show="openPath" x-cloak>
-    <div class="tool-resizer" @pointerdown="startResize($event)" @pointermove="moveResize($event)"
-         @pointerup="endResize($event)" @pointercancel="endResize($event)"></div>
+  <aside id="editor-panel" class="side-panel" x-data="editor" x-show="path" x-cloak>
+    <div class="tool-resizer" x-panel-resizer></div>
     <div class="tool-panel-inner">
       <header>
-        <span class="tool-title file-title" :title="openPath" x-text="openName"></span>
-        <span class="sync-ok" x-show="fileInSync" title="與檔案內容相同">✓</span>
-        <button class="reload" x-show="!fileInSync" title="檔案已變更，重新讀取" @click="reloadFile()">↻</button>
+        <span class="tool-title file-title" :title="path" x-text="name"></span>
+        <span class="sync-ok" x-show="inSync" title="與檔案內容相同">✓</span>
+        <button class="reload" x-show="!inSync" title="檔案已變更，重新讀取" @click="reload()">↻</button>
         <span class="spacer"></span>
-        <button class="wrap-toggle" :class="{on: wrapLines}" :title="wrapLines ? '自動換行：開' : '自動換行：關'"
+        <button class="wrap-toggle" :class="{on: wrap}" :title="wrap ? '自動換行：開' : '自動換行：關'"
                 @click="toggleWrap()">↩</button>
         <button class="lines-toggle" :class="{on: showLines}" :title="showLines ? '行號：開' : '行號：關'"
                 @click="toggleLines()">#</button>
-        <button title="存檔 (Ctrl+S)" :disabled="fileSaving || fileInSync" @click="saveFile()">💾</button>
-        <button class="close" title="關閉" @click="closeFile()">✕</button>
+        <button title="存檔 (Ctrl+S)" :disabled="saving || inSync" @click="save()">💾</button>
+        <button class="close" title="關閉" @click="close()">✕</button>
       </header>
-      <div class="editor-body" x-effect="measureLines(fileContent, wrapLines, showLines, toolWidth)" @resize.window="measureLines()">
+      <div class="editor-body" x-effect="measureLines(content, wrap, showLines, $store.panel.width)" @resize.window="measureLines()">
         <div class="gutter" x-ref="gutter" x-show="showLines">
           <div class="gutter-inner" x-ref="gutterInner" @click="clickGutter($event)">
             <template x-for="(b, i) in selBars" :key="i">
@@ -162,43 +161,42 @@
             <pre x-text="gutterText"></pre>
           </div>
         </div>
-        <textarea class="editor" x-ref="editor" :class="{wrap: wrapLines}" spellcheck="false" x-model="fileContent"
-                  @keydown="onEditorKeydown($event)" @scroll="syncGutter()"></textarea>
+        <textarea class="editor" x-ref="editor" :class="{wrap: wrap}" spellcheck="false" x-model="content"
+                  @keydown="onKeydown($event)" @scroll="syncGutter()"></textarea>
         <div class="editor-mirror" x-ref="mirror" aria-hidden="true"></div>
       </div>
     </div>
   </aside>
 
   <!-- tool detail -->
-  <aside id="tool-panel" class="side-panel" x-show="toolInfo" x-cloak>
-    <div class="tool-resizer" @pointerdown="startResize($event)" @pointermove="moveResize($event)"
-         @pointerup="endResize($event)" @pointercancel="endResize($event)"></div>
-    <template x-if="toolInfo">
+  <aside id="tool-panel" class="side-panel" x-data="{ get info() { return $store.tools.info } }" x-show="info" x-cloak>
+    <div class="tool-resizer" x-panel-resizer></div>
+    <template x-if="info">
       <div class="tool-panel-inner">
         <header>
           <span class="tool-title">
-            <span x-text="toolInfo.tool.emoji"></span>
-            <span x-text="toolInfo.tool.name"></span>
+            <span x-text="info.tool.emoji"></span>
+            <span x-text="info.tool.name"></span>
           </span>
-          <span class="tool-status" :class="toolInfo.state" x-text="toolInfo.status"></span>
+          <span class="tool-status" :class="info.state" x-text="info.status"></span>
           <span class="spacer"></span>
-          <button @click="stepTool(-1)" :disabled="toolInfo.index === 0" title="上一個 tool">↑</button>
-          <button @click="stepTool(1)" :disabled="toolInfo.index === toolInfo.count - 1" title="下一個 tool">↓</button>
-          <button class="close" @click="closeTool()" title="關閉 (Esc)">✕</button>
+          <button @click="$store.tools.step(-1)" :disabled="info.index === 0" title="上一個 tool">↑</button>
+          <button @click="$store.tools.step(1)" :disabled="info.index === info.count - 1" title="下一個 tool">↓</button>
+          <button class="close" @click="$store.tools.close()" title="關閉 (Esc)">✕</button>
         </header>
         <div class="tool-body">
           <section>
-            <h4>Input <button class="copy" x-show="toolInfo.tool.input" @click="copyText(toolInfo.tool.input)">複製</button></h4>
-            <pre x-show="toolInfo.tool.input" x-text="toolInfo.tool.input"></pre>
-            <span class="empty" x-show="!toolInfo.tool.input">（無）</span>
+            <h4>Input <button class="copy" x-show="info.tool.input" @click="$store.tools.copy(info.tool.input)">複製</button></h4>
+            <pre x-show="info.tool.input" x-text="info.tool.input"></pre>
+            <span class="empty" x-show="!info.tool.input">（無）</span>
           </section>
           <section>
-            <h4>Output <button class="copy" x-show="toolInfo.tool.output" @click="copyText(toolInfo.tool.output)">複製</button></h4>
-            <pre :class="{error: toolInfo.tool.is_error}" x-show="toolInfo.output" x-text="toolInfo.output"></pre>
-            <button class="show-all" x-show="toolInfo.truncated" @click="toolShowAll = true">
-              顯示全部（共 <span x-text="toolInfo.tool.output.length"></span> 字元）
+            <h4>Output <button class="copy" x-show="info.tool.output" @click="$store.tools.copy(info.tool.output)">複製</button></h4>
+            <pre :class="{error: info.tool.is_error}" x-show="info.output" x-text="info.output"></pre>
+            <button class="show-all" x-show="info.truncated" @click="$store.tools.showAll = true">
+              顯示全部（共 <span x-text="info.tool.output.length"></span> 字元）
             </button>
-            <span class="empty" x-show="!toolInfo.tool.output" x-text="toolInfo.state === 'running' ? '（執行中…）' : '（無）'"></span>
+            <span class="empty" x-show="!info.tool.output" x-text="info.state === 'running' ? '（執行中…）' : '（無）'"></span>
           </section>
         </div>
       </div>

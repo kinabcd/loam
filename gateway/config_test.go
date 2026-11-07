@@ -46,6 +46,16 @@ func TestGatewayConfigValidateOK(t *testing.T) {
 	}
 }
 
+func TestGatewayConfigValidateAgentName(t *testing.T) {
+	for _, name := range []string{"", "a/b"} {
+		cfg := writeGatewayConfig(t, sampleGatewayConfig)
+		cfg.Agents[name] = cfg.Agents["assistant"]
+		if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "agent name") {
+			t.Fatalf("name %q: expected agent name error, got %v", name, err)
+		}
+	}
+}
+
 func TestGatewayConfigValidateUnknownModel(t *testing.T) {
 	cfg := writeGatewayConfig(t, sampleGatewayConfig)
 	cfg.Agents["assistant"] = GatewayAgentConfig{

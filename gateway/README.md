@@ -90,6 +90,7 @@ gateway 本身不實作 agent plugin；每個 gateway agent 預設掛上的 agen
 | `providers` | 跟 `config.json` 的 `providers` 同一種格式（見 `oneshot/README.md`），所有 agent 共用 |
 | `channels.<name>.type` | 對應一個 `ChannelProvider`（見第 1 節） |
 | `channels.<name>` 其餘欄位 | 各 channel 自己的設定（例如 telegram 的 `token`、`allowed_chat_ids`），見該 channel 的 README |
+| `agents.<name>` | agent 名稱，不可為空、不可含 `/` |
 | `agents.<name>.channels` | 這個 agent 綁定哪些 channel 實例名稱（1 對多） |
 | `agents.<name>.model` | `<provider key>/<model key>`，語法跟 `config.json` 的 `model` 一致 |
 | `agents.<name>.workspace` | agent 的工作目錄 |

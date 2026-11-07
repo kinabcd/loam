@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"strings"
 
 	"github.com/kinabcd/loam/oneshot"
 )
@@ -11,8 +12,8 @@ import (
 // GatewayConfig is the shape of <config_dir>/gateway.json.
 type GatewayConfig struct {
 	Providers map[string]oneshot.ProviderConfig `json:"providers"`
-	Channels  map[string]ChannelConfig        `json:"channels"`
-	Agents    map[string]GatewayAgentConfig   `json:"agents"`
+	Channels  map[string]ChannelConfig          `json:"channels"`
+	Agents    map[string]GatewayAgentConfig     `json:"agents"`
 }
 
 type ChannelConfig struct {
@@ -49,6 +50,9 @@ func (c *GatewayConfig) Validate() error {
 		}
 	}
 	for name, ag := range c.Agents {
+		if name == "" || strings.Contains(name, "/") {
+			return fmt.Errorf("gateway: agent name %q must be non-empty and not contain '/'", name)
+		}
 		if _, _, err := providerCfg.Resolve(ag.Model); err != nil {
 			return fmt.Errorf("gateway: agent %q: %w", name, err)
 		}

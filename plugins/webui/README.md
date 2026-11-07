@@ -22,6 +22,12 @@
 | `PUT` | `/api/agents/{name}/sessions/{id}/summary` | 修改 session 摘要 `{summary}`，回 204；空字串表示讓它在下一輪重新產生 |
 | `DELETE` | `/api/agents/{name}/sessions/{id}` | 刪除 session（歷史、頁面、摘要）；回 204，該 session 正在工作時回 409 |
 | `POST` | `/api/agents/{name}/sessions/{id}/messages` | 發送訊息 `{content}`，走 gateway 內部訊息路徑（空 ChannelName、Target=session ID），立即回 202，結果經 SSE 流回 |
+| `GET` | `/api/agents/{name}/files?path=` | 列出 workspace 內的目錄（目錄在前，依名稱排序），`path` 為相對於 workspace 的路徑，空表示根目錄 |
+| `GET` | `/api/agents/{name}/file?path=` | 讀文字檔，回 `{content, version, abs}`；二進位檔回 415，超過 2MB 回 413 |
+| `GET` | `/api/agents/{name}/file/version?path=` | 只回檔案目前的 `{version}`（修改時間與大小），給前端偵測檔案是否被改動 |
+| `PUT` | `/api/agents/{name}/file?path=` | 覆寫既有的文字檔 `{content}`，回新的 `{version}`；檔案不存在回 404 |
+
+檔案 API 只能存取該 agent 的 workspace：`..` 與指向 workspace 外的 symlink 都會被拒絕（以 `os.Root` 實作）。
 
 ### 2.1 history 分頁
 
@@ -76,12 +82,21 @@
 - 螢幕寬（超過 900px）時面板與訊息區並排，不遮住訊息；拖曳面板左緣可調整寬度（寬度存在 `localStorage`，並保留側欄與訊息區的最小寬度）。螢幕窄時面板蓋滿整個畫面，以 `✕` 關閉。
 - Output 超過 100000 字元時先只顯示前面一段，可按「顯示全部」。
 
+### 4.2 檔案瀏覽器與編輯器
+
+- agent 列的 📁 按鈕會讓左側邊欄上半只顯示該 agent 與它的 session，下半顯示 workspace 的檔案列表；最上方的 `←` 回到所有 agent 的列表。列表頂端顯示目前目錄（workspace 根為 `/`），`↑` 回上一層。
+- 目錄在前、檔案在後，各有圖示；檔名只顯示一行，太長以省略號截斷。點目錄前的箭頭在原地展開（子項縮排一層），點目錄名稱則把目前目錄換成它。可見的目錄每 2 秒重新列出，所以其他地方新增或刪除的檔案會自動出現。
+- 點文字檔會在右側開編輯器，標頭依序為檔名、同步標示、存檔（`Ctrl+S`）、關閉。同步標示比較編輯器內容與檔案最新內容：相同顯示 ✓，不同顯示 ↻ 重讀按鈕。每 2 秒檢查檔案版本；檔案被改動時，編輯器沒改過就自動換成最新內容，改過則保留目前內容，只讓標示變成重讀按鈕。
+- 編輯器有自動換行與行號兩個開關（設定存在 `localStorage`）。行號開著時，點行號選取該行（`Ctrl`/`Cmd` 點為加減、`Shift` 點為選到上次點的行），輸入框上方會顯示選取，送出訊息時在開頭加上 `[selected: "絕對路徑" line:100,101]` 一行，成功送出後清除；只有檔案所屬的 agent 就是目前 session 的 agent 時才會附上。
+- 編輯器與 tool 面板共用右側位置與寬度，同時只開一個。
+
 ## 5. 檔案配置
 
 ```
 plugins/webui/
   plugin.go     // gateway.Plugin：SSE hub、HookGatewayStart、HookSessionAgentBuilt、HookSessionUpdate、stream agent plugin
   server.go     // REST + SSE handlers、renderMessages
+  files.go      // workspace 檔案 API（列目錄、讀寫文字檔）
   embed.go      // go:embed web/*
   web/
     index.html  // 頁面結構（Alpine.js）

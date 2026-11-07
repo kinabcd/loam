@@ -478,7 +478,7 @@ async function scenario12(page) {
   await check('s12: panel does not cover messages on a wide screen', pb.x >= mb.x + mb.width - 1, `panel.x=${pb.x} messages.right=${mb.x + mb.width}`);
 
   // dragging the left edge resizes it
-  const rb = await box('.tool-resizer');
+  const rb = await box('#tool-panel .tool-resizer');
   await page.mouse.move(rb.x + rb.width / 2, rb.y + rb.height / 2);
   await page.mouse.down();
   await page.mouse.move(rb.x + rb.width / 2 - 120, rb.y + rb.height / 2, { steps: 5 });
@@ -510,6 +510,240 @@ async function scenario12(page) {
   await page.locator('#tool-panel button.close').click();
   await check('s12: close button hides the panel', !(await panel.isVisible()));
   await page.setViewportSize({ width: 1280, height: 800 });
+}
+
+// ---- scenario 13: file browser and editor -----------------------------------
+async function scenario13(page) {
+  log('=== scenario 13: file browser and editor ===');
+  const fx = path.join(WORK, 'fx-files');
+  fs.rmSync(fx, { recursive: true, force: true });
+  fs.mkdirSync(path.join(fx, 'sub', 'deep'), { recursive: true });
+  fs.writeFileSync(path.join(fx, 'note.txt'), 'first');
+  fs.writeFileSync(path.join(fx, 'bin.dat'), Buffer.from([0, 1, 2, 255]));
+  fs.writeFileSync(path.join(fx, 'sub', 'in.txt'), 'inside');
+  fs.writeFileSync(path.join(fx, 'sub', 'deep', 'x.txt'), 'deep');
+  fs.writeFileSync(path.join(fx, 'a-very-long-file-name-that-must-be-cut-off-with-an-ellipsis-instead-of-wrapping.txt'), 'long');
+  const sleepMs = sleep;
+  try {
+    await page.goto(WEBUI_PROXY + '/');
+    await page.waitForSelector('.agent-row');
+    await page.locator('.agent-row .files-btn').first().click();
+    await page.waitForSelector('.file-row');
+    const hh = await page.evaluate(() => ({ a: document.querySelector('.agent-list').getBoundingClientRect().height, f: document.querySelector('.file-pane').getBoundingClientRect().height }));
+    await check('s13: sessions and files each take half of the sidebar', Math.abs(hh.a - hh.f) <= 2 && hh.f > 100, JSON.stringify(hh));
+    await check('s13: back button shown above', await page.locator('#sidebar header button[title^="返回"]').isVisible());
+    await check('s13: path shows / at the workspace root', (await page.locator('.file-dir').innerText()) === '/');
+    // go into fx-files
+    await page.locator('.file-row', { hasText: 'fx-files' }).locator('.file-name').click();
+    await page.waitForSelector('.file-row:has-text("note.txt")');
+    await check('s13: path updates when entering a directory', (await page.locator('.file-dir').innerText()) === '/fx-files');
+    const names = await page.locator('.file-row .file-name').allInnerTexts();
+    await check('s13: directories listed before files', names[0] === 'sub', names.join(','));
+    // names stay on one line
+    const h = await page.evaluate(() => {
+      const el = [...document.querySelectorAll('.file-name')].find(e => e.textContent.startsWith('a-very-long'));
+      const cs = getComputedStyle(el);
+      return { overflow: el.scrollWidth > el.clientWidth, ws: cs.whiteSpace, to: cs.textOverflow };
+    });
+    await check('s13: long names are truncated on one line', h.overflow && h.ws === 'nowrap' && h.to === 'ellipsis', JSON.stringify(h));
+    // arrow expands in place with indentation
+    const subRow = page.locator('.file-row').filter({ has: page.locator('.file-name', { hasText: /^sub$/ }) });
+    await subRow.locator('.arrow').click();
+    await page.waitForSelector('.file-row:has-text("in.txt")');
+    await check('s13: arrow switches to down arrow', (await subRow.locator('.arrow').innerText()) === '▾');
+    const pad = async (t) => parseInt(await page.locator('.file-row', { hasText: t }).first().evaluate(e => e.style.paddingLeft), 10);
+    await check('s13: children indented one level', (await pad('in.txt')) > (await pad('note.txt')));
+    await check('s13: path unchanged by expanding', (await page.locator('.file-dir').innerText()) === '/fx-files');
+    await subRow.locator('.arrow').click();
+    await check('s13: arrow collapses', (await page.locator('.file-row:has-text("in.txt")').count()) === 0);
+
+    // files created elsewhere appear without reopening
+    fs.writeFileSync(path.join(fx, 'created-later.txt'), 'new');
+    await waitFor(async () => (await page.locator('.file-row:has-text("created-later.txt")').count()) === 1, 8000, 'new file listed');
+    await check('s13: new file appears in the list', true);
+    fs.rmSync(path.join(fx, 'created-later.txt'));
+    await waitFor(async () => (await page.locator('.file-row:has-text("created-later.txt")').count()) === 0, 8000, 'removed file dropped');
+    await check('s13: removed file disappears from the list', true);
+
+    // open a text file in the editor
+    page.once('dialog', (d) => d.accept());
+    await page.locator('.file-row', { hasText: 'bin.dat' }).click();
+    await sleep(300);
+    await check('s13: binary file is not opened', !(await page.locator('#editor-panel').isVisible()));
+    await page.locator('.file-row', { hasText: 'note.txt' }).click();
+    await page.waitForSelector('#editor-panel textarea');
+    const ta = page.locator('#editor-panel textarea');
+    await check('s13: editor shows the content', (await ta.inputValue()) === 'first');
+    await check('s13: header shows file name', (await page.locator('#editor-panel header').innerText()).includes('note.txt'));
+    await check('s13: in-sync tick shown', await page.locator('#editor-panel .sync-ok').isVisible());
+
+    // external change, editor untouched: reloads by itself
+    fs.writeFileSync(path.join(fx, 'note.txt'), 'second!');
+    await waitFor(async () => (await ta.inputValue()) === 'second!', 8000, 'auto reload');
+    await check('s13: untouched editor follows the file', true);
+
+    // edited editor keeps its text, tick becomes reload button
+    await ta.fill('mine');
+    fs.writeFileSync(path.join(fx, 'note.txt'), 'third!!');
+    await waitFor(async () => await page.locator('#editor-panel button.reload').isVisible(), 8000, 'reload button');
+    await sleep(2600); // let the poll pick up the new content
+    await check('s13: edited editor keeps its text', (await ta.inputValue()) === 'mine');
+    await check('s13: tick replaced by reload button', !(await page.locator('#editor-panel .sync-ok').isVisible()));
+    await page.locator('#editor-panel button.reload').click();
+    await sleep(100);
+    const rv = await ta.inputValue(), tick = await page.locator('#editor-panel .sync-ok').isVisible();
+    await check('s13: reload button loads latest', rv === 'third!!' && tick, JSON.stringify({ rv, tick }));
+
+    // wrap toggle
+    const ws = () => ta.evaluate(e => getComputedStyle(e).whiteSpace);
+    const before = await ws();
+    await page.locator('#editor-panel button.wrap-toggle').click();
+    await check('s13: wrap toggle switches line wrapping', before === 'pre' && (await ws()) === 'pre-wrap', before + ' -> ' + (await ws()));
+    await page.locator('#editor-panel button.wrap-toggle').click();
+
+    // a long file scrolls inside the editor, never the page
+    await ta.fill(Array.from({ length: 3000 }, (_, i) => 'line ' + i).join('\n'));
+    await page.locator('#editor-panel button.lines-toggle').click();
+    await page.locator('#editor-panel button.wrap-toggle').click();
+    await sleep(500);
+    const pg = await page.evaluate(() => ({ doc: document.documentElement.scrollHeight, win: innerHeight, body: document.body.scrollHeight }));
+    await check('s13: long file does not make the page scroll', pg.doc <= pg.win && pg.body <= pg.win, JSON.stringify(pg));
+    await page.locator('#editor-panel button.lines-toggle').click();
+    await page.locator('#editor-panel button.wrap-toggle').click();
+    // line numbers follow wrapped lines
+    await ta.fill('one\n' + 'long '.repeat(120) + '\nthree');
+    await page.locator('#editor-panel button.wrap-toggle').click();
+    await page.locator('#editor-panel button.lines-toggle').click();
+    await page.waitForSelector('#editor-panel .gutter pre');
+    await sleep(500);
+    const rowsOf = async () => (await page.locator('#editor-panel .gutter pre').innerText()).split('\n');
+    const r1 = await rowsOf();
+    await check('s13: wrapped line takes extra rows in the gutter', r1.length > 5 && r1[0] === '1' && r1[1] === '2' && r1[r1.length - 1] === '3', JSON.stringify(r1));
+    await page.locator('#editor-panel button.wrap-toggle').click();
+    await sleep(300);
+    const r2 = await rowsOf();
+    await check('s13: without wrapping there is one row per line', r2.join(',') === '1,2,3', JSON.stringify(r2));
+    await page.locator('#editor-panel button.lines-toggle').click();
+    await check('s13: line number toggle hides the gutter', !(await page.locator('#editor-panel .gutter').isVisible()));
+
+    // edit and save
+    await ta.fill('saved by ui');
+    await page.locator('#editor-panel button[title^="存檔"]').click();
+    await waitFor(async () => fs.readFileSync(path.join(fx, 'note.txt'), 'utf8') === 'saved by ui', 5000, 'file saved');
+    await sleepMs(2500);
+    await check('s13: saving keeps the editor in sync', (await ta.inputValue()) === 'saved by ui' && await page.locator('#editor-panel .sync-ok').isVisible());
+
+    // pick lines in the gutter to send with the next message
+    await ta.fill('l1\nl2\nl3\nl4\nl5\nl6');
+    await page.locator('#editor-panel button.lines-toggle').click();
+    await page.waitForSelector('#editor-panel .gutter pre');
+    const ln = (n, modifiers = []) => page.locator('#editor-panel .gutter-inner').click({ position: { x: 8, y: (n - 1) * 18 + 9 }, modifiers });
+    const chip = async () => (await page.locator('.sel-chip .sel-text').textContent()) || '';
+    await ln(2);
+    await ln(4);
+    await check('s13: a plain click selects only that line', (await chip()).includes('note.txt:4') && !(await chip()).includes('2'), await chip());
+    await check('s13: the selected line is highlighted', (await page.locator('#editor-panel .sel-bar').count()) === 1);
+    await ln(2);
+    await ln(5, ['Shift']);
+    await check('s13: shift-click selects the range', (await chip()).includes('note.txt:2-5'), await chip());
+    await ln(1, ['Control']);
+    await check('s13: ctrl-click adds a line', (await chip()).includes('note.txt:1-5'), await chip());
+    await ln(3, ['Control']);
+    await check('s13: chip shows the selection', (await page.locator('.sel-chip').innerText()).includes('note.txt:1-2,4-5'), await page.locator('.sel-chip').innerText());
+    await page.locator('#editor-panel button.lines-toggle').click();
+    // close
+    page.once('dialog', (d) => d.accept());
+    await page.locator('#editor-panel button.close').click();
+    await check('s13: close button hides the editor', !(await page.locator('#editor-panel').isVisible()));
+    await page.locator('#sidebar button[title^="返回"]').click();
+    await check('s13: back hides the file list', !(await page.locator('.file-pane').isVisible()) && await page.locator('.agent-row').first().isVisible());
+    // the selection is sent with the message
+    if (!(await clickSessionRow(page, 0))) throw new Error('s13: no session row');
+    await page.waitForSelector('#composer textarea');
+    const reqP = page.waitForRequest((r) => r.method() === 'POST' && r.url().includes('/messages'));
+    await page.locator('#composer textarea').fill('hello there');
+    await page.locator('#composer button.btn').click();
+    const body = JSON.parse((await reqP).postData());
+    await check('s13: message carries file and lines', /^\[selected: ".*\/fx-files\/note\.txt" line:1,2,4,5\]\nhello there$/.test(body.content), JSON.stringify(body.content));
+    await waitFor(async () => !(await page.locator('.sel-chip').isVisible()), 5000, 'chip cleared');
+    await check('s13: selection cleared after sending', !(await page.locator('.sel-chip').isVisible()));
+  } finally {
+    fs.rmSync(fx, { recursive: true, force: true });
+  }
+}
+
+// ---- scenario 14: a huge file with line numbers and wrapping stays responsive
+async function scenario14(page) {
+  log('=== scenario 14: large file reload ===');
+  const fx = path.join(WORK, 'fx-big');
+  fs.rmSync(fx, { recursive: true, force: true });
+  fs.mkdirSync(fx, { recursive: true });
+  const mk = (tag) => Array.from({ length: 20000 }, (_, i) => 'line ' + i + ' ' + tag + ' lorem ipsum dolor sit amet consectetur adipiscing elit sed do eiusmod tempor').join('\n');
+  fs.writeFileSync(path.join(fx, 'big.txt'), mk('first'));
+  try {
+    await page.goto(WEBUI_PROXY + '/');
+    await page.evaluate(() => { localStorage.setItem('editorWrap', '1'); localStorage.setItem('editorLines', '1'); });
+    await page.reload();
+    await page.waitForSelector('.agent-row');
+    await page.locator('.agent-row .files-btn').first().click();
+    await page.waitForSelector('.file-row');
+    await page.locator('.file-row', { hasText: 'fx-big' }).locator('.file-name').click();
+    await page.locator('.file-row', { hasText: 'big.txt' }).click();
+    const ta = page.locator('#editor-panel textarea');
+    await waitFor(async () => (await ta.inputValue()).includes('first'), 10000, 'big file opened');
+    await sleep(1500);
+    const t0 = Date.now();
+    fs.writeFileSync(path.join(fx, 'big.txt'), mk('second'));
+    await waitFor(async () => (await ta.inputValue()).includes('second'), 15000, 'big file reloaded');
+    const ms = Date.now() - t0;
+    await check('s14: external change of a 20000-line file shows quickly', ms < 6000, ms + 'ms');
+    await page.evaluate(() => { localStorage.removeItem('editorWrap'); localStorage.removeItem('editorLines'); });
+  } finally {
+    fs.rmSync(fx, { recursive: true, force: true });
+  }
+}
+
+// ---- scenario 15: streaming into a long markdown history does not freeze the page
+function seedHeavySession(id, pages) {
+  const dir = path.join(WORK, '.loam', 'sessions', id);
+  fs.mkdirSync(dir, { recursive: true });
+  const now = new Date().toISOString();
+  const md = (i) => ['## Heading ' + i, ...Array.from({ length: 12 }, (_, j) => '- item **' + j + '** with `code` and [link](http://example.com/' + j + ')'), '```js', ...Array.from({ length: 15 }, (_, j) => 'const v' + j + ' = ' + j + ';'), '```', '| a | b |', '|---|---|', '| 1 | 2 |'].join('\n');
+  for (let i = 0; i < pages; i++) {
+    const page = { session_id: id, id: 'page-' + String(i).padStart(3, '0'), prev_page_id: i ? 'page-' + String(i - 1).padStart(3, '0') : '', created_at: now,
+      messages: [{ role: 'user', content: [{ type: 'text', text: 'question ' + i }] }, { role: 'assistant', content: [{ type: 'text', text: md(i) }] }] };
+    fs.writeFileSync(path.join(dir, page.id + '.json'), JSON.stringify(page));
+  }
+  const sess = { id, created_at: now, updated_at: now, messages: [], last_page: 'page-' + String(pages - 1).padStart(3, '0') };
+  fs.writeFileSync(path.join(WORK, '.loam', 'sessions', id + '.json'), JSON.stringify(sess));
+}
+async function scenario15(page) {
+  log('=== scenario 15: streaming with a long history ===');
+  stopMock();
+  startMock(40, 60, 6);
+  await waitHttp(`http://127.0.0.1:${MOCK_PORT}/v1/models`, 5000);
+  const id = 'heavy-' + Date.now().toString(36);
+  seedHeavySession(id, 60);
+  await page.goto(WEBUI_PROXY + '/');
+  await page.waitForSelector('.session-row', { timeout: 10000 });
+  await page.locator('.session-row', { hasText: id }).click();
+  await page.waitForSelector('#conversation .msg', { timeout: 10000 });
+  const shown = await page.locator('#messages .msg').count();
+  await sleep(1000);
+  await page.evaluate(() => {
+    window.__gaps = []; let last = performance.now();
+    window.__hb = setInterval(() => { const now = performance.now(); window.__gaps.push(now - last - 10); last = now; }, 10);
+  });
+  await page.locator('#composer textarea').fill('go');
+  await page.locator('#composer button.btn').click();
+  await waitFor(async () => !(await page.locator('#composer button.btn').isDisabled()), 120000, 'turn done');
+  const r = await page.evaluate(() => {
+    clearInterval(window.__hb);
+    const g = window.__gaps;
+    return { worst: Math.round(Math.max(...g)), stalled: Math.round(g.filter(x => x > 30).reduce((a, b) => a + b, 0)) };
+  });
+  log(`s15: ${shown} messages shown, worst stall ${r.worst}ms, total stalled ${r.stalled}ms`);
+  await check('s15: streaming does not freeze the page', shown >= 20 && r.stalled < 800, JSON.stringify({ shown, ...r }));
 }
 
 // ---- scenario 9: stays at the bottom when switching sessions mid-turn -------
@@ -786,6 +1020,9 @@ async function scenario4(page) {
     await scenario10(page);
     await scenario11(page);
     await scenario12(page);
+    await scenario13(page);
+    await scenario14(page);
+    await scenario15(page);
     await scenario3(page);
     await scenario5(page);
     await scenario6(page);

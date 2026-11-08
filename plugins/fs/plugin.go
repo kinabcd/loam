@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/kinabcd/loam/agent"
 	"github.com/kinabcd/loam/internal/media"
@@ -41,6 +42,13 @@ type readInput struct {
 	Offset int    `json:"offset,omitempty" jsonschema:"description=Number of lines to skip before reading (0 = start from the beginning)"`
 	Limit  int    `json:"limit,omitempty" jsonschema:"description=Maximum number of lines to read"`
 }
+
+const (
+	// readOutputLimit 為單次 read 輸出的總位元組上限，超過時需用 offset 分段讀取。
+	readOutputLimit = 10000
+	// readLineLimit 為單行輸出的位元組上限。
+	readLineLimit = 10000
+)
 
 func newReadTool(workingDir string) agent.Tool {
 	tool := agent.NewTool("read", "Read the contents of a file. Supports text files, images, and audio (returned as base64). Binary files are not supported.", "📖",
@@ -78,7 +86,10 @@ func newReadTool(workingDir string) agent.Tool {
 
 			s := &strings.Builder{}
 			scanner := bufio.NewScanner(f)
+			scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+			lineNum := 0
 			for scanner.Scan() {
+				lineNum++
 				if offset > 0 {
 					offset--
 					continue
@@ -86,7 +97,19 @@ func newReadTool(workingDir string) agent.Tool {
 				if limit <= 0 {
 					break
 				}
-				s.WriteString(scanner.Text())
+				line := scanner.Text()
+				if len(line) > readLineLimit {
+					cut := readLineLimit
+					for cut > 0 && !utf8.RuneStart(line[cut]) {
+						cut--
+					}
+					line = fmt.Sprintf("%s...[%d bytes truncated]", line[:cut], len(line)-cut)
+				}
+				if s.Len()+len(line)+1 > readOutputLimit {
+					fmt.Fprintf(s, "...[output truncated at line %d; use offset=%d to continue reading]\n", lineNum-1, lineNum-1)
+					return s.String(), nil
+				}
+				s.WriteString(line)
 				s.WriteString("\n")
 				limit--
 			}

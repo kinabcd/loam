@@ -564,6 +564,19 @@ func renderOutboundMessage(msg gateway.OutboundMessage) []string {
 	return chunks
 }
 
+// maxToolInputRunes caps how much of a tool call's input is shown.
+const maxToolInputRunes = 50
+
+// truncateRunes cuts s to at most n characters without splitting a multi-byte
+// character, and appends "…" when it was cut.
+func truncateRunes(s string, n int) string {
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return string(r[:n]) + "…"
+}
+
 func renderStep(step gateway.StepMessage) string {
 	var b strings.Builder
 	if step.Text != "" {
@@ -576,10 +589,11 @@ func renderStep(step gateway.StepMessage) string {
 		}
 		fmt.Fprintf(&b, "%s **%s**  \n", emoji, t.Name)
 		if t.Input != "" {
-			if strings.Contains(t.Input, "\n") {
-				fmt.Fprintf(&b, "```\n%s\n```  \n", strings.TrimSpace(t.Input))
+			input := truncateRunes(strings.TrimSpace(t.Input), maxToolInputRunes)
+			if strings.Contains(input, "\n") {
+				fmt.Fprintf(&b, "```\n%s\n```  \n", input)
 			} else {
-				fmt.Fprintf(&b, "▫️```%s```  \n", strings.TrimSpace(t.Input))
+				fmt.Fprintf(&b, "▫️```%s```  \n", input)
 			}
 		}
 	}

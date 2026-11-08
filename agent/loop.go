@@ -95,6 +95,14 @@ func runToolLoop(
 		lastStepHadTool bool
 	)
 
+	// partial is what a failed loop returns: the steps completed so far.
+	partial := func() *TurnResult {
+		result := assembleTurnResult(steps, totalUsage, lastFinish, lastResponse, delta, lastReasoning, false)
+		result.ID = req.ID
+		result.FinalMessages = msgs
+		return result
+	}
+
 	for step := 1; step <= maxSteps; step++ {
 		if hooks.onBeforeStep != nil {
 			msgs = hooks.onBeforeStep(ctx, step, msgs)
@@ -103,11 +111,11 @@ func runToolLoop(
 
 		sr, err := model.DoStream(ctx, params)
 		if err != nil {
-			return nil, err
+			return partial(), err
 		}
 		ds := drainStep(sr.Stream, hooks.onStepDelta, step)
 		if ds.err != nil {
-			return nil, ds.err
+			return partial(), ds.err
 		}
 
 		// Guard: provider closed the stream without any meaningful chunks.

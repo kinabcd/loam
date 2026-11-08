@@ -147,7 +147,7 @@ func (a *Agent) Process(parentCtx context.Context, userInput string, attachments
 			// the failure becomes the turn's reply, so plugins treat it like
 			// any other answer (shown, recorded) and the caller still gets
 			// the error
-			result = a.finishDirectReply(ctx, req, "發生錯誤："+err.Error())
+			result = a.finishReply(ctx, req, result, "發生錯誤："+err.Error())
 			runErr = err
 		}
 	}
@@ -162,25 +162,35 @@ func (a *Agent) Process(parentCtx context.Context, userInput string, attachments
 // the model call (a triggered command). The reply is appended to
 // req.InitMessages, which the command may have rewritten.
 func (a *Agent) finishDirectReply(ctx Context, req *TurnRequest, resp string) *TurnResult {
-	messages := a.Plugins.BeforeStep(ctx, 1, slices.Clone(req.InitMessages))
-	a.Plugins.StepDelta(ctx, 1, "", resp)
-	a.Plugins.StepFinish(ctx, StepResult{Number: 1, Text: resp, FinishReason: provider.FinishStop})
+	return a.finishReply(ctx, req, nil, resp)
+}
+
+// finishReply ends the turn with resp as one more assistant step. prior is the
+// work already done this turn and is kept; nil starts from req.InitMessages.
+func (a *Agent) finishReply(ctx Context, req *TurnRequest, prior *TurnResult, resp string) *TurnResult {
+	var result TurnResult
+	var messages Messages
+	if prior != nil {
+		result = *prior
+		messages = slices.Clone(prior.FinalMessages)
+	} else {
+		messages = a.Plugins.BeforeStep(ctx, 1, slices.Clone(req.InitMessages))
+	}
+	step := len(result.Steps) + 1
+	a.Plugins.StepDelta(ctx, step, "", resp)
+	stepResult := StepResult{Number: step, Text: resp, FinishReason: provider.FinishStop}
+	a.Plugins.StepFinish(ctx, stepResult)
 	var respMsgs Messages
 	respMsgs.AppendAssistant(resp)
-	result := &TurnResult{
-		ID:               req.ID,
-		FinishReason:     provider.FinishStop,
-		Steps:            []StepResult{{Number: 1, Text: resp, FinishReason: provider.FinishStop}},
-		ResponseMessages: respMsgs,
-		FinalMessages:    append(messages, respMsgs...),
-	}
+	result.ID = req.ID
+	result.FinishReason = provider.FinishStop
+	result.Steps = append(slices.Clone(result.Steps), stepResult)
+	result.ResponseMessages = append(slices.Clone(result.ResponseMessages), respMsgs...)
 	result.FinalMessages = a.Plugins.AfterStep(ctx, AfterStepInfo{
-		Step:             1,
-		Messages:         result.FinalMessages,
-		ContextTokens:    0,
-		HighContextUsage: false,
+		Step:     step,
+		Messages: append(messages, respMsgs...),
 	})
-	return result
+	return &result
 }
 
 // attachImageToolResults turns image data URIs in tool results into

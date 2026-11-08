@@ -466,3 +466,35 @@ func TestProcessModelErrorBecomesReply(t *testing.T) {
 		t.Fatalf("answer = %q, recorded = %q", answered, recorded)
 	}
 }
+
+// TestProcessModelErrorKeepsCompletedSteps checks that when the model fails
+// after earlier steps ran tools, those steps stay in the turn and the error
+// reply follows them.
+func TestProcessModelErrorKeepsCompletedSteps(t *testing.T) {
+	model := &scriptedStreamModel{scripts: []streamScript{
+		{toolCalls: []ToolCall{{ID: "call_1", Name: "echo", Input: json.RawMessage(`{"text":"hi"}`)}}, finish: provider.FinishToolCalls},
+	}}
+	a := newTestAgent(t, model)
+	var recorded Messages
+	a.Plugins = Plugins{{
+		Tools:         func() []Tool { return []Tool{echoTool()} },
+		HookAfterChat: func(_ Context, _ *TurnRequest, result *TurnResult) { recorded = result.ResponseMessages },
+	}}
+
+	result, err := a.Process(context.Background(), "hello")
+	if err == nil {
+		t.Fatal("Process error = nil, want the model's error")
+	}
+	if len(result.Steps) != 2 || result.Steps[0].ToolResults[0].Output != "hi" || result.Steps[1].Number != 2 {
+		t.Fatalf("steps = %+v, want the tool step then the error step", result.Steps)
+	}
+	// assistant tool call, tool result, error reply
+	if len(recorded) != 3 || recorded[1].Role != provider.RoleTool ||
+		!strings.Contains(recorded[2].Content[0].Text, "no script for call 2") {
+		t.Fatalf("recorded = %+v", recorded)
+	}
+	last := result.FinalMessages[len(result.FinalMessages)-1]
+	if last.Role != provider.RoleAssistant || len(result.FinalMessages) != 4 {
+		t.Fatalf("FinalMessages = %+v", result.FinalMessages)
+	}
+}

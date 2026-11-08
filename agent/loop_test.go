@@ -567,3 +567,27 @@ func TestRunToolLoopOnAfterToolCall(t *testing.T) {
 		t.Fatalf("Steps[0].ToolResults = %d, want 2", len(result.Steps[0].ToolResults))
 	}
 }
+
+// TestRunToolLoopInvalidToolInput checks that a tool call whose input is not
+// valid JSON still produces a history that serializes, and the tool call
+// fails as an error result.
+func TestRunToolLoopInvalidToolInput(t *testing.T) {
+	model := &scriptedStreamModel{scripts: []streamScript{
+		{toolCalls: []ToolCall{{ID: "call_1", Name: "echo", Input: json.RawMessage(`{"text": "cut off`)}}, finish: provider.FinishToolCalls},
+		{text: "ok", finish: provider.FinishStop},
+	}}
+
+	result, err := runToolLoop(&agentContext{Context: context.Background()}, model, baseParams(), baseReq(echoTool()), 10, loopHooks{})
+	if err != nil {
+		t.Fatalf("runToolLoop: %v", err)
+	}
+	if !result.Steps[0].ToolResults[0].IsError {
+		t.Fatal("ToolResults[0].IsError = false, want true")
+	}
+	if _, err := json.Marshal(result.FinalMessages); err != nil {
+		t.Fatalf("FinalMessages does not serialize: %v", err)
+	}
+	if _, err := json.Marshal(result.ResponseMessages); err != nil {
+		t.Fatalf("ResponseMessages does not serialize: %v", err)
+	}
+}

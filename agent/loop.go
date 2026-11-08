@@ -222,7 +222,7 @@ func drainStep(source <-chan provider.StreamChunk, onStepDelta func(step int, th
 			dr.toolCalls = append(dr.toolCalls, ToolCall{
 				ID:       chunk.ToolCallID,
 				Name:     chunk.ToolName,
-				Input:    json.RawMessage(chunk.ToolInput),
+				Input:    sanitizeToolInput(chunk.ToolInput),
 				Metadata: chunk.Metadata,
 			})
 		case provider.ChunkStepFinish:
@@ -447,6 +447,20 @@ func toolNames(m map[string]Tool) string {
 		names = append(names, name)
 	}
 	return strings.Join(names, ", ")
+}
+
+// sanitizeToolInput makes a model-produced tool input safe to store and to
+// send back to the provider. Invalid JSON is kept as a JSON string of the raw
+// text, so the tool call fails normally and the history still serializes.
+func sanitizeToolInput(raw string) json.RawMessage {
+	if strings.TrimSpace(raw) == "" {
+		return json.RawMessage("{}")
+	}
+	if json.Valid([]byte(raw)) {
+		return json.RawMessage(raw)
+	}
+	quoted, _ := json.Marshal(raw)
+	return quoted
 }
 
 func truncateRunes(s string, n int) string {

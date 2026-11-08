@@ -8,6 +8,9 @@ const PORT = 8901;
 const DELAY_MS = parseInt(process.env.DELAY_MS || '0', 10);
 // REPLY_WORDS controls the reply length so a turn can be made long (slow
 // streaming) for the mid-turn restart scenario; defaults to the short reply
+// FAIL_STATUS > 0 makes every chat request fail with that HTTP status, like a
+// provider refusing to run inference.
+const FAIL_STATUS = parseInt(process.env.FAIL_STATUS || '0', 10);
 const REPLY_WORDS = parseInt(process.env.REPLY_WORDS || '0', 10);
 // CHUNK_LINES > 0 makes each of the REPLY_WORDS chunks a block of that many
 // markdown list lines, so a single delta adds a lot of height
@@ -30,6 +33,11 @@ const server = http.createServer((req, res) => {
     req.on('end', () => {
       let parsed = {};
       try { parsed = JSON.parse(body); } catch {}
+      if (FAIL_STATUS > 0) {
+        res.writeHead(FAIL_STATUS, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: { message: 'mock provider refuses to run inference', type: 'invalid_request_error' } }));
+        return;
+      }
       if (!parsed.stream) {
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({

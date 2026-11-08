@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"sync"
 	"testing"
@@ -417,5 +418,51 @@ func TestProcessStepFinishHookFires(t *testing.T) {
 	}
 	if steps[1].Text != "done" {
 		t.Fatalf("step 2 Text = %q, want %q", steps[1].Text, "done")
+	}
+}
+
+// failingModel rejects every request, like a provider answering non-200.
+type failingModel struct{}
+
+func (failingModel) ModelID() string { return "fake-fail" }
+
+func (failingModel) DoGenerate(ctx context.Context, params provider.GenerateParams) (*provider.GenerateResult, error) {
+	return nil, errors.New("provider said no")
+}
+
+func (failingModel) DoStream(ctx context.Context, params provider.GenerateParams) (*provider.StreamResult, error) {
+	return nil, errors.New("provider said no")
+}
+
+// TestProcessModelErrorBecomesReply checks that a failed model call goes
+// through the normal answer path: the error is the turn's assistant message,
+// the answer and after-chat hooks see it, and Process still returns the error.
+func TestProcessModelErrorBecomesReply(t *testing.T) {
+	a := newTestAgent(t, failingModel{})
+	var events []string
+	var answered, recorded string
+	a.Plugins = Plugins{{
+		HookAnswer: func(_ Context, result *TurnResult) {
+			events = append(events, "answer")
+			answered = result.Text()
+		},
+		HookAfterChat: func(_ Context, _ *TurnRequest, result *TurnResult) {
+			events = append(events, "after")
+			recorded = result.ResponseMessages[0].Content[0].Text
+		},
+	}}
+
+	result, err := a.Process(context.Background(), "hello")
+	if err == nil || !strings.Contains(err.Error(), "provider said no") {
+		t.Fatalf("Process error = %v, want the provider's error", err)
+	}
+	if result == nil {
+		t.Fatal("Process result is nil, want the error as the reply")
+	}
+	if strings.Join(events, ",") != "answer,after" {
+		t.Fatalf("events = %v, want [answer after]", events)
+	}
+	if !strings.Contains(answered, "provider said no") || answered != recorded {
+		t.Fatalf("answer = %q, recorded = %q", answered, recorded)
 	}
 }

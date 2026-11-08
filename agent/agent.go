@@ -103,6 +103,7 @@ func (a *Agent) Process(parentCtx context.Context, userInput string, attachments
 	}
 
 	var result *TurnResult
+	var runErr error
 	// BeforeChat runs for every turn, including triggered commands, and may
 	// rewrite req.InitMessages (e.g. compaction).
 	a.Plugins.BeforeChat(ctx, req)
@@ -143,14 +144,18 @@ func (a *Agent) Process(parentCtx context.Context, userInput string, attachments
 			},
 		})
 		if err != nil {
-			return nil, err
+			// the failure becomes the turn's reply, so plugins treat it like
+			// any other answer (shown, recorded) and the caller still gets
+			// the error
+			result = a.finishDirectReply(ctx, req, "發生錯誤："+err.Error())
+			runErr = err
 		}
 	}
 
 	a.Plugins.Answer(ctx, result)
 	a.Plugins.AfterChat(ctx, req, result)
 
-	return result, nil
+	return result, runErr
 }
 
 // finishDirectReply builds a single-step TurnResult for a reply that skips

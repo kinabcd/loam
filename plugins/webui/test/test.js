@@ -34,10 +34,10 @@ const results = [];
 function log(...a) { console.log(new Date().toISOString().slice(11, 19), ...a); }
 function sleep(ms) { return new Promise((r) => setTimeout(r, ms)); }
 
-function startMock(delayMs, replyWords, chunkLines) {
+function startMock(delayMs, replyWords, chunkLines, failStatus) {
   mockProc = spawn('node', [path.join(WORK, 'mock-server.js')], {
     cwd: WORK,
-    env: { ...process.env, DELAY_MS: String(delayMs), REPLY_WORDS: String(replyWords || 0), CHUNK_LINES: String(chunkLines || 0) },
+    env: { ...process.env, DELAY_MS: String(delayMs), REPLY_WORDS: String(replyWords || 0), CHUNK_LINES: String(chunkLines || 0), FAIL_STATUS: String(failStatus || 0) },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   mockProc.stdout.on('data', (d) => log('[mock]', d.toString().trim()));
@@ -748,6 +748,42 @@ async function scenario15(page) {
   await check('s15: streaming does not freeze the page', shown >= 20 && r.stalled < 800, JSON.stringify({ shown, ...r }));
 }
 
+// ---- scenario 16: a refused request shows the error instead of hanging -----
+async function scenario16(page) {
+  log('=== scenario 16: provider refuses the request ===');
+  stopMock();
+  startMock(0, 0, 0, 400);
+  await waitHttp(`http://127.0.0.1:${MOCK_PORT}/v1/models`, 5000);
+  const id = 'refused-' + Date.now().toString(36);
+  seedSession(id, 'earlier question', 'earlier answer');
+  await page.goto(WEBUI_PROXY + '/');
+  await page.waitForSelector('.session-row', { timeout: 10000 });
+  await page.locator('.session-row', { hasText: id }).click();
+  await page.waitForSelector('#conversation .msg', { timeout: 10000 });
+  await page.locator('#composer textarea').fill('this will be refused');
+  await page.locator('#composer button.btn').click();
+  const errorMsg = () => page.locator('.msg.assistant', { hasText: '發生錯誤' });
+  await waitFor(async () => (await errorMsg().count()) === 1, 15000, 'error message shown').catch(() => {});
+  await check('s16: the error is shown as an assistant message', (await errorMsg().count()) === 1);
+  const text = (await errorMsg().first().innerText().catch(() => '')) || '';
+  await check('s16: the error says why', text.includes('refuses to run inference') || text.includes('400'), text);
+  await check('s16: the user message is kept', (await page.locator('.msg.user', { hasText: 'this will be refused' }).count()) === 1);
+  await check('s16: no longer waiting for an answer', !(await page.locator('.typing .dots').isVisible()) && !(await page.locator('#composer button.btn').isDisabled()));
+  await waitFor(async () => !(await page.locator('.session-row', { hasText: id }).locator('.working-dot').isVisible().catch(() => false)), 5000, 'working dot off').catch(() => {});
+  await check('s16: the session is not marked working', !(await page.locator('.session-row', { hasText: id }).locator('.working-dot').isVisible()));
+  // it was recorded like any answer, so it survives a reload
+  await page.reload();
+  await page.waitForSelector('.session-row', { timeout: 10000 });
+  // the row now shows the session's summary instead of its id; it is the newest
+  if (!(await clickSessionRow(page, 0))) throw new Error('s16: no session row');
+  await page.waitForSelector('#conversation .msg', { timeout: 10000 });
+  await waitFor(async () => (await errorMsg().count()) === 1, 10000, 'error after reload').catch(() => {});
+  await check('s16: the error is still there after a reload', (await errorMsg().count()) === 1 && (await page.locator('.msg.user', { hasText: 'this will be refused' }).count()) === 1);
+  stopMock();
+  startMock(0);
+  await waitHttp(`http://127.0.0.1:${MOCK_PORT}/v1/models`, 5000);
+}
+
 // ---- scenario 9: stays at the bottom when switching sessions mid-turn -------
 async function scenario9(page) {
   log('=== scenario 9: bottom while switching sessions mid-turn ===');
@@ -1025,6 +1061,7 @@ async function scenario4(page) {
     await scenario13(page);
     await scenario14(page);
     await scenario15(page);
+    await scenario16(page);
     await scenario3(page);
     await scenario5(page);
     await scenario6(page);

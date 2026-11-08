@@ -3,6 +3,7 @@ package fs
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -10,11 +11,31 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/kinabcd/loam/agent"
 )
 
-const searchResultLimit = 500
+const (
+	searchResultLimit = 500
+	// searchOutputLimit 為 grep 輸出的總位元組上限，避免撐爆上下文。
+	searchOutputLimit = 20000
+	// searchLineLimit 為單行輸出的位元組上限（例如 minified 檔案的超長行）。
+	searchLineLimit = 300
+)
+
+var errSearchFull = errors.New("search result limit reached")
+
+func truncateLine(s string) string {
+	if len(s) <= searchLineLimit {
+		return s
+	}
+	cut := searchLineLimit
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut] + fmt.Sprintf("...[%d bytes truncated]", len(s)-cut)
+}
 
 // matchGlobSegments matches path segments against pattern segments, where a
 // "**" pattern segment matches zero or more path segments and every other
@@ -94,10 +115,9 @@ func newGrepTool(workingDir string) agent.Tool {
 			base := resolveBase(workingDir, in.Path)
 
 			var results []string
+			size := 0
+			full := false
 			err = walkFiles(base, func(rel string, d fs.DirEntry) error {
-				if len(results) > searchResultLimit {
-					return nil
-				}
 				if in.Glob != "" && !matchGlob(in.Glob, rel) {
 					return nil
 				}
@@ -113,26 +133,31 @@ func newGrepTool(workingDir string) agent.Tool {
 					return nil
 				}
 				scanner := bufio.NewScanner(f)
+				scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
 				lineNum := 0
 				for scanner.Scan() {
 					lineNum++
-					if re.MatchString(scanner.Text()) {
-						results = append(results, fmt.Sprintf("%s:%d:%s", rel, lineNum, scanner.Text()))
-						if len(results) > searchResultLimit {
-							break
-						}
+					if !re.MatchString(scanner.Text()) {
+						continue
 					}
+					line := fmt.Sprintf("%s:%d:%s", rel, lineNum, truncateLine(scanner.Text()))
+					if len(results) >= searchResultLimit || size+len(line) > searchOutputLimit {
+						full = true
+						return errSearchFull
+					}
+					results = append(results, line)
+					size += len(line) + 1
 				}
-				return scanner.Err()
+				// 單行過長等讀取錯誤只略過該檔案，不中止整個搜尋。
+				return nil
 			})
-			if err != nil {
+			if err != nil && !errors.Is(err, errSearchFull) {
 				return "", fmt.Errorf("failed to search %s: %w", base, err)
 			}
 
 			truncatedNote := ""
-			if len(results) > searchResultLimit {
-				truncatedNote = fmt.Sprintf("\n...[%d more matches truncated]", len(results)-searchResultLimit)
-				results = results[:searchResultLimit]
+			if full {
+				truncatedNote = "\n...[results truncated; narrow the pattern, path or glob]"
 			}
 			return strings.Join(results, "\n") + truncatedNote, nil
 		})

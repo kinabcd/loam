@@ -310,6 +310,25 @@ func TestHubTurnLifecycleEvents(t *testing.T) {
 	}
 }
 
+// An inserted user message goes after the step's assistant message, and the
+// next step's text starts a new assistant message after it.
+func TestHubTurnInsertedUser(t *testing.T) {
+	h := newHub()
+	ch := subscribeTest(h, "session:s1")
+	h.startTurn("s1", "t1", "hello", turnBase{})
+	<-ch
+	h.appendTurnText("s1", 1, "a")
+	h.addTurnUser("s1", "more")
+	h.appendTurnText("s1", 2, "b")
+	<-ch
+	if d := eventData(t, <-ch); d["type"] != "delta" || d["index"] != 2 || d["role"] != "user" || d["text"] != "more" {
+		t.Fatalf("user delta = %+v", d)
+	}
+	if d := eventData(t, <-ch); d["index"] != 3 || d["role"] != "assistant" || d["text"] != "b" {
+		t.Fatalf("step 2 delta = %+v", d)
+	}
+}
+
 func TestHubSendTurnSnapshot(t *testing.T) {
 	h := newHub()
 	c := h.subscribeConn("c1")
@@ -765,6 +784,36 @@ func TestHandleSendMessage(t *testing.T) {
 		_, err := os.Stat(filepath.Join(ga.LoamPath, "sessions", "sess-1.json"))
 		return err == nil
 	})
+}
+
+func TestHandleCancelTurn(t *testing.T) {
+	s, _ := newTestServer(t)
+	post := func(path string) int {
+		res := httptest.NewRecorder()
+		s.handler().ServeHTTP(res, httptest.NewRequest(http.MethodPost, path, nil))
+		return res.Code
+	}
+	if code := post("/api/agents/test-agent/sessions/sess-1/cancel"); code != http.StatusConflict {
+		t.Fatalf("no turn running: got %d, want 409", code)
+	}
+	if code := post("/api/agents/nope/sessions/sess-1/cancel"); code != http.StatusNotFound {
+		t.Fatalf("unknown agent: got %d, want 404", code)
+	}
+}
+
+func TestHandleInsertInput(t *testing.T) {
+	s, _ := newTestServer(t)
+	post := func(body string) int {
+		res := httptest.NewRecorder()
+		s.handler().ServeHTTP(res, httptest.NewRequest(http.MethodPost, "/api/agents/test-agent/sessions/sess-1/insert", strings.NewReader(body)))
+		return res.Code
+	}
+	if code := post(`{"content":" "}`); code != http.StatusBadRequest {
+		t.Fatalf("empty content: got %d, want 400", code)
+	}
+	if code := post(`{"content":"hi"}`); code != http.StatusConflict {
+		t.Fatalf("no turn running: got %d, want 409", code)
+	}
 }
 
 func TestHandleStreamSSE(t *testing.T) {

@@ -58,6 +58,8 @@ func (s *server) handler() http.Handler {
 	mux.HandleFunc("GET /api/agents/{name}/sessions/{id}/history", s.handleHistory)
 	mux.HandleFunc("POST /api/agents/{name}/sessions", s.handleCreateSession)
 	mux.HandleFunc("POST /api/agents/{name}/sessions/{id}/messages", s.handleSendMessage)
+	mux.HandleFunc("POST /api/agents/{name}/sessions/{id}/cancel", s.handleCancelTurn)
+	mux.HandleFunc("POST /api/agents/{name}/sessions/{id}/insert", s.handleInsertInput)
 	mux.HandleFunc("PUT /api/agents/{name}/sessions/{id}/summary", s.handleSetSummary)
 	mux.HandleFunc("DELETE /api/agents/{name}/sessions/{id}", s.handleDeleteSession)
 	mux.HandleFunc("GET /api/agents/{name}/files", s.handleListFiles)
@@ -548,6 +550,45 @@ func (s *server) handleDeleteSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// handleCancelTurn interrupts the session's running turn; 409 when none is
+// running.
+func (s *server) handleCancelTurn(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	ga, ok := s.agentByName(name)
+	if !ok {
+		writeError(w, http.StatusNotFound, "agent not found: "+name)
+		return
+	}
+	if !ga.CancelTurn(r.PathValue("id")) {
+		writeError(w, http.StatusConflict, "no turn is running")
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// handleInsertInput sends a message into the session's running turn; 409
+// when none is running.
+func (s *server) handleInsertInput(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	ga, ok := s.agentByName(name)
+	if !ok {
+		writeError(w, http.StatusNotFound, "agent not found: "+name)
+		return
+	}
+	var body struct {
+		Content string `json:"content"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || strings.TrimSpace(body.Content) == "" {
+		writeError(w, http.StatusBadRequest, "content is required")
+		return
+	}
+	if !ga.InsertInput(r.PathValue("id"), body.Content) {
+		writeError(w, http.StatusConflict, "no turn is running")
+		return
+	}
+	w.WriteHeader(http.StatusAccepted)
 }
 
 // handleSendMessage dispatches a message to the session on the internal

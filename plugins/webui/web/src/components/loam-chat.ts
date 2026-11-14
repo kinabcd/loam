@@ -4,7 +4,7 @@ import { css, html, LitElement, type PropertyValues } from "lit";
 import { customElement, query, state } from "lit/decorators.js";
 import { live } from "lit/directives/live.js";
 import { unsafeHTML } from "lit/directives/unsafe-html.js";
-import { api, type SessionEvent, type Turn, type ViewMessage } from "../api.ts";
+import { api, ApiError, type SessionEvent, type Turn, type ViewMessage } from "../api.ts";
 import { renderMarkdown } from "../markdown.ts";
 import { stream } from "../sse.ts";
 import { attach, conn, nav, StoreController, tools } from "../store.ts";
@@ -289,6 +289,15 @@ export class LoamChat extends LitElement {
       #composer .btn {
         margin-top: 0;
       }
+      #composer .btn.stop {
+        background: var(--error);
+      }
+      .msg.pending {
+        opacity: 0.5;
+      }
+      .msg.pending .bubble {
+        white-space: pre-wrap;
+      }
     `,
   ];
 
@@ -306,6 +315,14 @@ export class LoamChat extends LitElement {
 
   @state()
   accessor answering = false;
+
+  // a cancel request was sent for the running turn
+  @state()
+  accessor cancelling = false;
+
+  // messages inserted into the running turn that it has not taken in yet
+  @state()
+  accessor pending: string[] = [];
 
   // the history and the turn are changed in place; whoever changes them calls
   // #changed
@@ -383,6 +400,7 @@ export class LoamChat extends LitElement {
     this.#turn = null;
     this.#messages = [];
     this.input = "";
+    this.pending = [];
     this.#hasMore = false;
     this.#oldestPage = null;
     this.#changed();
@@ -398,6 +416,10 @@ export class LoamChat extends LitElement {
 
   override firstUpdated() {
     this.#followBottom();
+  }
+
+  override willUpdate(changed: PropertyValues<this>) {
+    if (changed.has("sending") && !this.sending) this.cancelling = false;
   }
 
   override updated(changed: PropertyValues<this>) {
@@ -508,6 +530,38 @@ export class LoamChat extends LitElement {
     }
   }
 
+  // sends the typed text into the running turn, after the current step's
+  // tool results; a turn that just ended gets it as a new message instead
+  async #insert() {
+    const typed = this.input.trim();
+    if (!typed || !nav.agent || !nav.session) return;
+    if (!this.sending) return this.#send();
+    const prefix = attach.prefixFor(nav.agent);
+    const text = prefix + typed;
+    this.input = "";
+    try {
+      await api.insertInput(nav.agent, nav.session, text);
+      this.pending = [...this.pending, text];
+      if (prefix) attach.clear();
+    } catch (e) {
+      this.input = typed;
+      if (e instanceof ApiError && e.status === 409 && !this.sending) this.#send();
+    }
+  }
+
+  // interrupts the running turn; it then ends like any other, with what it
+  // has done so far
+  async #cancel() {
+    if (!nav.agent || !nav.session || this.cancelling) return;
+    this.cancelling = true;
+    try {
+      await api.cancelTurn(nav.agent, nav.session);
+    } catch {
+      // the turn has not started or already ended
+      this.cancelling = false;
+    }
+  }
+
   // switches which session's events this connection receives; with no
   // session it stops listening to any
   #listenSession(agent: string | null, id: string | null) {
@@ -546,6 +600,9 @@ export class LoamChat extends LitElement {
       }
       // the whole in-progress turn, or null when none is running
       case "turn":
+        // inserted messages not taken in by the last turn start the next one,
+        // or were dropped with an interrupted turn
+        this.pending = [];
         if (p.turn == null) {
           this.#turn = null;
           this.sending = false;
@@ -566,6 +623,10 @@ export class LoamChat extends LitElement {
         const m = this.#turnMessage(p.turn, p.index, p.role);
         if (!m) break;
         m.text = (m.text || "") + p.text;
+        if (p.role === "user") {
+          const i = this.pending.indexOf(p.text);
+          if (i >= 0) this.pending = this.pending.filter((_, j) => j !== i);
+        }
         this.#changed();
         this.#afterRender(() => this.#scrollToBottom(false));
         break;
@@ -604,6 +665,7 @@ export class LoamChat extends LitElement {
         this.#turn = null;
         this.sending = false;
         this.answering = false;
+        if (this.cancelling) this.pending = [];
         this.#changed();
         this.#afterRender(() => this.#scrollToBottom(false));
         break;
@@ -622,7 +684,8 @@ export class LoamChat extends LitElement {
   #onKeydown(e: KeyboardEvent) {
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
-      this.#send();
+      if (this.sending) this.#insert();
+      else this.#send();
     }
   }
 
@@ -661,6 +724,7 @@ export class LoamChat extends LitElement {
           載入更早的訊息
         </button>
         ${this.#steps.map((m) => this.#message(m))}
+        ${this.pending.map((text) => html`<div class="msg user pending" title="等待插入"><div class="bubble">${text}</div></div>`)}
       </div>
       <div class="typing">
         <span class="dots" ?hidden=${!this.answering}><i></i><i></i><i></i></span>
@@ -673,14 +737,17 @@ export class LoamChat extends LitElement {
       <div id="composer">
         <textarea
           rows="1"
-          placeholder="輸入訊息，Enter 發送（Shift+Enter 換行）"
+          placeholder=${this.sending ? "輸入訊息，Enter 插入進行中的回合（Shift+Enter 換行）" : "輸入訊息，Enter 發送（Shift+Enter 換行）"}
           .value=${live(this.input)}
           @input=${(e: Event) => (this.input = (e.target as HTMLTextAreaElement).value)}
           @keydown=${this.#onKeydown}
         ></textarea>
-        <button class="btn" ?disabled=${this.sending} @click=${() => this.#send()}>
-          <span>${this.sending ? "…" : "發送"}</span>
-        </button>
+        ${this.sending
+          ? html`
+              <button class="btn insert" title="插入" @click=${() => this.#insert()}>⤵</button>
+              <button class="btn stop" title="中斷" ?disabled=${this.cancelling} @click=${() => this.#cancel()}>■</button>
+            `
+          : html`<button class="btn send" title="發送" @click=${() => this.#send()}>➤</button>`}
       </div>
     `;
   }

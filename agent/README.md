@@ -22,6 +22,7 @@ func New(cfg AgentConfig) (*Agent, error)
 | `ContextWindow` | model 的 context window；`<= 0` 時套用 `DefaultContextWindow`（64000） |
 | `Plugins` | plugin 清單，依序執行（見下） |
 | `MaxSteps` | 單回合最多 generation step 數；`<= 0` 時套用 `DefaultMaxSteps`（100） |
+| `InsertedInput` | 可選；回傳回合進行中使用者插入的訊息。每一步的 tool result 接上後呼叫，回傳的訊息以 user 訊息接在 tool result 後面，跟下一步一起送出（沒有下一步就不會被取用） |
 
 ### 預設值
 
@@ -91,6 +92,7 @@ type Plugin struct {
     HookStepFinish    func(ctx context.Context, step StepResult)
     HookBeforeToolCall func(ctx context.Context, step int, tool Tool, toolCall ToolCall)
     HookAfterToolCall func(ctx context.Context, step int, result ToolResult)
+    HookInsertInput   func(ctx context.Context, step int, text string)
     HookAfterStep     func(ctx context.Context, info AfterStepInfo) Messages
     HookAnswer        func(ctx context.Context, result *TurnResult)
     HookAfterChat     func(ctx context.Context, req *TurnRequest, result *TurnResult)
@@ -127,6 +129,7 @@ type AfterStepInfo struct {
 | `HookStepFinish` | 每個 generation step 完成後觸發 |
 | `HookBeforeToolCall` | 每個工具執行前觸發，帶上該工具的 `Tool` 定義與 `ToolCall` |
 | `HookAfterToolCall` | 每個工具執行完、`ToolResult` 建好後觸發；純觀察用，無法修改結果。provider 端執行的工具（如 Anthropic web_search）不會觸發 |
+| `HookInsertInput` | `InsertedInput` 取得的每則訊息接到 tool result 後面時觸發 |
 | `HookAfterStep` | 每個 step 的 round-trip 併入歷史後觸發（含最後一個無 tool 的 step）；收到 `AfterStepInfo`（step、messages、`ContextTokens`、`HighContextUsage`），回傳值取代歷史，可用來壓縮／改寫 |
 | `HookAnswer` | 模型答案併入歷史後、`HookAfterChat` 之前觸發 |
 | `HookAfterChat` | 接收 `*TurnRequest` 與 `*TurnResult`（最終歷史在 `result.FinalMessages`，可能已被 `HookAfterStep` 壓縮／改寫），供持久化／記憶類 plugin 使用 |
@@ -252,6 +255,8 @@ func (a *Agent) Process(ctx context.Context, userInput string, attachments ...At
 - `attachments` 可省略；`@檔案` 附件可用 `agent.ParseArgs` 從 CLI 參數解析。
 - `Process` 一律透過 `provider.LanguageModel.DoStream` 驅動 tool loop（見 `agent/loop.go`）；若任何 plugin 設了 `HookStepDelta`，串流增量會轉發給 hook，否則只消費不轉發。
 - `Agent` 本身不保存任何 session 狀態；持久化完全由 `SessionPlugin` 負責。
+- model 呼叫失敗時，錯誤訊息（`發生錯誤：...`）成為該回合的回覆，已完成的步驟保留，`Process` 仍回傳該錯誤。
+- `ctx` 被取消時回合中斷：不再發起新的 model 呼叫，以 `InterruptedReply`（`（使用者中斷了這個回合）`，留在歷史中讓 model 知道工作停下的原因）結束，已完成的步驟保留；`HookAnswer`／`HookAfterChat` 改用不會被取消的 context 照常執行（回覆、存檔），`Process` 回傳 `context.Canceled`。
 
 ## 製作一個新的 Plugin
 

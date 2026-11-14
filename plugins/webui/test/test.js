@@ -34,10 +34,10 @@ const results = [];
 function log(...a) { console.log(new Date().toISOString().slice(11, 19), ...a); }
 function sleep(ms) { return new Promise((r) => setTimeout(r, ms)); }
 
-function startMock(delayMs, replyWords, chunkLines, failStatus) {
+function startMock(delayMs, replyWords, chunkLines, failStatus, toolMode) {
   mockProc = spawn('node', [path.join(WORK, 'mock-server.js')], {
     cwd: WORK,
-    env: { ...process.env, DELAY_MS: String(delayMs), REPLY_WORDS: String(replyWords || 0), CHUNK_LINES: String(chunkLines || 0), FAIL_STATUS: String(failStatus || 0) },
+    env: { ...process.env, DELAY_MS: String(delayMs), REPLY_WORDS: String(replyWords || 0), CHUNK_LINES: String(chunkLines || 0), FAIL_STATUS: String(failStatus || 0), TOOL_MODE: toolMode ? '1' : '0' },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   mockProc.stdout.on('data', (d) => log('[mock]', d.toString().trim()));
@@ -230,6 +230,11 @@ async function dumpDebug(page, tag) {
 
 // click a session row by index (0 = newest). Each scenario has exactly one
 // session, so index 0 is the one we created. Returns true if clicked.
+// whether the composer shows the stop button of a running turn
+async function turnBusy(page) {
+  return (await page.locator('#composer button.stop').count()) > 0;
+}
+
 async function clickSessionRow(page, index) {
   const rows = page.locator('.session-row');
   const n = await rows.count();
@@ -442,7 +447,7 @@ async function scenario11(page) {
   while (Date.now() - t0 < 30000) {
     const s = await page.evaluate(() => {
       const el = $q('#messages');
-      return { gap: el.scrollHeight - el.scrollTop - el.clientHeight, busy: $q('#composer button').disabled };
+      return { gap: el.scrollHeight - el.scrollTop - el.clientHeight, busy: !!$q('#composer button.stop') };
     });
     if (s.busy) { samples++; worst = Math.max(worst, s.gap); gaps.push(Math.round(s.gap)); }
     else if (samples > 5) break;
@@ -740,7 +745,7 @@ async function scenario15(page) {
   });
   await page.locator('#composer textarea').fill('go');
   await page.locator('#composer button.btn').click();
-  await waitFor(async () => !(await page.locator('#composer button.btn').isDisabled()), 120000, 'turn done');
+  await waitFor(async () => !(await turnBusy(page)), 120000, 'turn done');
   const r = await page.evaluate(() => {
     clearInterval(window.__hb);
     const g = window.__gaps;
@@ -770,7 +775,7 @@ async function scenario16(page) {
   const text = (await errorMsg().first().innerText().catch(() => '')) || '';
   await check('s16: the error says why', text.includes('refuses to run inference') || text.includes('400'), text);
   await check('s16: the user message is kept', (await page.locator('.msg.user', { hasText: 'this will be refused' }).count()) === 1);
-  await check('s16: no longer waiting for an answer', !(await page.locator('.typing .dots').isVisible()) && !(await page.locator('#composer button.btn').isDisabled()));
+  await check('s16: no longer waiting for an answer', !(await page.locator('.typing .dots').isVisible()) && !(await turnBusy(page)));
   await waitFor(async () => !(await page.locator('.session-row', { hasText: id }).locator('.working-dot').isVisible().catch(() => false)), 5000, 'working dot off').catch(() => {});
   await check('s16: the session is not marked working', !(await page.locator('.session-row', { hasText: id }).locator('.working-dot').isVisible()));
   // it was recorded like any answer, so it survives a reload
@@ -864,11 +869,11 @@ async function scenario3(page) {
   log('s3: after reconnect user=' + userCount + ' bubbleText=' + JSON.stringify(bubbleText.slice(0, 60)));
   await check('s3: user message restored', userCount === 1, `user=${userCount}`);
   await check('s3: streaming bubble restored with partial text', bubbleText.length > 0, `len=${bubbleText.length}`);
-  await check('s3: send button disabled (turn in progress)', (await page.locator('#composer button').isDisabled()) === true);
+  await check('s3: stop button shown (turn in progress)', (await turnBusy(page)) === true);
 
   // the turn keeps streaming after reconnect and eventually completes
-  await waitFor(async () => (await page.locator('#composer button').isDisabled()) === false, 40000, 'turn completes after reconnect');
-  await check('s3: turn completes after reconnect (send re-enabled)', (await page.locator('#composer button').isDisabled()) === false);
+  await waitFor(async () => (await turnBusy(page)) === false, 40000, 'turn completes after reconnect');
+  await check('s3: turn completes after reconnect (send button back)', (await turnBusy(page)) === false);
   const finalText = await page.locator('#conversation .msg.assistant .bubble').last().innerText().catch(() => '');
   await check('s3: full reply rendered', finalText.length > bubbleText.length, `before=${bubbleText.length} after=${finalText.length}`);
 }
@@ -877,6 +882,70 @@ async function scenario3(page) {
 // Regression test: SseClient used to install a new EventSource dispatch
 // handler on every addEventListener, so switching sessions accumulated
 // duplicates and each delta was applied N times (text shown N times).
+// ---- scenario 17: interrupting a running turn -------------------------------
+async function scenario17(page) {
+  log('=== scenario 17: interrupt a running turn ===');
+  stopMock();
+  startMock(100, 300);
+  await waitHttp(`http://127.0.0.1:${MOCK_PORT}/v1/models`, 5000);
+
+  const id = await createSession();
+  await sendMessage(id, 'interrupt scenario 17');
+  if (!(await waitSessionInList(id))) throw new Error('s17: session not in list');
+  await page.goto(WEBUI_PROXY + '/');
+  await page.waitForSelector('.session-row', { timeout: 10000 });
+  if (!(await clickSessionRow(page, 0))) throw new Error('s17: no session row');
+  await waitFor(async () => ((await page.locator('#conversation .msg.assistant .bubble').first().innerText().catch(() => '')) || '').length > 10, 15000, 'streaming started');
+  await check('s17: stop button shown while the turn runs', await turnBusy(page));
+
+  await page.locator('#composer button.stop').click();
+  await waitFor(async () => !(await turnBusy(page)), 10000, 'turn interrupted').catch(() => {});
+  await check('s17: turn ends after stop', !(await turnBusy(page)));
+  const last = async () => (await page.locator('#conversation .msg.assistant .bubble').last().innerText().catch(() => '')) || '';
+  await check('s17: the turn ends with the interrupted reply', (await last()).includes('使用者中斷'), await last());
+  await check('s17: send button back', (await page.locator('#composer button.send').count()) === 1);
+
+  // the interrupted turn is recorded
+  await page.reload();
+  await page.waitForSelector('.session-row', { timeout: 10000 });
+  if (!(await clickSessionRow(page, 0))) throw new Error('s17: no session row after reload');
+  await waitFor(async () => (await last()).includes('使用者中斷'), 10000, 'interrupted reply after reload').catch(() => {});
+  await check('s17: interrupted reply still there after a reload', (await last()).includes('使用者中斷'), await last());
+}
+
+// ---- scenario 18: inserting a message into a running turn -------------------
+async function scenario18(page) {
+  log('=== scenario 18: insert into a running turn ===');
+  stopMock();
+  startMock(100, 0, 0, 0, true); // the tool call comes after 1.5s
+  await waitHttp(`http://127.0.0.1:${MOCK_PORT}/v1/models`, 5000);
+
+  const id = await createSession();
+  await sendMessage(id, 'warmup scenario 18');
+  if (!(await waitSessionInList(id))) throw new Error('s18: session not in list');
+  await page.goto(WEBUI_PROXY + '/');
+  await page.waitForSelector('.session-row', { timeout: 10000 });
+  if (!(await clickSessionRow(page, 0))) throw new Error('s18: no session row');
+  await waitFor(async () => !(await turnBusy(page)), 15000, 'warmup turn done');
+
+  // a turn whose first step calls a tool
+  await page.fill('#composer textarea', 'insert scenario 18');
+  await page.locator('#composer button.send').click();
+  await waitFor(async () => await turnBusy(page), 5000, 'turn started');
+  await check('s18: insert button shown while the turn runs', (await page.locator('#composer button.insert').count()) === 1);
+  await page.fill('#composer textarea', 'look at this too');
+  await page.locator('#composer button.insert').click();
+  await waitFor(async () => (await page.locator('#conversation .msg.pending').count()) === 1, 3000, 'pending shown').catch(() => {});
+  await check('s18: the inserted message waits at the bottom', (await page.locator('#conversation .msg.pending').count()) === 1);
+
+  await waitFor(async () => !(await turnBusy(page)), 20000, 'turn done').catch(() => {});
+  const users = await page.locator('#conversation .msg.user .bubble').allInnerTexts();
+  const last = (await page.locator('#conversation .msg.assistant .bubble').last().innerText().catch(() => '')) || '';
+  await check('s18: the model got the message after the tool result', last.includes('inserted after tool: look at this too'), last);
+  await check('s18: the message shows in the turn', users[users.length - 1] === 'look at this too', JSON.stringify(users.slice(-2)));
+  await check('s18: nothing left waiting', (await page.locator('#conversation .msg.pending').count()) === 0);
+}
+
 async function scenario5(page) {
   log('=== scenario 5: no duplicate streaming after session switch ===');
   // slow mock so the turn is in flight while we switch sessions
@@ -902,13 +971,13 @@ async function scenario5(page) {
   // session A, and becomes enabled when viewing a non-working session.
   log('s5: switching away and back mid-stream');
   await page.locator('.session-row').nth(1).click();
-  await waitFor(async () => (await page.locator('#composer button').isDisabled()) === false, 8000, 'switched away (send enabled)');
+  await waitFor(async () => (await turnBusy(page)) === false, 8000, 'switched away (send enabled)');
   await sleep(500);
   await page.locator('.session-row').nth(0).click();
-  await waitFor(async () => (await page.locator('#composer button').isDisabled()) === true, 8000, 'switched back (send disabled)');
+  await waitFor(async () => (await turnBusy(page)) === true, 8000, 'switched back (send disabled)');
 
   // wait for the turn to complete, then the reply must appear exactly once
-  await waitFor(async () => (await page.locator('#composer button').isDisabled()) === false, 40000, 'turn completes');
+  await waitFor(async () => (await turnBusy(page)) === false, 40000, 'turn completes');
   const finalText = (await page.locator('#conversation .msg.assistant .bubble').last().innerText().catch(() => '')).replace(/\s+/g, ' ').trim();
   const expected = Array.from({ length: 300 }, (_, i) => 'word' + i).join(' ');
   log('s5: final len=' + finalText.length + ' expected len=' + expected.length);
@@ -953,13 +1022,13 @@ async function scenario6(page) {
     return t.includes(text);
   }, 8000, 'live user message shown');
   const userText = await page.locator('#conversation .msg.user').last().innerText().catch(() => '');
-  const sendDisabled = await page.locator('#composer button').isDisabled();
+  const sendDisabled = await turnBusy(page);
   log('s6: userText=' + JSON.stringify(userText.slice(0, 40)) + ' sendDisabled=' + sendDisabled);
   await check('s6: live user message content shown', userText.includes(text), `text=${JSON.stringify(userText.slice(0, 40))}`);
   await check('s6: shown while turn in flight (live event, not done-refresh)', sendDisabled === true, `sendDisabled=${sendDisabled}`);
 
   // let the turn finish so later scenarios start clean
-  await waitFor(async () => (await page.locator('#composer button').isDisabled()) === false, 40000, 'turn completes');
+  await waitFor(async () => (await turnBusy(page)) === false, 40000, 'turn completes');
 }
 
 // ---- scenario 7: no flicker when a turn finishes ---------------------------
@@ -1000,8 +1069,8 @@ async function scenario7(page) {
   });
   await page.fill('#composer textarea', 'flicker scenario 7');
   await page.locator('#composer button').click();
-  await waitFor(async () => (await page.locator('#composer button').isDisabled()) === true, 10000, 'turn started');
-  await waitFor(async () => (await page.locator('#composer button').isDisabled()) === false, 40000, 'turn completes');
+  await waitFor(async () => (await turnBusy(page)) === true, 10000, 'turn started');
+  await waitFor(async () => (await turnBusy(page)) === false, 40000, 'turn completes');
   await sleep(500);
   const samples = await page.evaluate(() => window.__samples);
   let shrank = null;
@@ -1076,6 +1145,8 @@ async function scenario4(page) {
     await scenario15(page);
     await scenario16(page);
     await scenario3(page);
+    await scenario17(page);
+    await scenario18(page);
     await scenario5(page);
     await scenario6(page);
     await scenario7(page);

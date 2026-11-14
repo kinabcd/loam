@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -74,7 +75,7 @@ func newTestGatewayAgent(t *testing.T, model *fakeModel) *Agent {
 		ContextWindow: 64000,
 		Store:         store,
 		Sessions:      sessions,
-		locks:         newConversationLocks(),
+		shared:        newAgentShared(),
 	}
 }
 
@@ -221,5 +222,142 @@ func TestDispatchInternalMessageUsesTargetAsSessionID(t *testing.T) {
 	// No router entry was created for the internal message.
 	if _, ok := ga.Sessions.Lookup("", sessionID); ok {
 		t.Fatalf("expected no SessionRouter entry for internal message")
+	}
+}
+
+// blockingModel's first stream waits until its context is cancelled; the
+// other calls fail at once.
+type blockingModel struct {
+	started chan struct{}
+	once    sync.Once
+}
+
+func (m *blockingModel) ModelID() string { return "blocking" }
+
+func (m *blockingModel) DoGenerate(ctx context.Context, params provider.GenerateParams) (*provider.GenerateResult, error) {
+	return nil, errors.New("not scripted")
+}
+
+func (m *blockingModel) DoStream(ctx context.Context, params provider.GenerateParams) (*provider.StreamResult, error) {
+	first := false
+	m.once.Do(func() { first = true })
+	if !first {
+		return nil, errors.New("not scripted")
+	}
+	close(m.started)
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+func TestCancelTurn(t *testing.T) {
+	ga := newTestGatewayAgent(t, &fakeModel{})
+	model := &blockingModel{started: make(chan struct{})}
+	ga.Model = model
+
+	if ga.CancelTurn("s1") {
+		t.Fatal("CancelTurn with no turn running = true")
+	}
+	done := make(chan struct{})
+	go func() {
+		ga.Dispatch(context.Background(), InboundMessage{Target: "s1", Content: "hi"})
+		close(done)
+	}()
+	<-model.started
+	if !ga.CancelTurn("s1") {
+		t.Fatal("CancelTurn with a turn running = false")
+	}
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Dispatch did not return after CancelTurn")
+	}
+	if ga.CancelTurn("s1") {
+		t.Fatal("CancelTurn after the turn ended = true")
+	}
+
+	sess, err := ga.Store.Load("s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	last := sess.Messages[len(sess.Messages)-1]
+	if last.Role != provider.RoleAssistant || last.Content[0].Text != agent.InterruptedReply {
+		t.Fatalf("last saved message = %+v, want the interrupted reply", last)
+	}
+}
+
+// replyModel answers each stream with the next reply; the first waits for
+// release.
+type replyModel struct {
+	replies []string
+	started chan struct{}
+	release chan struct{}
+
+	mu    sync.Mutex
+	calls int
+}
+
+func (m *replyModel) ModelID() string { return "replies" }
+
+func (m *replyModel) DoGenerate(ctx context.Context, params provider.GenerateParams) (*provider.GenerateResult, error) {
+	return nil, errors.New("not scripted")
+}
+
+func (m *replyModel) DoStream(ctx context.Context, params provider.GenerateParams) (*provider.StreamResult, error) {
+	m.mu.Lock()
+	n := m.calls
+	m.calls++
+	m.mu.Unlock()
+	if n >= len(m.replies) {
+		return nil, errors.New("not scripted")
+	}
+	if n == 0 {
+		close(m.started)
+		<-m.release
+	}
+	ch := make(chan provider.StreamChunk, 2)
+	ch <- provider.StreamChunk{Type: provider.ChunkText, Text: m.replies[n]}
+	ch <- provider.StreamChunk{Type: provider.ChunkFinish, FinishReason: provider.FinishStop}
+	close(ch)
+	return &provider.StreamResult{Stream: ch}, nil
+}
+
+func TestInsertInputAfterLastStepBecomesNextMessage(t *testing.T) {
+	ga := newTestGatewayAgent(t, &fakeModel{})
+	model := &replyModel{replies: []string{"first", "second"}, started: make(chan struct{}), release: make(chan struct{})}
+	ga.Model = model
+
+	if ga.InsertInput("s1", "too early") {
+		t.Fatal("InsertInput with no turn running = true")
+	}
+	done := make(chan struct{})
+	go func() {
+		ga.Dispatch(context.Background(), InboundMessage{Target: "s1", Content: "hi"})
+		close(done)
+	}()
+	<-model.started
+	if !ga.InsertInput("s1", "later") {
+		t.Fatal("InsertInput with a turn running = false")
+	}
+	close(model.release)
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Dispatch did not return")
+	}
+	if ga.InsertInput("s1", "after") {
+		t.Fatal("InsertInput after the turns ended = true")
+	}
+
+	sess, err := ga.Store.Load("s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, m := range sess.Messages {
+		got = append(got, string(m.Role)+":"+m.Content[0].Text)
+	}
+	want := "user:hi,assistant:first,user:later,assistant:second"
+	if strings.Join(got, ",") != want {
+		t.Fatalf("saved messages = %v, want %s", got, want)
 	}
 }

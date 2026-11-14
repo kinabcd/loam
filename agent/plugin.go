@@ -90,6 +90,10 @@ type Plugin struct {
 	// already been built and cannot be modified.
 	HookAfterToolCall func(ctx Context, step int, result ToolResult)
 
+	// HookInsertInput runs for each user message inserted into the running
+	// turn (see AgentConfig.InsertedInput), after the step's tool results.
+	HookInsertInput func(ctx Context, step int, text string)
+
 	// HookAfterStep runs after each step's round-trip is appended to the
 	// history, including the final no-tool step. The returned slice
 	// REPLACES the history, so it can compact or rewrite it before the next
@@ -223,6 +227,14 @@ func (ps Plugins) AfterToolCall(ctx Context, step int, result ToolResult) {
 	for _, p := range ps {
 		if p.HookAfterToolCall != nil {
 			p.HookAfterToolCall(ctx, step, result)
+		}
+	}
+}
+
+func (ps Plugins) InsertInput(ctx Context, step int, text string) {
+	for _, p := range ps {
+		if p.HookInsertInput != nil {
+			p.HookInsertInput(ctx, step, text)
 		}
 	}
 }

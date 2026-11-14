@@ -165,6 +165,9 @@ func (p *Plugin) newStreamPlugin(ga *gateway.Agent) *agent.Plugin {
 		HookAfterToolCall: func(ctx agent.Context, step int, result agent.ToolResult) {
 			p.hub.finishTurnTool(key(ctx), result.ToolCallID, result.Output, result.IsError)
 		},
+		HookInsertInput: func(ctx agent.Context, step int, text string) {
+			p.hub.addTurnUser(key(ctx), text)
+		},
 		// answer signals the model has finished responding; the browser
 		// stops the typing indicator here.
 		HookAnswer: func(ctx agent.Context, result *agent.TurnResult) {

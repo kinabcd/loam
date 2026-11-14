@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -33,6 +34,10 @@ type Agent struct {
 	ContextWindow   int // > 0 always; defaulted in New
 	MaxOutputTokens int // > 0 always; defaulted in New
 	MaxSteps        int
+
+	// InsertedInput, when set, returns the user messages to insert into the
+	// running turn; see AgentConfig.InsertedInput.
+	InsertedInput func() []string
 }
 
 // AgentConfig is the input to New. All fields are already resolved by the
@@ -46,6 +51,10 @@ type AgentConfig struct {
 	ContextWindow int
 	Plugins       Plugins
 	MaxSteps      int
+	// InsertedInput returns the user messages sent while the turn runs. It
+	// is called once a step's tool results are in, and what it returns is
+	// appended after them and goes out with the next step.
+	InsertedInput func() []string
 }
 
 // New assembles an Agent from cfg, applying defaults for MaxSteps and
@@ -75,8 +84,13 @@ func New(cfg AgentConfig) (*Agent, error) {
 		ContextWindow:   contextWindow,
 		MaxOutputTokens: maxOutput,
 		MaxSteps:        maxSteps,
+		InsertedInput:   cfg.InsertedInput,
 	}, nil
 }
+
+// InterruptedReply ends a turn whose context was cancelled. It stays in the
+// history, so it tells the model why its work stopped.
+const InterruptedReply = "（使用者中斷了這個回合）"
 
 // Process runs one conversational turn: builds the prompt and tool set from
 // all Plugins, appends the user's message, calls the model, appends the
@@ -129,6 +143,10 @@ func (a *Agent) Process(parentCtx context.Context, userInput string, attachments
 				slog.Debug("using tool", "tool", toolCall.Name, "step", step, "input", toolCall.InputString)
 				a.Plugins.BeforeToolCall(ctx, step, tool, toolCall)
 			},
+			insertedInput: a.InsertedInput,
+			onInsertInput: func(step int, text string) {
+				a.Plugins.InsertInput(ctx, step, text)
+			},
 			onAfterToolCall: func(step int, result ToolResult) {
 				slog.Debug("finished tool", "tool", result.ToolName, "step", step, "output", truncateRunes(result.Output, 100))
 				a.Plugins.AfterToolCall(ctx, step, result)
@@ -143,7 +161,13 @@ func (a *Agent) Process(parentCtx context.Context, userInput string, attachments
 				return a.Plugins.AfterStep(ctx, info)
 			},
 		})
-		if err != nil {
+		if errors.Is(parentCtx.Err(), context.Canceled) {
+			// interrupted: the turn ends here with what it has done, and the
+			// rest of it (answering, recording) must not be cancelled too
+			ctx = &agentContext{Context: context.WithoutCancel(parentCtx), agent: a}
+			result = a.finishReply(ctx, req, result, InterruptedReply)
+			runErr = context.Canceled
+		} else if err != nil {
 			// the failure becomes the turn's reply, so plugins treat it like
 			// any other answer (shown, recorded) and the caller still gets
 			// the error

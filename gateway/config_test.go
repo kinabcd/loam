@@ -133,8 +133,8 @@ func TestUpdateAgentConfig(t *testing.T) {
 	if ga.Model.ModelID() != "model-b" || ga.ContextWindow != 2000 || ga.MaxSteps != 0 || ga.LoamPath != newLoam {
 		t.Fatalf("new agent settings: %+v", ga)
 	}
-	if ga.Store == old.Store || ga.locks != old.locks {
-		t.Fatal("want a new store for the new loam path and shared conversation locks")
+	if ga.Store == old.Store || ga.shared != old.shared {
+		t.Fatal("want a new store for the new loam path and shared state")
 	}
 
 	data, err := os.ReadFile(cfg.path)

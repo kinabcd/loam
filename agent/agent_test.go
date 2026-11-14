@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -496,5 +497,79 @@ func TestProcessModelErrorKeepsCompletedSteps(t *testing.T) {
 	last := result.FinalMessages[len(result.FinalMessages)-1]
 	if last.Role != provider.RoleAssistant || len(result.FinalMessages) != 4 {
 		t.Fatalf("FinalMessages = %+v", result.FinalMessages)
+	}
+}
+
+// TestProcessInterrupted checks that cancelling the turn's context ends the
+// turn with the steps done so far and the interrupted reply, and that the
+// answer and after-chat hooks still run with a live context.
+func TestProcessInterrupted(t *testing.T) {
+	model := &scriptedStreamModel{scripts: []streamScript{
+		{toolCalls: []ToolCall{{ID: "call_1", Name: "stop", Input: json.RawMessage(`{}`)}}, finish: provider.FinishToolCalls},
+		{text: "never shown", finish: provider.FinishStop},
+	}}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	stop := NewTool("stop", "cancels the turn", "", func(context.Context, struct{}) (string, error) {
+		cancel()
+		return "stopped", nil
+	})
+	a := newTestAgent(t, model)
+	var afterErr error
+	a.Plugins = Plugins{{
+		Tools:         func() []Tool { return []Tool{stop} },
+		HookAfterChat: func(ctx Context, _ *TurnRequest, _ *TurnResult) { afterErr = ctx.Err() },
+	}}
+
+	result, err := a.Process(ctx, "hello")
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("Process error = %v, want context.Canceled", err)
+	}
+	if len(result.Steps) != 2 || result.Steps[0].ToolResults[0].Output != "stopped" || result.Steps[1].Text != InterruptedReply {
+		t.Fatalf("steps = %+v, want the tool step then the interrupted reply", result.Steps)
+	}
+	if afterErr != nil {
+		t.Fatalf("after-chat context error = %v, want a live context", afterErr)
+	}
+}
+
+// TestProcessInsertedInput checks that user messages sent while the turn
+// runs go out after the step's tool results, are recorded with the turn, and
+// reach HookInsertInput.
+func TestProcessInsertedInput(t *testing.T) {
+	model := &scriptedStreamModel{scripts: []streamScript{
+		{toolCalls: []ToolCall{{ID: "call_1", Name: "echo", Input: json.RawMessage(`{"text":"hi"}`)}}, finish: provider.FinishToolCalls},
+		{text: "done", finish: provider.FinishStop},
+	}}
+	pending := []string{"also check this"}
+	a := newTestAgent(t, model)
+	a.InsertedInput = func() []string {
+		out := pending
+		pending = nil
+		return out
+	}
+	var inserted []string
+	a.Plugins = Plugins{{
+		Tools:           func() []Tool { return []Tool{echoTool()} },
+		HookInsertInput: func(_ Context, step int, text string) { inserted = append(inserted, strconv.Itoa(step)+":"+text) },
+	}}
+
+	result, err := a.Process(context.Background(), "hello")
+	if err != nil {
+		t.Fatalf("Process: %v", err)
+	}
+	if strings.Join(inserted, ",") != "1:also check this" {
+		t.Fatalf("inserted = %v", inserted)
+	}
+	// the second call sees: user, assistant tool call, tool result, inserted user
+	sent := model.seenMessages[1]
+	if n := len(sent); n != 4 || sent[2].Role != provider.RoleTool || sent[3].Role != provider.RoleUser ||
+		sent[3].Content[0].Text != "also check this" {
+		t.Fatalf("second call messages = %+v", sent)
+	}
+	// recorded: assistant tool call, tool result, inserted user, final answer
+	rm := result.ResponseMessages
+	if len(rm) != 4 || rm[2].Role != provider.RoleUser || rm[3].Content[0].Text != "done" {
+		t.Fatalf("ResponseMessages = %+v", rm)
 	}
 }

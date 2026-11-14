@@ -2,7 +2,7 @@
 
 `plugins/webui` 是一個 `gateway.Plugin`，在 `:7381` 提供一個 Web UI：內嵌的前端（Lit＋TypeScript，見 `web/README.md`）＋ REST API ＋ SSE 通知。
 
-畫面分左右兩欄：左邊是 Agent 與 Session 的列表（一行 Agent 跟著多行屬於該 Agent 的 Session）；右邊依選取顯示 Agent 設定（model 選單、max steps、workspace、LoamPath 可修改並儲存回 `gateway.json`，context window 顯示所選 model 的值；建立新 Session 按鈕）或該 Session 的對話紀錄（可發送新訊息、stream 輸出、tool 執行紀錄以標籤顯示，點擊後在右側面板顯示輸入參數與輸出）。
+畫面分左右兩欄：左邊是 Agent 與 Session 的列表（一行 Agent 跟著多行屬於該 Agent 的 Session）；右邊依選取顯示 Agent 設定（model 選單、max steps、workspace、LoamPath 可修改並儲存回 `gateway.json`，context window 顯示所選 model 的值；建立新 Session 按鈕）或該 Session 的對話紀錄（可發送新訊息、回合進行中可按 ⤵（或 Enter）插入訊息、按 ■ 中斷、stream 輸出、tool 執行紀錄以標籤顯示，點擊後在右側面板顯示輸入參數與輸出）。
 
 對話紀錄由 webui 顯示 session plugin 記錄的 pages（`plugins/session`），而非直接顯示 session 內容——原始 session 會壓縮，對話會消失。
 
@@ -23,6 +23,8 @@
 | `PUT` | `/api/agents/{name}/sessions/{id}/summary` | 修改 session 摘要 `{summary}`，回 204；空字串表示讓它在下一輪重新產生 |
 | `DELETE` | `/api/agents/{name}/sessions/{id}` | 刪除 session（歷史、頁面、摘要）；回 204，該 session 正在工作時回 409 |
 | `POST` | `/api/agents/{name}/sessions/{id}/messages` | 發送訊息 `{content}`，走 gateway 內部訊息路徑（空 ChannelName、Target=session ID），立即回 202，結果經 SSE 流回 |
+| `POST` | `/api/agents/{name}/sessions/{id}/insert` | 把訊息 `{content}` 插入該 session 執行中的回合（`Agent.InsertInput`），回 202；沒有回合在執行時回 409 |
+| `POST` | `/api/agents/{name}/sessions/{id}/cancel` | 中斷該 session 執行中的回合（`Agent.CancelTurn`），回 204；沒有回合在執行時回 409 |
 | `GET` | `/api/agents/{name}/files?path=` | 列出 workspace 內的目錄（目錄在前，依名稱排序），`path` 為相對於 workspace 的路徑，空表示根目錄 |
 | `GET` | `/api/agents/{name}/file?path=` | 讀文字檔，回 `{content, version, abs}`；二進位檔回 415，超過 2MB 回 413 |
 | `GET` | `/api/agents/{name}/file/version?path=` | 只回檔案目前的 `{version}`（修改時間與大小），給前端偵測檔案是否被改動 |

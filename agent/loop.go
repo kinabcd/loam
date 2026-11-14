@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"strings"
 
 	"github.com/zendev-sh/goai"
@@ -36,6 +37,11 @@ type loopHooks struct {
 	// onAfterToolCall runs right after each tool finishes, with the full
 	// ToolResult (including Error). Always fired, regardless of onStepDelta.
 	onAfterToolCall func(step int, result ToolResult)
+
+	// insertedInput, when set, returns the user messages to append after a
+	// step's tool results; onInsertInput is told about each of them.
+	insertedInput func() []string
+	onInsertInput func(step int, text string)
 
 	// onAfterStep runs after each step's round-trip is appended to the
 	// history, including the final no-tool step. contextTokens is the step's
@@ -104,6 +110,10 @@ func runToolLoop(
 	}
 
 	for step := 1; step <= maxSteps; step++ {
+		// a cancelled turn stops before another model call
+		if err := ctx.Err(); err != nil {
+			return partial(), err
+		}
 		if hooks.onBeforeStep != nil {
 			msgs = hooks.onBeforeStep(ctx, step, msgs)
 			params.Messages = msgs
@@ -171,6 +181,7 @@ func runToolLoop(
 
 		before := len(msgs)
 		msgs = appendAssistantRoundTrip(msgs, ds.text, ds.reasoning, ds.toolCalls, toolMsgs, ds.content)
+		msgs = insertInput(msgs, step, hooks)
 		delta = append(delta, msgs[before:]...)
 		params.Messages = msgs
 		params.ToolChoice = ""
@@ -185,6 +196,23 @@ func runToolLoop(
 	result.ID = req.ID
 	result.FinalMessages = msgs
 	return result, nil
+}
+
+// insertInput appends the user messages sent while the turn runs.
+func insertInput(msgs Messages, step int, hooks loopHooks) Messages {
+	if hooks.insertedInput == nil {
+		return msgs
+	}
+	for _, text := range hooks.insertedInput() {
+		if err := msgs.AppendUser(text); err != nil {
+			slog.Warn("agent: failed to insert user input", "error", err)
+			continue
+		}
+		if hooks.onInsertInput != nil {
+			hooks.onInsertInput(step, text)
+		}
+	}
+	return msgs
 }
 
 // drainStep consumes one step's chunk stream and accumulates text (ChunkText

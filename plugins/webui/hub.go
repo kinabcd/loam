@@ -160,6 +160,20 @@ func (h *hub) appendTurnText(sessionID string, step int, text string) {
 	}))
 }
 
+// addTurnUser adds a user message inserted into the turn.
+func (h *hub) addTurnUser(sessionID, text string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	ts := h.turns[sessionID]
+	if ts == nil {
+		return
+	}
+	ts.Messages = append(ts.Messages, viewMessage{Role: "user", Text: text})
+	h.publishLocked(sessionID, sessionEvent("delta", map[string]any{
+		"turn": ts.ID, "index": len(ts.Messages) - 1, "role": "user", "text": text,
+	}))
+}
+
 // addTurnTool records a tool call on the turn's step.
 func (h *hub) addTurnTool(sessionID string, step int, tool viewTool) {
 	h.mu.Lock()

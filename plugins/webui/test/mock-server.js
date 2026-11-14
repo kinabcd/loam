@@ -12,6 +12,10 @@ const DELAY_MS = parseInt(process.env.DELAY_MS || '0', 10);
 // provider refusing to run inference.
 const FAIL_STATUS = parseInt(process.env.FAIL_STATUS || '0', 10);
 const REPLY_WORDS = parseInt(process.env.REPLY_WORDS || '0', 10);
+// TOOL_MODE=1 makes a turn's first streamed request answer with a tool call
+// (after 15 x DELAY_MS), and the request after the tool result answer with
+// the user messages that followed that result.
+const TOOL_MODE = process.env.TOOL_MODE === '1';
 // CHUNK_LINES > 0 makes each of the REPLY_WORDS chunks a block of that many
 // markdown list lines, so a single delta adds a lot of height
 const CHUNK_LINES = parseInt(process.env.CHUNK_LINES || '0', 10);
@@ -54,9 +58,32 @@ const server = http.createServer((req, res) => {
         'Cache-Control': 'no-cache',
         Connection: 'keep-alive',
       });
-      const words = CHUNKS || REPLY.split(' ');
-      let i = 0;
       const send = (obj) => res.write('data: ' + JSON.stringify(obj) + '\n\n');
+      let reply = REPLY;
+      if (TOOL_MODE) {
+        const msgs = parsed.messages || [];
+        const lastTool = msgs.map((m) => m.role).lastIndexOf('tool');
+        // the turn starts after the last final answer (no tool calls)
+        const turnStart = msgs.map((m) => m.role === 'assistant' && !(m.tool_calls || []).length).lastIndexOf(true);
+        if (lastTool < turnStart) {
+          setTimeout(() => {
+            send({
+              id: 'cmpl-1',
+              object: 'chat.completion.chunk',
+              choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: 'call_1', type: 'function', function: { name: 'read', arguments: '{"path":"."}' } }] }, finish_reason: null }],
+            });
+            send({ id: 'cmpl-1', object: 'chat.completion.chunk', choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] });
+            res.write('data: [DONE]\n\n');
+            res.end();
+          }, 15 * DELAY_MS);
+          return;
+        }
+        const after = msgs.slice(lastTool + 1).filter((m) => m.role === 'user');
+        const text = (m) => typeof m.content === 'string' ? m.content : (m.content || []).map((p) => p.text || '').join('');
+        reply = after.length ? 'inserted after tool: ' + after.map(text).join(' | ') : 'nothing inserted';
+      }
+      const words = CHUNKS || reply.split(' ');
+      let i = 0;
       const tick = () => {
         if (i < words.length) {
           send({

@@ -97,7 +97,11 @@ gateway 本身不實作 agent plugin；每個 gateway agent 預設掛上的 agen
 | `agents.<name>.loam_path` | 留空則預設 `<workspace>/.loam` |
 | `agents.<name>.max_steps` | 0／不填則用預設值（100） |
 
-`Gateway.UpdateAgentConfig` 可在執行中修改某個 agent 的設定並寫回 `gateway.json`（保留檔案中的其他欄位，但會重新排版）：以新設定建一個新的 `Agent`，停掉舊的（移除它的 Listen callback、結束 `HookAgentStart` 的 ctx、等所有 `HookAgentStop` 跑完）再啟動新的。舊 agent 上正在進行的回合會跑完；新舊 agent 共用每個對話的鎖，`loam_path` 沒變時也共用 Store 與 SessionRouter。plugin 可以在 `HookAgentStart` 與 `HookAgentStop` 之間保存該 `*Agent`；gateway 結束時每個 agent 也會收到 `HookAgentStop`。
+`Agent.InsertInput(sessionID, text)` 把訊息插入該 session 正在執行的回合：在目前這一步的 tool 做完後，接在 tool result 後面跟下一次 model 呼叫一起送出；回合在那之前就結束（最後一步沒有呼叫 tool）時，剩下的訊息在同一把對話鎖內合併成下一則訊息送出；回合被中斷時則捨棄。回傳是否有回合在執行。
+
+`Agent.CancelTurn(sessionID)` 中斷該 session 正在執行的回合（取消傳給 `Process` 的 ctx），回合以已完成的部分加上「（使用者中斷了這個回合）」結束並照常存檔；回傳是否有回合在執行。
+
+`Gateway.UpdateAgentConfig` 可在執行中修改某個 agent 的設定並寫回 `gateway.json`（保留檔案中的其他欄位，但會重新排版）：以新設定建一個新的 `Agent`，停掉舊的（移除它的 Listen callback、結束 `HookAgentStart` 的 ctx、等所有 `HookAgentStop` 跑完）再啟動新的。舊 agent 上正在進行的回合會跑完；新舊 agent 共用每個對話的鎖與執行中回合的登記（所以替換後仍能中斷舊 agent 上的回合），`loam_path` 沒變時也共用 Store 與 SessionRouter。plugin 可以在 `HookAgentStart` 與 `HookAgentStop` 之間保存該 `*Agent`；gateway 結束時每個 agent 也會收到 `HookAgentStop`。
 
 ## 4. 安全性與已知取捨
 

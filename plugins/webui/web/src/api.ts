@@ -154,6 +154,11 @@ export const api = {
   sendMessage: (agent: string, id: string, content: string) =>
     request<void>(sessionURL(agent, id) + "/messages", jsonBody("POST", { content })),
 
+  cancelTurn: (agent: string, id: string) => request<void>(sessionURL(agent, id) + "/cancel", { method: "POST" }),
+
+  insertInput: (agent: string, id: string, content: string) =>
+    request<void>(sessionURL(agent, id) + "/insert", jsonBody("POST", { content })),
+
   history: (agent: string, id: string, before: string) =>
     request<History>(sessionURL(agent, id) + "/history?before=" + enc(before)),
 

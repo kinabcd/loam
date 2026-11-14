@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"path/filepath"
@@ -41,23 +42,33 @@ type Agent struct {
 	// shared with every agent so Dispatch can resolve a channel by name.
 	channelsByName map[string]Channel
 
-	// locks is shared with the agent that replaces this one, so a turn still
-	// running here and a new message to the replacement do not overlap.
-	locks *conversationLocks
+	// shared with the agent that replaces this one, so a turn still running
+	// here and a new message to the replacement do not overlap, and the turn
+	// can still be cancelled
+	shared *agentShared
 
 	// Plugins is the gateway's plugin set, consulted by newAgent to fire
 	// HookSessionAgentBuilt.
 	Plugins Plugins
 }
 
-// conversationLocks serializes the turns of each conversation.
-type conversationLocks struct {
+// agentShared is the state an agent shares with the agents that replace it.
+type agentShared struct {
 	mu    sync.Mutex
-	locks map[string]*sync.Mutex // "<channel>|<target>" -> lock
+	locks map[string]*sync.Mutex  // "<channel>|<target>" -> serializes that conversation
+	turns map[string]*runningTurn // session ID -> its running turn
 }
 
-func newConversationLocks() *conversationLocks {
-	return &conversationLocks{locks: make(map[string]*sync.Mutex)}
+type runningTurn struct {
+	cancel   context.CancelFunc
+	inserted []string // user messages waiting to go into the turn
+}
+
+func newAgentShared() *agentShared {
+	return &agentShared{
+		locks: make(map[string]*sync.Mutex),
+		turns: make(map[string]*runningTurn),
+	}
 }
 
 func NewGatewayAgent(name string, ac GatewayAgentConfig, providers map[string]oneshot.ProviderConfig, plugins Plugins, channelsByName map[string]Channel) (*Agent, error) {
@@ -65,7 +76,7 @@ func NewGatewayAgent(name string, ac GatewayAgentConfig, providers map[string]on
 }
 
 // newGatewayAgent builds an agent that replaces prev (nil for none). It
-// shares prev's conversation locks, and its Store and SessionRouter when the
+// shares prev's agentShared, and its Store and SessionRouter when the
 // loam path is unchanged, so that both can run during the switch.
 func newGatewayAgent(name string, ac GatewayAgentConfig, providers map[string]oneshot.ProviderConfig, plugins Plugins, channelsByName map[string]Channel, prev *Agent) (*Agent, error) {
 	providerCfg := oneshot.Config{Providers: providers}
@@ -80,11 +91,11 @@ func newGatewayAgent(name string, ac GatewayAgentConfig, providers map[string]on
 
 	loamPath := ac.ResolvedLoamPath()
 
-	locks := newConversationLocks()
+	shared := newAgentShared()
 	var store *session.Store
 	var sessions *SessionRouter
 	if prev != nil {
-		locks = prev.locks
+		shared = prev.shared
 		if prev.LoamPath == loamPath {
 			store, sessions = prev.Store, prev.Sessions
 		}
@@ -111,7 +122,7 @@ func newGatewayAgent(name string, ac GatewayAgentConfig, providers map[string]on
 		Sessions:       sessions,
 		Plugins:        plugins,
 		channelsByName: channelsByName,
-		locks:          locks,
+		shared:         shared,
 	}
 	store.SetOnUpdate(func(sessionID string) { ga.Plugins.HookSessionUpdate(ga, sessionID) })
 	return ga, nil
@@ -179,14 +190,76 @@ func (a *Agent) newAgent(sessionID string) (*agent.Agent, error) {
 	return ag, nil
 }
 
+// startTurn registers the session's turn so CancelTurn and InsertInput can
+// reach it.
+func (a *Agent) startTurn(ctx context.Context, sessionID string) (context.Context, *runningTurn) {
+	ctx, cancel := context.WithCancel(ctx)
+	t := &runningTurn{cancel: cancel}
+	a.shared.mu.Lock()
+	a.shared.turns[sessionID] = t
+	a.shared.mu.Unlock()
+	return ctx, t
+}
+
+// takeInserted returns the user messages inserted since the last call.
+func (a *Agent) takeInserted(t *runningTurn) []string {
+	a.shared.mu.Lock()
+	defer a.shared.mu.Unlock()
+	out := t.inserted
+	t.inserted = nil
+	return out
+}
+
+// endTurn unregisters the turn unless messages are still waiting to go in,
+// which it returns instead; with force they are dropped.
+func (a *Agent) endTurn(sessionID string, t *runningTurn, force bool) []string {
+	a.shared.mu.Lock()
+	defer a.shared.mu.Unlock()
+	if out := t.inserted; len(out) > 0 && !force {
+		t.inserted = nil
+		return out
+	}
+	if a.shared.turns[sessionID] == t {
+		delete(a.shared.turns, sessionID)
+	}
+	t.cancel()
+	return nil
+}
+
+// CancelTurn interrupts the session's running turn, which then ends with
+// what it has done so far. It reports whether a turn was running.
+func (a *Agent) CancelTurn(sessionID string) bool {
+	a.shared.mu.Lock()
+	t, ok := a.shared.turns[sessionID]
+	a.shared.mu.Unlock()
+	if ok {
+		t.cancel()
+	}
+	return ok
+}
+
+// InsertInput sends text into the session's running turn: it goes out with
+// the model call that follows the current step's tool results, or as the
+// next message when no such call comes. It reports whether a turn was
+// running.
+func (a *Agent) InsertInput(sessionID, text string) bool {
+	a.shared.mu.Lock()
+	defer a.shared.mu.Unlock()
+	t, ok := a.shared.turns[sessionID]
+	if ok {
+		t.inserted = append(t.inserted, text)
+	}
+	return ok
+}
+
 func (a *Agent) conversationLock(channel, target string) *sync.Mutex {
 	key := channel + "|" + target
-	a.locks.mu.Lock()
-	defer a.locks.mu.Unlock()
-	m, ok := a.locks.locks[key]
+	a.shared.mu.Lock()
+	defer a.shared.mu.Unlock()
+	m, ok := a.shared.locks[key]
 	if !ok {
 		m = &sync.Mutex{}
-		a.locks.locks[key] = m
+		a.shared.locks[key] = m
 	}
 	return m
 }
@@ -228,12 +301,25 @@ func (a *Agent) Dispatch(ctx context.Context, msg InboundMessage) {
 		}
 	}
 
-	ag, err := a.newAgent(sessionID)
-	if err != nil {
-		slog.Warn("gateway: failed to build agent", "agent", a.Name, "error", err)
-		return
+	ctx, turn := a.startTurn(ctx, sessionID)
+	content, attachments := msg.Content, agent.MediaToAttachments(msg.Media)
+	for {
+		ag, err := a.newAgent(sessionID)
+		if err != nil {
+			slog.Warn("gateway: failed to build agent", "agent", a.Name, "error", err)
+			a.endTurn(sessionID, turn, true)
+			return
+		}
+		ag.InsertedInput = func() []string { return a.takeInserted(turn) }
+		a.replyTo(ctx, ag, ch, msg.Target, content, attachments)
+		// messages inserted too late for the turn go out as the next one,
+		// unless the user interrupted it
+		left := a.endTurn(sessionID, turn, ctx.Err() != nil)
+		if len(left) == 0 {
+			return
+		}
+		content, attachments = strings.Join(left, "\n\n"), nil
 	}
-	a.replyTo(ctx, ag, ch, msg.Target, msg.Content, agent.MediaToAttachments(msg.Media))
 }
 
 func (a *Agent) replyTo(ctx context.Context, ag *agent.Agent, ch Channel, target, userInput string, attachments []agent.Attachment) {
@@ -341,8 +427,8 @@ func (a *Agent) replyTo(ctx context.Context, ag *agent.Agent, ch Channel, target
 	ag.Plugins = append(ag.Plugins, replyPlugin)
 
 	_, err := ag.Process(ctx, userInput, attachments...)
-	if err == nil {
-		return // already sent via the answer hook above
+	if err == nil || errors.Is(err, context.Canceled) {
+		return // already sent via the answer hook above (an interrupted turn too)
 	}
 
 	if sent {

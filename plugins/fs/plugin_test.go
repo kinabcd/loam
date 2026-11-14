@@ -311,3 +311,18 @@ func TestToolsResolveRelativePathAgainstWorkingDir(t *testing.T) {
 		t.Fatalf("read = %q, %v", out, err)
 	}
 }
+
+func TestReadToolLineNumbers(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "a.txt")
+	os.WriteFile(path, []byte("a\nb\nc\nd\n"), 0o644)
+
+	out, err := newReadTool("").Execute(context.Background(), []byte(`{"path":"`+path+`","offset":1,"limit":2,"line_numbers":true}`))
+	if err != nil || out != "2\tb\n3\tc\n" {
+		t.Fatalf("read = %q, %v", out, err)
+	}
+	out, err = newReadTool("").Execute(context.Background(), []byte(`{"path":"`+path+`","limit":1}`))
+	if err != nil || out != "a\n" {
+		t.Fatalf("read without line numbers = %q, %v", out, err)
+	}
+}

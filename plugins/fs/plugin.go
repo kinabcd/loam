@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -38,9 +39,10 @@ func isBinaryFile(f *os.File) (bool, error) {
 }
 
 type readInput struct {
-	Path   string `json:"path" jsonschema:"description=Path to the file to read (relative paths are resolved against the working directory)"`
-	Offset int    `json:"offset,omitempty" jsonschema:"description=Number of lines to skip before reading (0 = start from the beginning)"`
-	Limit  int    `json:"limit,omitempty" jsonschema:"description=Maximum number of lines to read"`
+	Path        string `json:"path" jsonschema:"description=Path to the file to read (relative paths are resolved against the working directory)"`
+	Offset      int    `json:"offset,omitempty" jsonschema:"description=Number of lines to skip before reading (0 = start from the beginning)"`
+	Limit       int    `json:"limit,omitempty" jsonschema:"description=Maximum number of lines to read"`
+	LineNumbers bool   `json:"line_numbers,omitempty" jsonschema:"description=Prefix each line with its 1-based line number and a tab"`
 }
 
 const (
@@ -104,6 +106,9 @@ func newReadTool(workingDir string) agent.Tool {
 						cut--
 					}
 					line = fmt.Sprintf("%s...[%d bytes truncated]", line[:cut], len(line)-cut)
+				}
+				if in.LineNumbers {
+					line = strconv.Itoa(lineNum) + "\t" + line
 				}
 				if s.Len()+len(line)+1 > readOutputLimit {
 					fmt.Fprintf(s, "...[output truncated at line %d; use offset=%d to continue reading]\n", lineNum-1, lineNum-1)

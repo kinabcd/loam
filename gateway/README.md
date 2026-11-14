@@ -97,6 +97,8 @@ gateway 本身不實作 agent plugin；每個 gateway agent 預設掛上的 agen
 | `agents.<name>.loam_path` | 留空則預設 `<workspace>/.loam` |
 | `agents.<name>.max_steps` | 0／不填則用預設值（100） |
 
+`Gateway.UpdateAgentConfig` 可在執行中修改某個 agent 的設定並寫回 `gateway.json`（保留檔案中的其他欄位，但會重新排版）：以新設定建一個新的 `Agent`，停掉舊的（移除它的 Listen callback、結束 `HookAgentStart` 的 ctx、等所有 `HookAgentStop` 跑完）再啟動新的。舊 agent 上正在進行的回合會跑完；新舊 agent 共用每個對話的鎖，`loam_path` 沒變時也共用 Store 與 SessionRouter。plugin 可以在 `HookAgentStart` 與 `HookAgentStop` 之間保存該 `*Agent`；gateway 結束時每個 agent 也會收到 `HookAgentStop`。
+
 ## 4. 安全性與已知取捨
 
 - `allowed_chat_ids` 留空＝拒絕所有人（fail-closed）；必須明確設定至少一個 chat ID，這個 channel 才會處理任何訊息。

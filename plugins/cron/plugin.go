@@ -17,16 +17,22 @@ import (
 const defaultInterval = 20 * time.Second
 
 // Plugin is a gateway.Plugin providing per-agent cron scheduling. Each
-// agent's CronStore is loaded lazily on first use.
+// agent's CronStore is loaded lazily on first use, and again after the agent
+// is replaced with a different loam path.
 type Plugin struct {
-	mu     sync.Mutex
-	stores map[string]*CronStore // agent name -> store
+	mu         sync.Mutex
+	stores     map[string]*CronStore            // agent name + loam path -> store
+	schedulers map[*gateway.Agent]chan struct{} // closed when the agent's Scheduler returns
 }
 
 func NewPlugin() *gateway.Plugin {
-	p := &Plugin{stores: make(map[string]*CronStore)}
+	p := &Plugin{
+		stores:     make(map[string]*CronStore),
+		schedulers: make(map[*gateway.Agent]chan struct{}),
+	}
 	return &gateway.Plugin{
 		HookAgentStart:        p.hookAgentStart,
+		HookAgentStop:         p.hookAgentStop,
 		HookSessionAgentBuilt: p.hookSessionAgentBuilt,
 	}
 }
@@ -36,7 +42,8 @@ func NewPlugin() *gateway.Plugin {
 func (p *Plugin) storeFor(ga *gateway.Agent) *CronStore {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	cs, ok := p.stores[ga.Name]
+	key := ga.Name + "\x00" + ga.LoamPath
+	cs, ok := p.stores[key]
 	if !ok {
 		var err error
 		cs, err = NewCronStore(ga.LoamPath)
@@ -44,7 +51,7 @@ func (p *Plugin) storeFor(ga *gateway.Agent) *CronStore {
 			slog.Error("cron: failed to load cron store", "agent", ga.Name, "error", err)
 			return nil
 		}
-		p.stores[ga.Name] = cs
+		p.stores[key] = cs
 	}
 	return cs
 }
@@ -54,7 +61,26 @@ func (p *Plugin) hookAgentStart(ctx context.Context, ga *gateway.Agent) {
 	if cs == nil {
 		return
 	}
-	go NewScheduler(ga, cs, defaultInterval).Run(ctx)
+	done := make(chan struct{})
+	p.mu.Lock()
+	p.schedulers[ga] = done
+	p.mu.Unlock()
+	go func() {
+		defer close(done)
+		NewScheduler(ga, cs, defaultInterval).Run(ctx)
+	}()
+}
+
+// hookAgentStop waits for the agent's Scheduler to return, so that it and
+// the replacement agent's Scheduler never tick together.
+func (p *Plugin) hookAgentStop(ga *gateway.Agent) {
+	p.mu.Lock()
+	done, ok := p.schedulers[ga]
+	delete(p.schedulers, ga)
+	p.mu.Unlock()
+	if ok {
+		<-done
+	}
 }
 
 func (p *Plugin) hookSessionAgentBuilt(ga *gateway.Agent, ag *agent.Agent) {

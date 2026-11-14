@@ -1,10 +1,16 @@
 package gateway
 
 import (
+	"context"
+	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/kinabcd/loam/oneshot"
 )
@@ -94,3 +100,125 @@ func TestGatewayConfigValidateNoChannels(t *testing.T) {
 // sanity check that GatewayConfig.Providers really is the same type as
 // oneshot.Config.Providers.
 var _ map[string]oneshot.ProviderConfig = GatewayConfig{}.Providers
+
+func TestUpdateAgentConfig(t *testing.T) {
+	workspace := t.TempDir()
+	cfg := writeGatewayConfig(t, `{
+  "providers": {"p": {"type": "openai-compat", "base_url": "http://127.0.0.1:0", "models": {
+    "a": {"id": "model-a", "context_window": 1000},
+    "b": {"id": "model-b", "context_window": 2000}
+  }}},
+  "channels": {},
+  "agents": {"x": {"model": "p/a", "workspace": "`+workspace+`", "max_steps": 5, "extra": "keep"}}
+}`)
+	g, err := New(cfg)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	old := g.Agents()[0]
+
+	newLoam := t.TempDir()
+	ac, _ := g.AgentConfig("x")
+	ac.Model = "p/b"
+	ac.MaxSteps = 0
+	ac.LoamPath = newLoam
+	if err := g.UpdateAgentConfig("x", ac); err != nil {
+		t.Fatalf("UpdateAgentConfig: %v", err)
+	}
+
+	ga := g.Agents()[0]
+	if ga == old {
+		t.Fatal("agent was not replaced")
+	}
+	if ga.Model.ModelID() != "model-b" || ga.ContextWindow != 2000 || ga.MaxSteps != 0 || ga.LoamPath != newLoam {
+		t.Fatalf("new agent settings: %+v", ga)
+	}
+	if ga.Store == old.Store || ga.locks != old.locks {
+		t.Fatal("want a new store for the new loam path and shared conversation locks")
+	}
+
+	data, err := os.ReadFile(cfg.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var saved map[string]map[string]map[string]any
+	if err := json.Unmarshal(data, &saved); err != nil {
+		t.Fatalf("saved config is not JSON: %v\n%s", err, data)
+	}
+	x := saved["agents"]["x"]
+	if x["model"] != "p/b" || x["loam_path"] != newLoam || x["extra"] != "keep" {
+		t.Fatalf("saved agent entry: %v", x)
+	}
+	if _, ok := x["max_steps"]; ok {
+		t.Fatalf("max_steps 0 should be omitted: %v", x)
+	}
+	reloaded, err := LoadConfig(cfg.path)
+	if err != nil || reloaded.Agents["x"].Model != "p/b" {
+		t.Fatalf("reload: %v %+v", err, reloaded)
+	}
+
+	ac.Model = "p/missing"
+	if err := g.UpdateAgentConfig("x", ac); err == nil {
+		t.Fatal("unknown model: want error")
+	}
+	if got, _ := g.AgentConfig("x"); got.Model != "p/b" || g.Agents()[0] != ga {
+		t.Fatalf("failed update changed config: %+v", got)
+	}
+
+	// an unchanged loam path keeps the store
+	ac.Model = "p/a"
+	if err := g.UpdateAgentConfig("x", ac); err != nil {
+		t.Fatalf("UpdateAgentConfig: %v", err)
+	}
+	if g.Agents()[0].Store != ga.Store {
+		t.Fatal("store not reused for an unchanged loam path")
+	}
+}
+
+func TestUpdateAgentConfigStopsOldAgentBeforeStartingNew(t *testing.T) {
+	workspace := t.TempDir()
+	cfg := writeGatewayConfig(t, `{
+  "providers": {"p": {"type": "openai-compat", "base_url": "http://127.0.0.1:0", "models": {"a": {"id": "a"}}}},
+  "agents": {"x": {"model": "p/a", "workspace": "`+workspace+`"}}
+}`)
+	var mu sync.Mutex
+	var events []string
+	record := func(ev string, ga *Agent) {
+		mu.Lock()
+		events = append(events, fmt.Sprintf("%s %d", ev, ga.MaxSteps))
+		mu.Unlock()
+	}
+	g, err := New(cfg, &Plugin{
+		HookAgentStart: func(ctx context.Context, ga *Agent) { record("start", ga) },
+		HookAgentStop:  func(ga *Agent) { record("stop", ga) },
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- g.Run(ctx) }()
+	waitFor(t, time.Second, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(events) == 1
+	})
+
+	ac, _ := g.AgentConfig("x")
+	ac.MaxSteps = 9
+	if err := g.UpdateAgentConfig("x", ac); err != nil {
+		t.Fatalf("UpdateAgentConfig: %v", err)
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	want := []string{"start 0", "stop 0", "start 9", "stop 9"}
+	if !slices.Equal(events, want) {
+		t.Fatalf("events = %v, want %v", events, want)
+	}
+}

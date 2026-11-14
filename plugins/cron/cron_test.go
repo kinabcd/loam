@@ -287,3 +287,22 @@ func TestNewCronAddTool(t *testing.T) {
 		t.Fatal("expected error when no channel context is available")
 	}
 }
+
+func TestHookAgentStopWaitsForScheduler(t *testing.T) {
+	p := &Plugin{stores: make(map[string]*CronStore), schedulers: make(map[*gateway.Agent]chan struct{})}
+	ga := &gateway.Agent{Name: "a", LoamPath: t.TempDir()}
+	ctx, cancel := context.WithCancel(context.Background())
+	p.hookAgentStart(ctx, ga)
+	done := p.schedulers[ga]
+
+	cancel()
+	p.hookAgentStop(ga)
+	select {
+	case <-done:
+	default:
+		t.Fatal("hookAgentStop returned before the Scheduler stopped")
+	}
+	if _, ok := p.schedulers[ga]; ok {
+		t.Fatal("scheduler entry not removed")
+	}
+}

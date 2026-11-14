@@ -2,7 +2,7 @@
 
 `plugins/webui` 是一個 `gateway.Plugin`，在 `:7381` 提供一個 Web UI：內嵌的靜態頁面（Alpine.js，不使用 CDN）＋ REST API ＋ SSE 通知。
 
-畫面分左右兩欄：左邊是 Agent 與 Session 的列表（一行 Agent 跟著多行屬於該 Agent 的 Session）；右邊依選取顯示 Agent 基本資訊（model、context window、建立新 Session 按鈕）或該 Session 的對話紀錄（可發送新訊息、stream 輸出、tool 執行紀錄以標籤顯示，點擊後在右側面板顯示輸入參數與輸出）。
+畫面分左右兩欄：左邊是 Agent 與 Session 的列表（一行 Agent 跟著多行屬於該 Agent 的 Session）；右邊依選取顯示 Agent 設定（model 選單、max steps、workspace、LoamPath 可修改並儲存回 `gateway.json`，context window 顯示所選 model 的值；建立新 Session 按鈕）或該 Session 的對話紀錄（可發送新訊息、stream 輸出、tool 執行紀錄以標籤顯示，點擊後在右側面板顯示輸入參數與輸出）。
 
 對話紀錄由 webui 顯示 session plugin 記錄的 pages（`plugins/session`），而非直接顯示 session 內容——原始 session 會壓縮，對話會消失。
 
@@ -16,7 +16,8 @@
 
 | Method | Path | 說明 |
 |---|---|---|
-| `GET` | `/api/agents/{name}` | 單一 agent 的資訊（model、context_window、max_steps、workspace） |
+| `GET` | `/api/agents/{name}` | 單一 agent 的資訊：執行中的設定、`config`（`gateway.json` 中的設定）、`models`（可選的 model）、預設值 |
+| `PUT` | `/api/agents/{name}/config` | 修改 agent 設定 `{model, max_steps, workspace, loam_path}`（數字 0、字串空表示預設）並寫回 `gateway.json`，回傳更新後的資訊；設定無效回 400；agent 會以新設定重建（見 `gateway/README.md`） |
 | `GET` | `/api/agents/{name}/sessions/{id}/history` | 對話紀錄，游標分頁（見下） |
 | `POST` | `/api/agents/{name}/sessions` | 建立新 session，回傳 `{id}` |
 | `PUT` | `/api/agents/{name}/sessions/{id}/summary` | 修改 session 摘要 `{summary}`，回 204；空字串表示讓它在下一輪重新產生 |

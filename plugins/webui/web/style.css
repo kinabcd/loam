@@ -143,7 +143,21 @@ body {
 .agent-info h2 { margin: 0 0 16px; }
 .agent-info table { border-collapse: collapse; }
 .agent-info td { padding: 6px 18px 6px 0; vertical-align: top; }
-.agent-info td:first-child { color: var(--muted); white-space: nowrap; }
+.agent-info td:first-child { color: var(--muted); white-space: nowrap; vertical-align: middle; }
+.agent-config input, .agent-config select {
+  width: 360px;
+  max-width: 100%;
+  background: var(--bg3);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 5px 8px;
+  font: inherit;
+}
+.agent-config input::placeholder { color: var(--muted); opacity: .7; }
+.config-error { color: var(--error); margin-top: 10px; }
+.btn.secondary { background: var(--bg3); color: var(--text); margin-left: 8px; }
+.agent-config + .btn { margin-top: 24px; display: block; }
 .btn {
   background: var(--accent);
   border: none;

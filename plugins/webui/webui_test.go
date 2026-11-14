@@ -97,6 +97,18 @@ func newTestServer(t *testing.T) (*server, *gateway.Agent) {
 			"test-agent": {Channels: []string{"c"}, Model: "p/m", Workspace: workspace, MaxSteps: 8},
 		},
 	}
+	// load the config from a file so that config changes can be saved
+	data, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfgPath := filepath.Join(t.TempDir(), "gateway.json")
+	if err := os.WriteFile(cfgPath, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if cfg, err = gateway.LoadConfig(cfgPath); err != nil {
+		t.Fatal(err)
+	}
 	g, err := gateway.New(cfg, &gateway.Plugin{ChannelProviders: func() []gateway.ChannelProvider {
 		return []gateway.ChannelProvider{noopChannelProvider{}}
 	}})
@@ -556,6 +568,39 @@ func TestHandleAgent(t *testing.T) {
 	s.handler().ServeHTTP(res, httptest.NewRequest(http.MethodGet, "/api/agents/nope", nil))
 	if res.Code != http.StatusNotFound {
 		t.Fatalf("unknown agent: got %d, want 404", res.Code)
+	}
+}
+
+func TestHandleSetAgentConfig(t *testing.T) {
+	s, ga := newTestServer(t)
+	put := func(body string) *httptest.ResponseRecorder {
+		res := httptest.NewRecorder()
+		s.handler().ServeHTTP(res, httptest.NewRequest(http.MethodPut, "/api/agents/test-agent/config", strings.NewReader(body)))
+		return res
+	}
+
+	loamPath := t.TempDir()
+	res := put(`{"model":"p/m","max_steps":3,"workspace":"` + ga.Workspace + `","loam_path":"` + loamPath + `"}`)
+	if res.Code != http.StatusOK {
+		t.Fatalf("got %d: %s", res.Code, res.Body.String())
+	}
+	var out agentInfo
+	if err := json.Unmarshal(res.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.MaxSteps != 3 || out.LoamPath != loamPath || out.Config.LoamPath != loamPath {
+		t.Fatalf("got %+v", out)
+	}
+	if len(out.Models) != 1 || out.Models[0].Selector != "p/m" {
+		t.Fatalf("models: %+v", out.Models)
+	}
+
+	if now := s.gw.Agents()[0]; now == ga || now.LoamPath != loamPath {
+		t.Fatalf("agent not replaced: %+v", now)
+	}
+
+	if res := put(`{"model":"p/nope","workspace":"/w"}`); res.Code != http.StatusBadRequest {
+		t.Fatalf("unknown model: got %d, want 400", res.Code)
 	}
 }
 

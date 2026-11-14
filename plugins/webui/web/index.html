@@ -81,12 +81,28 @@
     <!-- agent info -->
     <div class="agent-info" x-show="$store.nav.agent && !$store.nav.session" x-cloak>
       <h2>🤖 <span x-text="$store.nav.agent"></span></h2>
-      <table>
-        <tr><td>Model</td><td x-text="agentInfo.model || '…'"></td></tr>
-        <tr><td>Context window</td><td x-text="agentInfo.context_window || '…'"></td></tr>
-        <tr><td>Max steps</td><td x-text="agentInfo.max_steps || '…'"></td></tr>
-        <tr><td>Workspace</td><td x-text="agentInfo.workspace || '…'"></td></tr>
-      </table>
+      <form class="agent-config" @submit.prevent="saveConfig()">
+        <table>
+          <tr><td>Model</td><td>
+            <select x-model="form.model">
+              <template x-for="m in (agentInfo.models || [])" :key="m.selector">
+                <option :value="m.selector" x-text="m.selector" :selected="m.selector === form.model"></option>
+              </template>
+            </select>
+          </td></tr>
+          <tr><td>Context window</td><td x-text="modelContextWindow()"></td></tr>
+          <tr><td>Max steps</td><td>
+            <input type="number" min="0" x-model="form.max_steps" :placeholder="agentInfo.default_max_steps">
+          </td></tr>
+          <tr><td>Workspace</td><td><input x-model="form.workspace"></td></tr>
+          <tr><td>LoamPath</td><td>
+            <input x-model="form.loam_path" :placeholder="form.workspace ? form.workspace.replace(/\/+$/, '') + '/.loam' : ''">
+          </td></tr>
+        </table>
+        <div class="config-error" x-show="configError" x-text="configError"></div>
+        <button class="btn" type="submit" :disabled="!configDirty() || savingConfig">儲存</button>
+        <button class="btn secondary" type="button" x-show="configDirty()" @click="resetConfig()">取消</button>
+      </form>
       <button class="btn" @click="$store.nav.newSession($store.nav.agent)">＋ 建立新 Session</button>
     </div>
 

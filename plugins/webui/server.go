@@ -2,6 +2,7 @@ package webui
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -53,6 +54,7 @@ func (p *Plugin) newServer(g *gateway.Gateway) *server {
 func (s *server) handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/agents/{name}", s.handleAgent)
+	mux.HandleFunc("PUT /api/agents/{name}/config", s.handleSetAgentConfig)
 	mux.HandleFunc("GET /api/agents/{name}/sessions/{id}/history", s.handleHistory)
 	mux.HandleFunc("POST /api/agents/{name}/sessions", s.handleCreateSession)
 	mux.HandleFunc("POST /api/agents/{name}/sessions/{id}/messages", s.handleSendMessage)
@@ -145,6 +147,51 @@ func (s *server) agentsView() []agentView {
 	return out
 }
 
+// agentConfigView is the editable part of an agent's config; zero values
+// mean the default.
+type agentConfigView struct {
+	Model     string `json:"model"`
+	MaxSteps  int    `json:"max_steps"`
+	Workspace string `json:"workspace"`
+	LoamPath  string `json:"loam_path"`
+}
+
+// agentInfo is one agent's running settings plus its saved config.
+type agentInfo struct {
+	Name          string                `json:"name"`
+	Model         string                `json:"model"`
+	ContextWindow int                   `json:"context_window"`
+	MaxSteps      int                   `json:"max_steps"`
+	Workspace     string                `json:"workspace"`
+	LoamPath      string                `json:"loam_path"`
+	Config        agentConfigView       `json:"config"`
+	Models        []gateway.ModelOption `json:"models"`
+	// defaults applied when the config leaves a value unset
+	DefaultContextWindow int `json:"default_context_window"`
+	DefaultMaxSteps      int `json:"default_max_steps"`
+}
+
+func (s *server) agentInfo(ga *gateway.Agent) agentInfo {
+	ac, _ := s.gw.AgentConfig(ga.Name)
+	return agentInfo{
+		Name:          ga.Name,
+		Model:         ga.Model.ModelID(),
+		ContextWindow: cmp.Or(ga.ContextWindow, agent.DefaultContextWindow),
+		MaxSteps:      cmp.Or(ga.MaxSteps, agent.DefaultMaxSteps),
+		Workspace:     ga.Workspace,
+		LoamPath:      ga.LoamPath,
+		Config: agentConfigView{
+			Model:     ac.Model,
+			MaxSteps:  ac.MaxSteps,
+			Workspace: ac.Workspace,
+			LoamPath:  ac.LoamPath,
+		},
+		Models:               s.gw.Models(),
+		DefaultContextWindow: agent.DefaultContextWindow,
+		DefaultMaxSteps:      agent.DefaultMaxSteps,
+	}
+}
+
 // handleAgent returns one agent's info.
 func (s *server) handleAgent(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
@@ -153,13 +200,37 @@ func (s *server) handleAgent(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "agent not found: "+name)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"name":           ga.Name,
-		"model":          ga.Model.ModelID(),
-		"context_window": ga.ContextWindow,
-		"max_steps":      ga.MaxSteps,
-		"workspace":      ga.Workspace,
-	})
+	writeJSON(w, http.StatusOK, s.agentInfo(ga))
+}
+
+// handleSetAgentConfig saves the agent's config and returns its updated info.
+func (s *server) handleSetAgentConfig(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	if _, ok := s.agentByName(name); !ok {
+		writeError(w, http.StatusNotFound, "agent not found: "+name)
+		return
+	}
+	var body agentConfigView
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid body: "+err.Error())
+		return
+	}
+	ac, _ := s.gw.AgentConfig(name)
+	ac.Model = body.Model
+	ac.MaxSteps = body.MaxSteps
+	ac.Workspace = body.Workspace
+	ac.LoamPath = body.LoamPath
+	if err := s.gw.UpdateAgentConfig(name, ac); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	// the agent was replaced by one built from the new config
+	ga, ok := s.agentByName(name)
+	if !ok {
+		writeError(w, http.StatusNotFound, "agent not found: "+name)
+		return
+	}
+	writeJSON(w, http.StatusOK, s.agentInfo(ga))
 }
 
 // historyPage is one page of conversation history in the shape the frontend

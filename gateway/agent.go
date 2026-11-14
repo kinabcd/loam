@@ -41,15 +41,33 @@ type Agent struct {
 	// shared with every agent so Dispatch can resolve a channel by name.
 	channelsByName map[string]Channel
 
-	locksMu sync.Mutex
-	locks   map[string]*sync.Mutex // "<channel>|<target>" -> serializes that conversation
+	// locks is shared with the agent that replaces this one, so a turn still
+	// running here and a new message to the replacement do not overlap.
+	locks *conversationLocks
 
 	// Plugins is the gateway's plugin set, consulted by newAgent to fire
 	// HookSessionAgentBuilt.
 	Plugins Plugins
 }
 
+// conversationLocks serializes the turns of each conversation.
+type conversationLocks struct {
+	mu    sync.Mutex
+	locks map[string]*sync.Mutex // "<channel>|<target>" -> lock
+}
+
+func newConversationLocks() *conversationLocks {
+	return &conversationLocks{locks: make(map[string]*sync.Mutex)}
+}
+
 func NewGatewayAgent(name string, ac GatewayAgentConfig, providers map[string]oneshot.ProviderConfig, plugins Plugins, channelsByName map[string]Channel) (*Agent, error) {
+	return newGatewayAgent(name, ac, providers, plugins, channelsByName, nil)
+}
+
+// newGatewayAgent builds an agent that replaces prev (nil for none). It
+// shares prev's conversation locks, and its Store and SessionRouter when the
+// loam path is unchanged, so that both can run during the switch.
+func newGatewayAgent(name string, ac GatewayAgentConfig, providers map[string]oneshot.ProviderConfig, plugins Plugins, channelsByName map[string]Channel, prev *Agent) (*Agent, error) {
 	providerCfg := oneshot.Config{Providers: providers}
 	p, m, err := providerCfg.Resolve(ac.Model)
 	if err != nil {
@@ -60,18 +78,24 @@ func NewGatewayAgent(name string, ac GatewayAgentConfig, providers map[string]on
 		return nil, err
 	}
 
-	loamPath := ac.LoamPath
-	if loamPath == "" {
-		loamPath = filepath.Join(ac.Workspace, ".loam")
-	}
+	loamPath := ac.ResolvedLoamPath()
 
-	store, err := session.NewStore(filepath.Join(loamPath, "sessions"))
-	if err != nil {
-		return nil, err
+	locks := newConversationLocks()
+	var store *session.Store
+	var sessions *SessionRouter
+	if prev != nil {
+		locks = prev.locks
+		if prev.LoamPath == loamPath {
+			store, sessions = prev.Store, prev.Sessions
+		}
 	}
-	sessions, err := NewSessionRouter(loamPath)
-	if err != nil {
-		return nil, err
+	if store == nil {
+		if store, err = session.NewStore(filepath.Join(loamPath, "sessions")); err != nil {
+			return nil, err
+		}
+		if sessions, err = NewSessionRouter(loamPath); err != nil {
+			return nil, err
+		}
 	}
 
 	ga := &Agent{
@@ -87,7 +111,7 @@ func NewGatewayAgent(name string, ac GatewayAgentConfig, providers map[string]on
 		Sessions:       sessions,
 		Plugins:        plugins,
 		channelsByName: channelsByName,
-		locks:          make(map[string]*sync.Mutex),
+		locks:          locks,
 	}
 	store.SetOnUpdate(func(sessionID string) { ga.Plugins.HookSessionUpdate(ga, sessionID) })
 	return ga, nil
@@ -97,12 +121,14 @@ func NewGatewayAgent(name string, ac GatewayAgentConfig, providers map[string]on
 // to, publishes its slash commands to channels that support it
 // (CommandRegistrar), then fires the plugins' HookAgentStart (e.g. the cron
 // Scheduler). Each Listen call registers one callback that is removed when
-// ctx is done (see the Channel.Listen contract).
+// ctx is done (see the Channel.Listen contract); a turn already running then
+// still finishes. The Gateway fires HookAgentStop after ctx is done.
 func (a *Agent) Start(ctx context.Context) error {
 	var cmds []agent.Command = a.Commands()
+	turnCtx := context.WithoutCancel(ctx)
 	for _, chName := range a.Channels {
 		ch := a.channelsByName[chName]
-		if err := ch.Listen(ctx, func(msg InboundMessage) { a.Dispatch(ctx, msg) }); err != nil {
+		if err := ch.Listen(ctx, func(msg InboundMessage) { a.Dispatch(turnCtx, msg) }); err != nil {
 			return fmt.Errorf("channel %q: %w", chName, err)
 		}
 		if reg, ok := ch.(CommandRegistrar); ok {
@@ -155,12 +181,12 @@ func (a *Agent) newAgent(sessionID string) (*agent.Agent, error) {
 
 func (a *Agent) conversationLock(channel, target string) *sync.Mutex {
 	key := channel + "|" + target
-	a.locksMu.Lock()
-	defer a.locksMu.Unlock()
-	m, ok := a.locks[key]
+	a.locks.mu.Lock()
+	defer a.locks.mu.Unlock()
+	m, ok := a.locks.locks[key]
 	if !ok {
 		m = &sync.Mutex{}
-		a.locks[key] = m
+		a.locks.locks[key] = m
 	}
 	return m
 }

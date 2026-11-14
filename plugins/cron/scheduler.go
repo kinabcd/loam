@@ -68,7 +68,9 @@ func (s *Scheduler) fire(ctx context.Context, job Job) {
 	if !ok {
 		slog.Warn("cron: job's binding is no longer valid, skipping", "agent", s.agent.Name, "job", job.ID, "channel", job.Channel, "target", job.Target)
 	} else {
-		s.agent.Dispatch(ctx, gateway.InboundMessage{
+		// the turn runs on its own so that stopping the Scheduler neither
+		// waits for it nor cancels it
+		go s.agent.Dispatch(context.WithoutCancel(ctx), gateway.InboundMessage{
 			ChannelName: channel,
 			Target:      target,
 			Content:     job.Prompt,

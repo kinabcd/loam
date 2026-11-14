@@ -74,7 +74,7 @@ func newTestGatewayAgent(t *testing.T, model *fakeModel) *Agent {
 		ContextWindow: 64000,
 		Store:         store,
 		Sessions:      sessions,
-		locks:         make(map[string]*sync.Mutex),
+		locks:         newConversationLocks(),
 	}
 }
 

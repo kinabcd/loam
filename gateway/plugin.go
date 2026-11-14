@@ -34,6 +34,14 @@ type Plugin struct {
 	// Scheduler).
 	HookAgentStart func(ctx context.Context, ga *Agent)
 
+	// HookAgentStop runs once for every started agent, after its Listen
+	// callbacks are removed and the ctx given to HookAgentStart is done: when
+	// the agent is replaced by one with new config, or the gateway stops.
+	// Plugins release what they keep for ga here; the replacement starts only
+	// after every HookAgentStop returns. Turns already running on ga may
+	// still be finishing.
+	HookAgentStop func(ga *Agent)
+
 	// HookInboundMessage runs for every inbound message, in Agent.Dispatch,
 	// after the conversation lock is taken and before the message reaches the
 	// agent. A plugin may mutate *msg in place.
@@ -77,6 +85,14 @@ func (ps Plugins) HookAgentStart(ctx context.Context, ga *Agent) {
 	for _, p := range ps {
 		if p.HookAgentStart != nil {
 			p.HookAgentStart(ctx, ga)
+		}
+	}
+}
+
+func (ps Plugins) HookAgentStop(ga *Agent) {
+	for _, p := range ps {
+		if p.HookAgentStop != nil {
+			p.HookAgentStop(ga)
 		}
 	}
 }

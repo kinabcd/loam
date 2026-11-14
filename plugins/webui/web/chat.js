@@ -12,6 +12,10 @@ export function chat() {
   return {
     renderMarkdown,
     agentInfo: {},
+    // the agent config being edited; an empty max_steps means the default
+    form: {},
+    savingConfig: false,
+    configError: '',
     messages: [],
     hasMore: false,
     oldestPage: null,
@@ -77,8 +81,14 @@ export function chat() {
       if (!session) {
         this.listenSession(null);
         if (!agent) return;
+        this.agentInfo = {};
+        this.configError = '';
         const res = await fetch('/api/agents/' + encodeURIComponent(agent));
-        this.agentInfo = await res.json();
+        const info = await res.json();
+        // the selection may have changed while fetching
+        if (Alpine.store('nav').agent !== agent || Alpine.store('nav').session) return;
+        this.agentInfo = info;
+        this.resetConfig();
         return;
       }
       this.input = '';
@@ -92,6 +102,65 @@ export function chat() {
       this.scrollOnHistory = true;
       this.stick = true;
       this.$nextTick(() => this.scrollToBottom(true));
+    },
+
+    resetConfig() {
+      const c = this.agentInfo.config || {};
+      this.form = {
+        model: c.model || '',
+        max_steps: c.max_steps ? String(c.max_steps) : '',
+        workspace: c.workspace || '',
+        loam_path: c.loam_path || '',
+      };
+      this.configError = '';
+    },
+
+    // the form in the shape the config API takes
+    configBody() {
+      return {
+        model: this.form.model,
+        max_steps: Number(this.form.max_steps) || 0,
+        workspace: this.form.workspace.trim(),
+        loam_path: this.form.loam_path.trim(),
+      };
+    },
+
+    configDirty() {
+      const c = this.agentInfo.config;
+      if (!c) return false;
+      const b = this.configBody();
+      return Object.keys(b).some(k => b[k] !== (c[k] || (typeof b[k] === 'number' ? 0 : '')));
+    },
+
+    // the selected model's context window
+    modelContextWindow() {
+      const m = (this.agentInfo.models || []).find(m => m.selector === this.form.model);
+      return (m && m.context_window) || this.agentInfo.default_context_window || '';
+    },
+
+    async saveConfig() {
+      const agent = this.agentInfo.name;
+      this.savingConfig = true;
+      this.configError = '';
+      try {
+        const res = await fetch('/api/agents/' + encodeURIComponent(agent) + '/config', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(this.configBody()),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          this.configError = data.error || ('儲存失敗（' + res.status + '）');
+          return;
+        }
+        if (this.agentInfo.name !== agent) return;
+        this.agentInfo = data;
+        this.resetConfig();
+      } catch (e) {
+        this.configError = '儲存失敗：' + e.message;
+      } finally {
+        this.savingConfig = false;
+      }
     },
 
     historyURL(agent, id, before) {

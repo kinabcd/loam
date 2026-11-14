@@ -3,9 +3,10 @@
 `plugins/cron` 是一個 `gateway.Plugin`，為每個 gateway agent 提供定時任務（cron）功能。它透過 gateway 的三個 hook 掛進生命週期：
 
 - `HookAgentStart`：agent 啟動時建立該 agent 專屬的 `Scheduler`（背景 goroutine，定時檢查到期的 job）。
+- `HookAgentStop`：等該 agent 的 `Scheduler` 結束（agent 因設定修改被替換時，新舊 Scheduler 不會同時 tick）。
 - `HookSessionAgentBuilt`：把 `cron_add`／`cron_delete`／`cron_list` 三個工具與 `/cron` 指令（`agent.Plugin.Commands`）注入到每次新建的 agent 裡。
 
-每個 agent 的 cron 工作獨立存放於 `<loam_path>/cron.json`，互不干擾。
+每個 agent 的 cron 工作獨立存放於 `<loam_path>/cron.json`，互不干擾。`CronStore` 依 agent 名稱與 loam path 快取，agent 被替換時若 loam path 沒變就沿用同一個，讓舊 agent 還在跑的回合與新 agent 不會各自寫同一個檔案。
 
 ## 1. `cron.json` 格式
 
@@ -39,7 +40,7 @@
 2. **定時 tick**（預設 20 秒）：遍歷所有 job，若 `NextRunAt <= now` 就觸發。
 3. **觸發（`fire`）**：
    - 先解析 job 的綁定：內部 job（空 channel）直接以 target 當 session ID；一般 job 則檢查 (channel, target) 是否還在 session 對應表裡（`agent.Sessions.Lookup`），若已不在（例如使用者刪了 session）就跳過並記 log。
-   - 解析成功後，呼叫 `agent.Dispatch(ctx, gateway.InboundMessage{ChannelName, Target, Content: job.Prompt})`——跟使用者手動發訊息走完全相同的路徑（含 conversation lock、`replyTo` 等）。
+   - 解析成功後，在另一個 goroutine 呼叫 `agent.Dispatch(ctx, gateway.InboundMessage{ChannelName, Target, Content: job.Prompt})`——跟使用者手動發訊息走完全相同的路徑（含 conversation lock、`replyTo` 等）。Scheduler 不等回合結束；Scheduler 停止時回合也不會被取消。
    - 更新 `LastRunAt = now`、重算 `NextRunAt`，寫回 store。
 
 ## 3. Agent 工具
@@ -70,6 +71,6 @@
 plugins/cron/
   store.go      // CronStore：讀寫 <loam_path>/cron.json（Add/Delete/List/Update/RecomputeAll）
   scheduler.go  // Scheduler：定時 tick、fire（透過 gateway.Agent.Dispatch 送出）
-  plugin.go     // gateway.Plugin：HookAgentStart / HookSessionAgentBuilt + /cron 指令解析 + agent 工具
+  plugin.go     // gateway.Plugin：HookAgentStart / HookAgentStop / HookSessionAgentBuilt + /cron 指令解析 + agent 工具
   cron_test.go  // 測試
 ```

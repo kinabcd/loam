@@ -1,6 +1,6 @@
 # Web UI Plugin
 
-`plugins/webui` 是一個 `gateway.Plugin`，在 `:7381` 提供一個 Web UI：內嵌的靜態頁面（Alpine.js，不使用 CDN）＋ REST API ＋ SSE 通知。
+`plugins/webui` 是一個 `gateway.Plugin`，在 `:7381` 提供一個 Web UI：內嵌的前端（Lit＋TypeScript，見 `web/README.md`）＋ REST API ＋ SSE 通知。
 
 畫面分左右兩欄：左邊是 Agent 與 Session 的列表（一行 Agent 跟著多行屬於該 Agent 的 Session）；右邊依選取顯示 Agent 設定（model 選單、max steps、workspace、LoamPath 可修改並儲存回 `gateway.json`，context window 顯示所選 model 的值；建立新 Session 按鈕）或該 Session 的對話紀錄（可發送新訊息、stream 輸出、tool 執行紀錄以標籤顯示，點擊後在右側面板顯示輸入參數與輸出）。
 
@@ -93,10 +93,12 @@
 
 ## 5. 前端結構
 
-每個區塊（側邊欄、檔案列表、對話區、編輯器）是各自獨立的 Alpine 元件，彼此不直接呼叫對方的方法，只透過兩種方式溝通：
+前端在 `web/`，建置方式與第三方套件見 `web/README.md`。
 
-- 共用的 store（`stores.js`）：每個 store 有一個寫入者，其他區塊只讀取或呼叫它的方法。例如側邊欄改變 `nav`，對話區監看 `nav.key` 來切換 session；編輯器把選取的行號寫進 `attach`，對話區送訊息時取用。
-- 事件（`bus.js`）：用於「請求另一個區塊做事」，例如檔案列表發出 `file:open`，由編輯器接手。
+每個區塊（側邊欄、檔案列表、agent 設定、對話區、編輯器、tool 面板）是各自獨立的 Lit 元件（`web/src/components/`），彼此不直接呼叫對方的方法，只透過兩種方式溝通：
+
+- 共用的 store（`web/src/store.ts`）：每個 store 有一個寫入者，其他區塊只讀取或呼叫它的方法；元件以 `StoreController` 在 store 變動時重繪。例如側邊欄改變 `nav`，對話區監看 `nav.key` 來切換 session；編輯器把選取的行號寫進 `attach`，對話區送訊息時取用。
+- 事件（`store.ts` 的 `emit`／`on`）：用於「請求另一個區塊做事」，例如檔案列表發出 `file:open`，由編輯器接手。
 
 右側面板由 `panel` store 協調：開啟前先 `request`，已開著的面板可用 guard 拒絕（編輯器有未存檔修改時會詢問使用者）。
 
@@ -107,34 +109,9 @@ plugins/webui/
   plugin.go     // gateway.Plugin：SSE hub、HookGatewayStart、HookSessionAgentBuilt、HookSessionUpdate、stream agent plugin
   server.go     // REST + SSE handlers、renderMessages
   files.go      // workspace 檔案 API（列目錄、讀寫文字檔）
-  embed.go      // go:embed web/*
-  web/
-    index.html  // 頁面結構（Alpine.js）
-    style.css   // 樣式
-    app.js      // 組裝：註冊 store 與元件、啟動 Alpine、連上 SSE
-    stores.js   // 區塊間共用的狀態：nav（目前的 agent/session）、browse、openFile、attach、conn
-    panel.js    // 右側面板（tool 詳細、編輯器）同一時間只開一個，共用可拖曳的寬度
-    tools.js    // tool 詳細面板的狀態與呈現
-    sidebar.js  // 左側的 agent / session 列表
-    filebrowser.js // 左側的 workspace 檔案列表
-    chat.js     // 對話區：history、進行中的 turn、輸入框、捲動
-    editor.js   // 右側的文字編輯器
-    markdown.js // Markdown 轉 HTML（marked + DOMPurify）
-    bus.js      // 區塊間的請求事件（例如檔案列表要求編輯器開檔）
-    stream.js   // 整個頁面共用的 SseClient 實例
-    sse.js      // SseClient（ES module）：單一多工 SSE 連線，斷線自動重連
-    alpine.esm.js // 內嵌的 Alpine.js（ES module，不使用 CDN）
-    marked.esm.js // 內嵌的 marked（Markdown 解析，ES module）
-    purify.es.js  // 內嵌的 DOMPurify（HTML 消毒，ES module）
+  embed.go      // 以 web/dist 提供靜態檔案
+  web/          // 前端（見 web/README.md）
 ```
-
-第三方檔案皆為原樣複製，不使用 CDN：
-
-| 檔案 | 版本 | 來源 |
-|------|------|------|
-| `alpine.esm.js` | 3.17.5（npm 套件的 `dist/module.esm.min.js`） | https://github.com/alpinejs/alpine |
-| `marked.esm.js` | 18.1.2（npm 套件的 `lib/marked.esm.js`，移除 sourceMappingURL） | https://github.com/markedjs/marked |
-| `purify.es.js` | 3.4.17（npm 套件的 `dist/purify.es.mjs`，移除 sourceMappingURL；改名 `.js` 以確保 MIME type） | https://github.com/cure53/DOMPurify |
 
 ## 7. 瀏覽器測試
 
@@ -145,4 +122,4 @@ cd plugins/webui/test
 ./run.sh
 ```
 
-`run.sh` 會先 `go tool make` 建置執行檔、複製到 `test/`、`npm ci` 裝依賴（首次），再在 Playwright container（host networking）裡跑 `test.js`。需要 `podman` 與 `node`。
+`run.sh` 會先 `go tool make` 建置執行檔（含前端）、複製到 `test/`、`npm ci` 裝依賴（首次），再在 Playwright container（host networking）裡跑 `test.js`。需要 `podman` 與 `node`。

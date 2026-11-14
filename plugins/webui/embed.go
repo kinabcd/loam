@@ -1,18 +1,13 @@
 package webui
 
 import (
-	"embed"
 	"io/fs"
+
+	"github.com/kinabcd/loam/plugins/webui/web"
 )
 
-// webFS holds the static web assets (index.html and the vendored
-// Alpine.js).
-//
-//go:embed web/*
-var webFS embed.FS
-
-// webRoot is webFS rooted at web/ so the assets are served from /.
-var webRoot = mustSub(webFS, "web")
+// webRoot serves the built frontend from /.
+var webRoot = mustSub(web.FS, "dist")
 
 func mustSub(fsys fs.FS, dir string) fs.FS {
 	sub, err := fs.Sub(fsys, dir)

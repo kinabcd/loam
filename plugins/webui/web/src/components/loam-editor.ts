@@ -1,0 +1,505 @@
+// The text editor in the right-hand panel: opens a workspace file on request,
+// follows changes made to it elsewhere, saves it, and lets the user pick
+// lines to send along with the next message.
+import { css, html, LitElement, type PropertyValues } from "lit";
+import { customElement, query, state } from "lit/decorators.js";
+import { live } from "lit/directives/live.js";
+import { api, ApiError, type FileContent } from "../api.ts";
+import { attach, on, openFile, panel, StoreController } from "../store.ts";
+import { baseStyles, iconBtnStyles, monoFont, sidePanelStyles } from "../styles.ts";
+import "./loam-panel-resizer.ts";
+
+const POLL_MS = 2000;
+const LINE_PX = 18; // the editor's line height
+const MEASURE_DELAY_MS = 150;
+const DISCARD_PROMPT = "目前的檔案有未存檔的修改，要捨棄嗎？";
+
+function storedFlag(key: string): boolean {
+  try {
+    return localStorage.getItem(key) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function storeFlag(key: string, on: boolean) {
+  try {
+    localStorage.setItem(key, on ? "1" : "0");
+  } catch {}
+}
+
+@customElement("loam-editor")
+export class LoamEditor extends LitElement {
+  static override styles = [
+    baseStyles,
+    sidePanelStyles,
+    iconBtnStyles,
+    css`
+      .file-title {
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .sync-ok {
+        color: #3fb950;
+      }
+      header button.reload,
+      header button.on {
+        color: var(--accent);
+        border-color: var(--accent);
+      }
+      .editor-body {
+        flex: 1;
+        min-height: 0;
+        display: flex;
+        position: relative;
+        overflow: hidden;
+        background: var(--bg);
+      }
+      .editor,
+      .editor-mirror {
+        padding: 10px 12px;
+        font: 12px/18px ${monoFont};
+        white-space: pre;
+        tab-size: 4;
+      }
+      .editor {
+        flex: 1;
+        min-width: 0;
+        resize: none;
+        border: none;
+        outline: none;
+        background: var(--bg);
+        color: var(--text);
+        overflow: auto;
+      }
+      .editor.wrap,
+      .editor-mirror {
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+      }
+      .editor-mirror {
+        position: absolute;
+        visibility: hidden;
+        pointer-events: none;
+        left: 0;
+        top: 0;
+      }
+      .gutter {
+        flex: none;
+        overflow: hidden;
+        padding: 10px 8px 24px;
+        background: var(--bg2);
+        border-right: 1px solid var(--border);
+        color: var(--muted);
+        font: 12px/18px ${monoFont};
+        text-align: right;
+        user-select: none;
+        min-width: 36px;
+      }
+      .gutter-inner {
+        position: relative;
+        cursor: pointer;
+      }
+      .gutter-inner pre {
+        margin: 0;
+        position: relative;
+        font: inherit;
+      }
+      .gutter-inner pre:hover {
+        color: var(--text);
+      }
+      .sel-bar {
+        position: absolute;
+        left: -8px;
+        right: -8px;
+        background: rgba(79, 140, 255, 0.45);
+        pointer-events: none;
+      }
+    `,
+  ];
+
+  @query(".editor")
+  accessor editorEl!: HTMLTextAreaElement;
+
+  @query(".gutter")
+  accessor gutterEl!: HTMLElement;
+
+  @query(".gutter-inner")
+  accessor gutterInnerEl!: HTMLElement;
+
+  @query(".editor-mirror")
+  accessor mirrorEl!: HTMLElement;
+
+  @state()
+  accessor agent: string | null = null;
+
+  @state()
+  accessor path: string | null = null;
+
+  @state()
+  accessor abs: string | null = null;
+
+  // content is the editor text, base what it was last synced from, latest the
+  // file's newest known content
+  @state()
+  accessor content = "";
+
+  @state()
+  accessor base = "";
+
+  @state()
+  accessor latest = "";
+
+  @state()
+  accessor saving = false;
+
+  @state()
+  accessor wrap = storedFlag("editorWrap");
+
+  @state()
+  accessor showLines = storedFlag("editorLines");
+
+  // rows each line takes when wrapped, measured only with wrapping and line
+  // numbers on
+  @state()
+  accessor wrapRows: number[] = [];
+
+  #version = "";
+  #poll: number | undefined;
+  #anchor: number | null = null; // the last clicked line, where a shift-click range starts
+  #measureTimer: number | undefined;
+  #panelWidth = panel.width;
+  #cleanup: (() => void)[] = [];
+
+  constructor() {
+    super();
+    new StoreController(this, [attach, panel]);
+    // making room for another panel needs the user's consent for edits
+    panel.guard("editor", () => !this.path || !this.#dirty || confirm(DISCARD_PROMPT));
+  }
+
+  #onResize = () => this.#measureLines();
+
+  override connectedCallback() {
+    super.connectedCallback();
+    this.#cleanup = [
+      on("file:open", ({ agent, path }) => this.#open(agent, path)),
+      panel.subscribe(() => {
+        if (panel.kind !== "editor" && this.path) this.#teardown();
+      }),
+    ];
+    window.addEventListener("resize", this.#onResize);
+  }
+
+  override disconnectedCallback() {
+    super.disconnectedCallback();
+    for (const fn of this.#cleanup) fn();
+    this.#cleanup = [];
+    window.removeEventListener("resize", this.#onResize);
+    this.#stopPoll();
+  }
+
+  get #dirty(): boolean {
+    return this.content !== this.base;
+  }
+
+  // whether the editor text equals the file's newest content
+  get #inSync(): boolean {
+    return this.content === this.latest;
+  }
+
+  async #open(agent: string, path: string) {
+    if (path === this.path && agent === this.agent) return;
+    if (this.path && this.#dirty && !confirm(DISCARD_PROMPT)) return;
+    let f: FileContent;
+    try {
+      f = await api.readFile(agent, path);
+    } catch (e) {
+      const status = e instanceof ApiError ? e.status : 0;
+      if (status === 415) alert("不是文字檔，無法開啟");
+      else if (status === 413) alert("檔案太大，無法開啟");
+      else alert("開啟失敗：" + (e as Error).message);
+      return;
+    }
+    if (!panel.request("editor")) return;
+    this.#stopPoll();
+    this.agent = agent;
+    this.path = path;
+    this.abs = f.abs;
+    attach.clear();
+    this.#anchor = null;
+    this.content = this.base = this.latest = f.content;
+    this.#version = f.version;
+    openFile.set(agent, path);
+    this.#poll = setInterval(() => this.#check(), POLL_MS);
+  }
+
+  #close() {
+    if (this.path && this.#dirty && !confirm(DISCARD_PROMPT)) return;
+    this.#teardown();
+    panel.release("editor");
+  }
+
+  // forget the open file
+  #teardown() {
+    this.#stopPoll();
+    this.path = null;
+    this.agent = null;
+    this.abs = null;
+    openFile.set(null, null);
+  }
+
+  #stopPoll() {
+    clearInterval(this.#poll);
+    this.#poll = undefined;
+  }
+
+  // pick up changes made to the file elsewhere; an untouched editor follows
+  // them, an edited one keeps its text and shows the reload button
+  async #check() {
+    const agent = this.agent;
+    const path = this.path;
+    if (!agent || !path) return;
+    try {
+      if ((await api.fileVersion(agent, path)) === this.#version || this.path !== path) return;
+      const f = await api.readFile(agent, path);
+      if (this.path !== path) return;
+      const follow = !this.#dirty;
+      this.latest = f.content;
+      this.#version = f.version;
+      if (follow) this.content = this.base = f.content;
+    } catch {
+      // try again on the next poll
+    }
+  }
+
+  #reload() {
+    this.content = this.base = this.latest;
+  }
+
+  async #save() {
+    const agent = this.agent;
+    const path = this.path;
+    if (!agent || !path || this.saving) return;
+    const content = this.content;
+    this.saving = true;
+    try {
+      const version = await api.writeFile(agent, path, content);
+      if (this.path !== path) return;
+      this.base = this.latest = content;
+      this.#version = version;
+    } catch (e) {
+      alert("存檔失敗：" + (e as Error).message);
+    } finally {
+      this.saving = false;
+    }
+  }
+
+  #onKeydown(e: KeyboardEvent) {
+    if ((e.ctrlKey || e.metaKey) && e.key === "s") {
+      e.preventDefault();
+      this.#save();
+    }
+  }
+
+  #toggleWrap() {
+    this.wrap = !this.wrap;
+    storeFlag("editorWrap", this.wrap);
+  }
+
+  #toggleLines() {
+    this.showLines = !this.showLines;
+    storeFlag("editorLines", this.showLines);
+  }
+
+  override willUpdate() {
+    this.hidden = !this.path;
+  }
+
+  override updated(changed: PropertyValues<this>) {
+    const widthChanged = this.#panelWidth !== panel.width;
+    this.#panelWidth = panel.width;
+    if (changed.has("content") || changed.has("wrap") || changed.has("showLines") || changed.has("path") || widthChanged) {
+      this.#measureLines();
+    }
+  }
+
+  // ---- line numbers ----
+
+  get #lineCount(): number {
+    return this.content.split("\n").length;
+  }
+
+  // how many rows (screen lines) each line takes; null unless wrapping
+  get #lineRows(): number[] | null {
+    return this.wrap && this.wrapRows.length === this.#lineCount ? this.wrapRows : null;
+  }
+
+  // the gutter is one text block: a wrapped line's number is followed by
+  // blank rows so the next number lines up with its line
+  get #gutterText(): string {
+    const rows = this.#lineRows;
+    const n = rows ? rows.length : this.#lineCount;
+    const out = new Array<string>(n);
+    for (let i = 0; i < n; i++) out[i] = rows && rows[i] > 1 ? i + 1 + "\n".repeat(rows[i] - 1) : String(i + 1);
+    return out.join("\n");
+  }
+
+  // the first row of each line
+  #lineStarts(): number[] | null {
+    const rows = this.#lineRows;
+    if (!rows) return null;
+    const starts = new Array<number>(rows.length);
+    let at = 0;
+    for (let i = 0; i < rows.length; i++) {
+      starts[i] = at;
+      at += rows[i];
+    }
+    return starts;
+  }
+
+  // highlight bars (top and height in px) for the selected lines
+  get #selBars(): { top: number; height: number }[] {
+    if (!attach.lines.length || attach.abs !== this.abs) return [];
+    const rows = this.#lineRows;
+    const starts = this.#lineStarts();
+    const bars: { top: number; h: number }[] = [];
+    for (const n of attach.lines) {
+      const top = starts ? starts[n - 1] : n - 1;
+      const h = rows ? rows[n - 1] : 1;
+      if (top == null || h == null) continue;
+      const last = bars[bars.length - 1];
+      if (last && last.top + last.h === top) last.h += h;
+      else bars.push({ top, h });
+    }
+    return bars.map((b) => ({ top: b.top * LINE_PX, height: b.h * LINE_PX }));
+  }
+
+  // select the line under the pointer
+  #clickGutter(e: MouseEvent) {
+    const row = Math.floor((e.clientY - this.gutterInnerEl.getBoundingClientRect().top) / LINE_PX);
+    const starts = this.#lineStarts();
+    let n = row + 1;
+    if (starts) {
+      // the last line starting at or before the row
+      let lo = 0;
+      let hi = starts.length - 1;
+      while (lo < hi) {
+        const mid = (lo + hi + 1) >> 1;
+        if (starts[mid] <= row) lo = mid;
+        else hi = mid - 1;
+      }
+      n = lo + 1;
+    }
+    if (row >= 0 && n >= 1 && n <= this.#lineCount) this.#pickLine(n, e);
+  }
+
+  // a click selects just that line, ctrl-click toggles it among the others,
+  // shift-click adds the range from the last click
+  #pickLine(n: number, e: MouseEvent) {
+    let set = new Set(attach.abs === this.abs ? attach.lines : []);
+    if (e.shiftKey && this.#anchor != null) {
+      const [a, b] = [this.#anchor, n].sort((x, y) => x - y);
+      for (let i = a; i <= b; i++) set.add(i);
+    } else if (e.ctrlKey || e.metaKey) {
+      if (set.has(n)) set.delete(n);
+      else set.add(n);
+    } else {
+      // clicking the only selected line clears it
+      set = set.size === 1 && set.has(n) ? new Set() : new Set([n]);
+    }
+    this.#anchor = n;
+    attach.set(this.agent, this.abs, [...set].sort((x, y) => x - y));
+  }
+
+  #syncGutter() {
+    const g = this.gutterEl;
+    const e = this.editorEl;
+    if (g && e) g.scrollTop = e.scrollTop;
+  }
+
+  // measure how many rows each line takes once wrapped, with a hidden copy of
+  // the editor text; waits until typing or file changes settle
+  #measureLines() {
+    clearTimeout(this.#measureTimer);
+    if (!this.showLines || !this.wrap || !this.path) {
+      this.mirrorEl?.replaceChildren();
+      return;
+    }
+    this.#measureTimer = setTimeout(() => {
+      const m = this.mirrorEl;
+      const e = this.editorEl;
+      if (!m || !e || !e.clientWidth || !this.wrap || !this.showLines) return;
+      m.style.width = e.clientWidth + "px";
+      m.replaceChildren(
+        ...this.content.split("\n").map((line) => {
+          const d = document.createElement("div");
+          d.textContent = line || "​";
+          return d;
+        }),
+      );
+      this.wrapRows = Array.from(m.children, (d) => Math.max(1, Math.round(d.getBoundingClientRect().height / LINE_PX)));
+      m.replaceChildren();
+      this.#syncGutter();
+    }, MEASURE_DELAY_MS);
+  }
+
+  override render() {
+    if (!this.path) return html``;
+    const name = this.path.split("/").pop();
+    const inSync = this.#inSync;
+    return html`
+      <loam-panel-resizer></loam-panel-resizer>
+      <div class="inner">
+        <header>
+          <span class="title file-title" title=${this.path}>${name}</span>
+          ${inSync
+            ? html`<span class="sync-ok" title="與檔案內容相同">✓</span>`
+            : html`<button class="reload" title="檔案已變更，重新讀取" @click=${() => this.#reload()}>↻</button>`}
+          <span class="spacer"></span>
+          <button
+            class="wrap-toggle ${this.wrap ? "on" : ""}"
+            title=${this.wrap ? "自動換行：開" : "自動換行：關"}
+            @click=${() => this.#toggleWrap()}
+          >
+            ↩
+          </button>
+          <button
+            class="lines-toggle ${this.showLines ? "on" : ""}"
+            title=${this.showLines ? "行號：開" : "行號：關"}
+            @click=${() => this.#toggleLines()}
+          >
+            #
+          </button>
+          <button title="存檔 (Ctrl+S)" ?disabled=${this.saving || inSync} @click=${() => this.#save()}>💾</button>
+          <button class="close" title="關閉" @click=${() => this.#close()}>✕</button>
+        </header>
+        <div class="editor-body">
+          <div class="gutter" ?hidden=${!this.showLines}>
+            <div class="gutter-inner" @click=${this.#clickGutter}>
+              ${this.#selBars.map((b) => html`<div class="sel-bar" style="top:${b.top}px;height:${b.height}px"></div>`)}
+              <pre>${this.#gutterText}</pre>
+            </div>
+          </div>
+          <textarea
+            class="editor ${this.wrap ? "wrap" : ""}"
+            spellcheck="false"
+            .value=${live(this.content)}
+            @input=${(e: Event) => (this.content = (e.target as HTMLTextAreaElement).value)}
+            @keydown=${this.#onKeydown}
+            @scroll=${this.#syncGutter}
+          ></textarea>
+          <div class="editor-mirror" aria-hidden="true"></div>
+        </div>
+      </div>
+    `;
+  }
+}
+
+declare global {
+  interface HTMLElementTagNameMap {
+    "loam-editor": LoamEditor;
+  }
+}

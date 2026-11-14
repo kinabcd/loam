@@ -1,0 +1,325 @@
+// The agent and session list on the left, with the workspace file list below
+// it while an agent's files are browsed.
+import { css, html, LitElement, nothing, type PropertyValues } from "lit";
+import { customElement, state } from "lit/decorators.js";
+import { api, type AgentView, type SessionView } from "../api.ts";
+import { stream } from "../sse.ts";
+import { browse, nav, StoreController } from "../store.ts";
+import { baseStyles, iconBtnStyles } from "../styles.ts";
+import "./loam-file-browser.ts";
+
+function fmtTime(iso: string): string {
+  return iso ? new Date(iso).toLocaleString() : "";
+}
+
+@customElement("loam-sidebar")
+export class LoamSidebar extends LitElement {
+  static override styles = [
+    baseStyles,
+    iconBtnStyles,
+    css`
+      :host {
+        width: 300px;
+        min-width: 220px;
+        border-right: 1px solid var(--border);
+        background: var(--bg2);
+        overflow: hidden;
+        display: flex;
+        flex-direction: column;
+      }
+      header {
+        flex: none;
+        padding: 12px 14px;
+        border-bottom: 1px solid var(--border);
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        font-weight: 600;
+      }
+      /* with the file browser open, sessions and files each take half */
+      .agent-list {
+        flex: 1 1 0;
+        min-height: 0;
+        overflow-y: auto;
+      }
+      loam-file-browser {
+        flex: 1 1 0;
+        min-height: 0;
+      }
+      .empty {
+        padding: 14px;
+        color: var(--muted);
+      }
+      .agent-row {
+        padding: 8px 14px;
+        cursor: pointer;
+        font-weight: 600;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        user-select: none;
+      }
+      .agent-row:hover {
+        background: var(--bg3);
+      }
+      .agent-row.selected,
+      .session-row.selected {
+        background: var(--bg3);
+        box-shadow: inset 2px 0 0 var(--accent);
+      }
+      .agent-row .count {
+        color: var(--muted);
+        font-weight: 400;
+        font-size: 12px;
+        margin-left: auto;
+      }
+      .agent-row button {
+        background: none;
+        border: none;
+        color: var(--muted);
+        cursor: pointer;
+        padding: 0;
+        width: 22px;
+        height: 22px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        flex: none;
+        line-height: 1;
+      }
+      .agent-row button:hover {
+        color: var(--text);
+      }
+      .session-row {
+        position: relative;
+        padding: 6px 14px 6px 30px;
+        cursor: pointer;
+        color: var(--muted);
+        display: flex;
+        flex-direction: column;
+        gap: 1px;
+        user-select: none;
+      }
+      .session-row:hover,
+      .session-row.selected {
+        background: var(--bg3);
+        color: var(--text);
+      }
+      .summary {
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .working-dot {
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        background: var(--accent);
+        flex: none;
+        animation: working 1.2s infinite;
+      }
+      .session-row .working-dot {
+        position: absolute;
+        left: 16px;
+        top: 12px;
+      }
+      @keyframes working {
+        0%,
+        100% {
+          opacity: 0.3;
+        }
+        50% {
+          opacity: 1;
+        }
+      }
+      .summary-edit {
+        font: inherit;
+        color: var(--text);
+        background: var(--bg);
+        border: 1px solid var(--accent);
+        border-radius: 4px;
+        padding: 1px 4px;
+        width: 100%;
+      }
+      .edit-btn,
+      .delete-btn {
+        position: absolute;
+        top: 6px;
+        display: none;
+        background: none;
+        border: none;
+        color: var(--muted);
+        cursor: pointer;
+      }
+      .edit-btn {
+        right: 30px;
+      }
+      .delete-btn {
+        right: 8px;
+      }
+      .session-row:hover .edit-btn,
+      .session-row:hover .delete-btn {
+        display: block;
+      }
+      .meta {
+        font-size: 11px;
+        color: var(--muted);
+      }
+    `,
+  ];
+
+  @state()
+  accessor agents: AgentView[] = [];
+
+  @state()
+  accessor editingSession: string | null = null;
+
+  #editText = "";
+
+  constructor() {
+    super();
+    new StoreController(this, [nav, browse]);
+  }
+
+  // the server pushes the whole list on connect and after every change
+  #onSessions = (data: AgentView[]) => {
+    this.agents = data;
+  };
+
+  override connectedCallback() {
+    super.connectedCallback();
+    stream.addEventListener("sessions", this.#onSessions);
+  }
+
+  override disconnectedCallback() {
+    super.disconnectedCallback();
+    stream.removeEventListener("sessions", this.#onSessions);
+  }
+
+  // the agents on show: only the one being browsed while files are open
+  get #visibleAgents(): AgentView[] {
+    return browse.agent ? this.agents.filter((a) => a.name === browse.agent) : this.agents;
+  }
+
+  #editSummary(s: SessionView) {
+    this.#editText = s.summary || "";
+    this.editingSession = s.id;
+  }
+
+  async #saveSummary(agent: string, id: string) {
+    // enter and the following blur both land here; only the first saves
+    if (this.editingSession !== id) return;
+    this.editingSession = null;
+    await api.setSummary(agent, id, this.#editText).catch(() => {});
+  }
+
+  async #deleteSession(agent: string, s: SessionView) {
+    if (!confirm("刪除這個 session？\n" + (s.summary || s.id))) return;
+    try {
+      await api.deleteSession(agent, s.id);
+    } catch (e) {
+      alert("刪除失敗：" + (e as Error).message);
+      return;
+    }
+    if (nav.session === s.id) nav.clearSession();
+  }
+
+  override updated(changed: PropertyValues<this>) {
+    // the summary to edit takes the focus
+    if (changed.has("editingSession")) this.renderRoot.querySelector<HTMLInputElement>(".summary-edit")?.focus();
+  }
+
+  #session(agent: string, s: SessionView) {
+    const editing = this.editingSession === s.id;
+    return html`
+      <div class="session-row ${nav.session === s.id ? "selected" : ""}" @click=${() => nav.selectSession(agent, s.id)}>
+        ${editing
+          ? html`<input
+              class="summary-edit"
+              .value=${this.#editText}
+              @input=${(e: Event) => (this.#editText = (e.target as HTMLInputElement).value)}
+              @click=${(e: Event) => e.stopPropagation()}
+              @keydown=${(e: KeyboardEvent) => {
+                if (e.key === "Enter") this.#saveSummary(agent, s.id);
+                else if (e.key === "Escape") this.editingSession = null;
+              }}
+              @blur=${() => this.#saveSummary(agent, s.id)}
+            />`
+          : html`
+              <span class="summary">${s.summary || s.id}</span>
+              <button
+                class="edit-btn"
+                title="編輯摘要"
+                @click=${(e: Event) => {
+                  e.stopPropagation();
+                  this.#editSummary(s);
+                }}
+              >
+                ✎
+              </button>
+              ${s.working
+                ? nothing
+                : html`<button
+                    class="delete-btn"
+                    title="刪除 session"
+                    @click=${(e: Event) => {
+                      e.stopPropagation();
+                      this.#deleteSession(agent, s);
+                    }}
+                  >
+                    🗑
+                  </button>`}
+            `}
+        ${s.working ? html`<span class="working-dot" title="工作中"></span>` : nothing}
+        <span class="meta">${fmtTime(s.updated_at) + " · " + s.message_count + " msgs"}</span>
+      </div>
+    `;
+  }
+
+  #agent(a: AgentView) {
+    const stop = (fn: () => void) => (e: Event) => {
+      e.stopPropagation();
+      fn();
+    };
+    return html`
+      <div>
+        <div
+          class="agent-row ${nav.agent === a.name && !nav.session ? "selected" : ""}"
+          @click=${() => nav.selectAgent(a.name)}
+        >
+          <span>🤖</span>
+          <span>${a.name}</span>
+          ${a.sessions.some((s) => s.working) ? html`<span class="working-dot" title="工作中"></span>` : nothing}
+          <span class="count">${a.sessions.length}</span>
+          <button class="files-btn" title="檔案列表" @click=${stop(() => browse.set(a.name))}>📁</button>
+          <button class="new-btn" title="建立新 Session" @click=${stop(() => nav.newSession(a.name))}>＋</button>
+        </div>
+        ${a.sessions.map((s) => this.#session(a.name, s))}
+      </div>
+    `;
+  }
+
+  override render() {
+    return html`
+      <header>
+        ${browse.agent
+          ? html`<button title="返回 Agent 列表" @click=${() => browse.set(null)}>←</button>`
+          : nothing}
+        <span>Agents</span>
+      </header>
+      <div class="agent-list">
+        ${this.#visibleAgents.map((a) => this.#agent(a))}
+        ${!browse.agent && this.agents.length === 0 ? html`<div class="empty">沒有 agent</div>` : nothing}
+      </div>
+      ${browse.agent
+        ? html`<loam-file-browser class="file-pane" .agent=${browse.agent}></loam-file-browser>`
+        : nothing}
+    `;
+  }
+}
+
+declare global {
+  interface HTMLElementTagNameMap {
+    "loam-sidebar": LoamSidebar;
+  }
+}

@@ -218,8 +218,8 @@ async function dumpDebug(page, tag) {
   try {
     const shot = path.join(WORK, 'debug-' + tag + '.png');
     await page.screenshot({ path: shot, fullPage: true });
-    const sidebar = await page.locator('#sidebar').innerText().catch(() => '');
-    const conv = await page.locator('#conversation').innerText().catch(() => '');
+    const sidebar = await page.locator('#sidebar .agent-list').innerText().catch(() => '');
+    const conv = await page.locator('#conversation #messages').innerText().catch(() => '');
     const convVisible = await page.locator('#conversation').isVisible().catch(() => false);
     log('[debug ' + tag + '] screenshot=' + shot);
     log('[debug ' + tag + '] convVisible=' + convVisible);
@@ -359,7 +359,7 @@ async function scenario2(page) {
   // let any duplicate request settle
   await sleep(1500);
   await check('s2: no /history request needed (history arrives over the stream)', historyCalls === 0, `calls=${historyCalls}`);
-  const body = await page.locator('#conversation').innerText();
+  const body = await page.locator('#conversation #messages').innerText();
   await check('s2: seeded messages rendered', body.includes('seeded user message') && body.includes('seeded assistant message'));
 }
 
@@ -377,7 +377,7 @@ async function scenario8(page) {
     await page.waitForSelector('#conversation .msg', { timeout: 10000 });
     await sleep(400);
     const gap = await page.evaluate(() => {
-      const el = document.querySelector('#messages');
+      const el = $q('#messages');
       return el.scrollHeight - el.scrollTop - el.clientHeight;
     });
     if (gap > 5) failures++;
@@ -406,7 +406,7 @@ async function scenario10(page) {
     await page.waitForSelector('#conversation .msg', { timeout: 10000 });
     await sleep(500);
     const gap = await page.evaluate(() => {
-      const el = document.querySelector('#messages');
+      const el = $q('#messages');
       return el.scrollHeight - el.scrollTop - el.clientHeight;
     });
     worst = Math.max(worst, gap);
@@ -414,7 +414,7 @@ async function scenario10(page) {
   }
   // scrolling up afterwards still loads older pages
   const before = await page.locator('#conversation .msg').count();
-  await page.evaluate(() => { document.querySelector('#messages').scrollTop = 0; });
+  await page.evaluate(() => { $q('#messages').scrollTop = 0; });
   await waitFor(async () => (await page.locator('#conversation .msg').count()) > before, 8000, 'older pages loaded on scroll up');
   const loadedOnScroll = loadOlderCalls;
   await check('s10: scrolling to the top loads older pages', loadedOnScroll >= 1, `loads=${loadedOnScroll}`);
@@ -441,11 +441,10 @@ async function scenario11(page) {
   const t0 = Date.now();
   while (Date.now() - t0 < 30000) {
     const s = await page.evaluate(() => {
-      const el = document.querySelector('#messages');
-      const d = document.querySelector('#main')._x_dataStack[0];
-      return { gap: el.scrollHeight - el.scrollTop - el.clientHeight, stick: d.stick, busy: document.querySelector('#composer button').disabled };
+      const el = $q('#messages');
+      return { gap: el.scrollHeight - el.scrollTop - el.clientHeight, busy: $q('#composer button').disabled };
     });
-    if (s.busy) { samples++; worst = Math.max(worst, s.gap); gaps.push(Math.round(s.gap) + (s.stick ? 's' : 'u')); }
+    if (s.busy) { samples++; worst = Math.max(worst, s.gap); gaps.push(Math.round(s.gap)); }
     else if (samples > 5) break;
     await sleep(100);
   }
@@ -470,7 +469,7 @@ async function scenario12(page) {
   await page.locator('.tool-tag').nth(0).click();
   await waitFor(async () => await panel.isVisible(), 3000, 'tool panel opens').catch(() => {});
   await check('s12: panel opens on click', await panel.isVisible());
-  const text = await panel.innerText();
+  const text = await page.locator('#tool-panel .inner').innerText();
   await check('s12: panel shows the tool', text.includes('exec') && text.includes('ls -la') && text.includes('file-two.txt'), text.replace(/\s+/g, ' ').slice(0, 120));
   await check('s12: selected tag highlighted', (await page.locator('.tool-tag.selected').count()) === 1);
 
@@ -479,7 +478,7 @@ async function scenario12(page) {
   await check('s12: panel does not cover messages on a wide screen', pb.x >= mb.x + mb.width - 1, `panel.x=${pb.x} messages.right=${mb.x + mb.width}`);
 
   // dragging the left edge resizes it
-  const rb = await box('#tool-panel .tool-resizer');
+  const rb = await box('#tool-panel loam-panel-resizer');
   await page.mouse.move(rb.x + rb.width / 2, rb.y + rb.height / 2);
   await page.mouse.down();
   await page.mouse.move(rb.x + rb.width / 2 - 120, rb.y + rb.height / 2, { steps: 5 });
@@ -490,10 +489,10 @@ async function scenario12(page) {
 
   // the failed tool, and stepping back with the previous button
   await page.locator('.tool-tag').nth(1).click();
-  const t2 = await panel.innerText();
+  const t2 = await page.locator('#tool-panel .inner').innerText();
   await check('s12: failed tool shown with its state', t2.includes('read_file') && t2.includes('失敗') && t2.includes('no such file'));
   await page.locator('#tool-panel button[title^="上一個"]').click();
-  await check('s12: previous button selects the earlier tool', (await panel.innerText()).includes('ls -la'));
+  await check('s12: previous button selects the earlier tool', (await page.locator('#tool-panel .inner').innerText()).includes('ls -la'));
 
   // clicking the selected tag again, or Esc, closes it
   await page.locator('.tool-tag').nth(0).click();
@@ -530,7 +529,7 @@ async function scenario13(page) {
     await page.waitForSelector('.agent-row');
     await page.locator('.agent-row .files-btn').first().click();
     await page.waitForSelector('.file-row');
-    const hh = await page.evaluate(() => ({ a: document.querySelector('.agent-list').getBoundingClientRect().height, f: document.querySelector('.file-pane').getBoundingClientRect().height }));
+    const hh = await page.evaluate(() => ({ a: $q('.agent-list').getBoundingClientRect().height, f: $q('.file-pane').getBoundingClientRect().height }));
     await check('s13: sessions and files each take half of the sidebar', Math.abs(hh.a - hh.f) <= 2 && hh.f > 100, JSON.stringify(hh));
     await check('s13: back button shown above', await page.locator('#sidebar header button[title^="返回"]').isVisible());
     await check('s13: path shows / at the workspace root', (await page.locator('.file-dir').innerText()) === '/');
@@ -542,7 +541,7 @@ async function scenario13(page) {
     await check('s13: directories listed before files', names[0] === 'sub', names.join(','));
     // names stay on one line
     const h = await page.evaluate(() => {
-      const el = [...document.querySelectorAll('.file-name')].find(e => e.textContent.startsWith('a-very-long'));
+      const el = [...$qa('.file-name')].find(e => e.textContent.startsWith('a-very-long'));
       const cs = getComputedStyle(el);
       return { overflow: el.scrollWidth > el.clientWidth, ws: cs.whiteSpace, to: cs.textOverflow };
     });
@@ -634,7 +633,10 @@ async function scenario13(page) {
     await sleepMs(2500);
     await check('s13: saving keeps the editor in sync', (await ta.inputValue()) === 'saved by ui' && await page.locator('#editor-panel .sync-ok').isVisible());
 
-    // pick lines in the gutter to send with the next message
+    // pick lines in the gutter to send with the next message; the selection
+    // shows in the open conversation
+    if (!(await clickSessionRow(page, 0))) throw new Error('s13: no session row');
+    await page.waitForSelector('#composer textarea');
     await ta.fill('l1\nl2\nl3\nl4\nl5\nl6');
     await page.locator('#editor-panel button.lines-toggle').click();
     await page.waitForSelector('#editor-panel .gutter pre');
@@ -798,7 +800,7 @@ async function scenario9(page) {
   if (!(await clickSessionRow(page, 0))) throw new Error('s9: no session row');
   await page.waitForSelector('#conversation .msg', { timeout: 10000 });
   const gapOf = () => page.evaluate(() => {
-    const el = document.querySelector('#messages');
+    const el = $q('#messages');
     return el.scrollHeight - el.scrollTop - el.clientHeight;
   });
   let worst = 0;
@@ -982,7 +984,7 @@ async function scenario7(page) {
   await waitFor(async () => (await page.locator('#conversation .msg').count()) >= 2, 10000, 'session history shown');
 
   await page.evaluate(() => {
-    const root = document.querySelector('#conversation');
+    const root = $q('#conversation').shadowRoot;
     window.__samples = [];
     // sampling starts once the new turn's streaming bubble exists
     const base = root.querySelectorAll('.msg').length;
@@ -1047,6 +1049,17 @@ async function scenario4(page) {
   const browser = await firefox.launch({ headless: true });
   try {
     const ctx = await browser.newContext();
+    // querySelector and querySelectorAll that also look inside the
+    // components' shadow roots
+    await ctx.addInitScript(() => {
+      const all = (root, sel, out) => {
+        out.push(...root.querySelectorAll(sel));
+        for (const el of root.querySelectorAll('*')) if (el.shadowRoot) all(el.shadowRoot, sel, out);
+        return out;
+      };
+      window.$qa = (sel) => all(document, sel, []);
+      window.$q = (sel) => window.$qa(sel)[0] || null;
+    });
     const page = await ctx.newPage();
     page.on('console', (m) => { if (m.type() === 'error') log('[page-console-error]', m.text()); });
     page.on('pageerror', (e) => log('[page-error]', e.message));

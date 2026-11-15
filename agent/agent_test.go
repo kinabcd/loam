@@ -573,3 +573,70 @@ func TestProcessInsertedInput(t *testing.T) {
 		t.Fatalf("ResponseMessages = %+v", rm)
 	}
 }
+
+// paramsRecordingModel replies with fixed text and records every request.
+type paramsRecordingModel struct {
+	calls []provider.GenerateParams
+}
+
+func (m *paramsRecordingModel) ModelID() string { return "fake-params" }
+
+func (m *paramsRecordingModel) DoGenerate(ctx context.Context, params provider.GenerateParams) (*provider.GenerateResult, error) {
+	m.calls = append(m.calls, params)
+	return &provider.GenerateResult{Text: "ok", FinishReason: provider.FinishStop}, nil
+}
+
+func (m *paramsRecordingModel) DoStream(ctx context.Context, params provider.GenerateParams) (*provider.StreamResult, error) {
+	m.calls = append(m.calls, params)
+	ch := make(chan provider.StreamChunk, 2)
+	ch <- provider.StreamChunk{Type: provider.ChunkText, Text: "ok"}
+	ch <- provider.StreamChunk{Type: provider.ChunkFinish, FinishReason: provider.FinishStop}
+	close(ch)
+	return &provider.StreamResult{Stream: ch}, nil
+}
+
+func TestForkReusesTurnPrefixWithoutHooks(t *testing.T) {
+	model := &paramsRecordingModel{}
+	a := newTestAgent(t, model)
+	hooked := false
+	a.Plugins = Plugins{{
+		Prompt:         func() string { return "plugin prompt" },
+		HookBeforeChat: func(ctx Context, req *TurnRequest) { hooked = true },
+		HookStepFinish: func(ctx Context, step StepResult) { hooked = true },
+		HookAfterStep:  func(ctx Context, info AfterStepInfo) Messages { hooked = true; return info.Messages },
+		HookAfterChat:  func(ctx Context, req *TurnRequest, result *TurnResult) { hooked = true },
+		HookBuildMessages: func(ctx Context, messages Messages) Messages {
+			hooked = true
+			return messages
+		},
+	}}
+
+	tool := NewTool("noop", "does nothing", "", func(ctx context.Context, in struct{}) (string, error) { return "", nil })
+	req := &TurnRequest{SystemPrompt: "turn prompt", Tools: []Tool{tool}}
+	var history Messages
+	history.AppendUser("hi")
+	history.AppendAssistant("hello")
+
+	if _, err := a.Fork(context.Background(), req, history, "save notes", 3); err != nil {
+		t.Fatalf("Fork: %v", err)
+	}
+	if hooked {
+		t.Fatalf("expected Fork to run no plugin hooks")
+	}
+	if len(model.calls) != 1 {
+		t.Fatalf("expected one model call, got %d", len(model.calls))
+	}
+	got := model.calls[0]
+	if got.System != "turn prompt" {
+		t.Fatalf("expected the turn's system prompt, got %q", got.System)
+	}
+	if len(got.Tools) != 1 || got.Tools[0].Name != "noop" {
+		t.Fatalf("expected the turn's tools, got %+v", got.Tools)
+	}
+	if len(got.Messages) != 3 || got.Messages[0].Content[0].Text != "hi" || got.Messages[2].Content[0].Text != "save notes" {
+		t.Fatalf("expected history followed by the prompt, got %+v", got.Messages)
+	}
+	if len(history) != 2 {
+		t.Fatalf("Fork must not modify the caller's history, got %d messages", len(history))
+	}
+}

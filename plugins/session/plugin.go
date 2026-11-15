@@ -2,6 +2,8 @@ package session
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"log/slog"
 	"strings"
 	"time"
@@ -157,9 +159,16 @@ func (sp *SessionPlugin) finalizePage() {
 	}
 }
 
-const compactionSystemPrompt = "你的唯一任務是把使用者提供的對話記錄整理成一份摘要，保留所有可能影響後續回答的事實、決策、程式碼片段、檔案路徑、待辦事項與目前進度；不要省略細節，但不需要逐字重複或繼續對話內容，也不要加多餘的前後綴。"
+// compactionPrompt asks for the summary inside a fork of the running turn,
+// where the system prompt is the turn's own.
+const compactionPrompt = "對話歷史即將被壓縮。請把以上對話整理成一份摘要，保留所有可能影響後續回答的事實、決策、程式碼片段、檔案路徑、待辦事項與目前進度；不要省略細節，但不需要逐字重複或繼續對話內容。" +
+	"不要呼叫任何工具，不要回應使用者，也不要加多餘的前後綴，直接輸出摘要本身。"
 
-const compactionUserPrompt = "以上是完整對話記錄。請依照系統指示的規則，直接輸出這份摘要，不要做其他任何事。"
+// compactionMaxSteps leaves room for the model to recover after trying a
+// tool call.
+const compactionMaxSteps = 3
+
+var errCompacting = errors.New("tools are unavailable while the conversation is being compacted; reply with the summary only")
 
 var disableThinkingOption = goai.WithProviderOptions(map[string]any{
 	"thinking": map[string]any{"type": "disabled"},
@@ -201,20 +210,7 @@ func (sp *SessionPlugin) compact(ctx agent.Context, messages agent.Messages) (ag
 	sp.finalizePage()
 	ctx.EmitBeforeCompacting(messages)
 
-	// The real history usually ends on an assistant/tool turn. Without a
-	// trailing user message actually requesting the summary, some models
-	// just continue that last turn instead of following the system prompt
-	// (same issue found in generateSummary) - so a live user turn is
-	// appended here too, built from a fresh slice so it never aliases
-	// messages' backing array.
-	req := append(agent.Messages(nil), messages...)
-	req.AppendUser(compactionUserPrompt)
-	summary, err := goai.GenerateText(ctx, sp.model,
-		goai.WithSystem(compactionSystemPrompt),
-		goai.WithMessages(req...),
-		goai.WithMaxSteps(1),
-		disableThinkingOption,
-	)
+	summary, err := sp.summarize(ctx, messages)
 	if err != nil {
 		return nil, err
 	}
@@ -230,13 +226,46 @@ func (sp *SessionPlugin) compact(ctx agent.Context, messages agent.Messages) (ag
 	}
 
 	var compacted agent.Messages
-	compacted.AppendUser("[之前的對話已自動壓縮，以下是摘要]\n" + summary.Text)
+	compacted.AppendUser("[之前的對話已自動壓縮，以下是摘要]\n" + summary)
 	if len(tail) == 0 {
 		compacted.AppendAssistant("好的，我會依據這份摘要的內容繼續協助。")
 	} else {
 		compacted = append(compacted, tail...)
 	}
 	return compacted, nil
+}
+
+// summarize produces the compaction summary of messages by forking the
+// running turn, so the request shares its prompt cache.
+func (sp *SessionPlugin) summarize(ctx agent.Context, messages agent.Messages) (string, error) {
+	turn := ctx.Turn()
+	if turn == nil {
+		return "", errors.New("session: compaction needs a running turn")
+	}
+
+	req := *turn
+	req.Tools = denyTools(turn.Tools)
+	result, err := ctx.Fork(&req, messages, compactionPrompt, compactionMaxSteps)
+	if err != nil {
+		return "", err
+	}
+	if n := len(result.Steps); n > 0 && strings.TrimSpace(result.Steps[n-1].Text) != "" {
+		return result.Steps[n-1].Text, nil
+	}
+	return "", errors.New("session: compaction produced no summary")
+}
+
+// denyTools keeps the tools' definitions, so the prompt cache still matches,
+// but refuses every call.
+func denyTools(tools []agent.Tool) []agent.Tool {
+	denied := make([]agent.Tool, len(tools))
+	for i, t := range tools {
+		t.Execute = func(ctx context.Context, input json.RawMessage) (string, error) {
+			return "", errCompacting
+		}
+		denied[i] = t
+	}
+	return denied
 }
 
 // stripToText reduces messages to a lightweight, text-only transcript: plain

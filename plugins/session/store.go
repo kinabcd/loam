@@ -64,10 +64,7 @@ func (st *Store) Wait() {
 
 // NewPlugin returns the session persistence Plugin for the session
 // identified by sessionID (a fresh, unsaved ID is fine). model is used
-// for compaction and summary generation.
-//
-// It must NOT be added to a flush sub-agent's Plugins - that Agent has no
-// session of its own to load or save.
+// for summary generation.
 func (st *Store) NewPlugin(sessionID string, model provider.LanguageModel) *agent.Plugin {
 	sp := &SessionPlugin{model: model, store: st, session: &Session{ID: sessionID}}
 	return &agent.Plugin{

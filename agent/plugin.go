@@ -2,12 +2,18 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"strings"
 )
 
 type Context interface {
 	context.Context
 	EmitBeforeCompacting(messages Messages)
+	// Turn returns the running turn, or nil outside Agent.Process.
+	Turn() *TurnRequest
+	// Fork runs Agent.Fork on the running turn's agent; it fails outside
+	// Agent.Process.
+	Fork(req *TurnRequest, history Messages, prompt string, maxSteps int) (*TurnResult, error)
 }
 
 // NewContext wraps a context.Context for use in plugin hooks outside of
@@ -19,6 +25,20 @@ func NewContext(ctx context.Context) Context {
 type agentContext struct {
 	context.Context
 	agent *Agent
+	turn  *TurnRequest
+}
+
+var errNoTurn = errors.New("agent: no running turn to fork")
+
+func (ac *agentContext) Turn() *TurnRequest {
+	return ac.turn
+}
+
+func (ac *agentContext) Fork(req *TurnRequest, history Messages, prompt string, maxSteps int) (*TurnResult, error) {
+	if ac.agent == nil || req == nil {
+		return nil, errNoTurn
+	}
+	return ac.agent.Fork(ac, req, history, prompt, maxSteps)
 }
 
 func (ac *agentContext) EmitBeforeCompacting(messages Messages) {

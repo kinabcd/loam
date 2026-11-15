@@ -53,7 +53,9 @@ type AfterStepInfo struct {
 	// ContextTokens is this step's context token usage (input + cache read +
 	// cache write + output).
 	ContextTokens int
-	// HighContextUsage reports whether ContextTokens exceeds half the agent's
-	// ContextWindow. Plugins can use it to decide whether to compact.
+	// HighContextUsage reports whether ContextTokens leaves less than two
+	// MaxOutputTokens of the agent's ContextWindow, so compacting still has
+	// room for a fork such as the memory flush. Plugins can use it to decide
+	// whether to compact.
 	HighContextUsage bool
 }

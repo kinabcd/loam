@@ -1,6 +1,9 @@
 package memory
 
 import (
+	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -9,26 +12,29 @@ import (
 	"time"
 
 	"github.com/kinabcd/loam/agent"
-	"github.com/kinabcd/loam/plugins/agentsmd"
-	"github.com/kinabcd/loam/plugins/exec"
-	"github.com/kinabcd/loam/plugins/fs"
-	"github.com/kinabcd/loam/plugins/skills"
 )
 
 // MemoryPlugin gives the agent persistent memory:
 //   - Long-term memory: <loamPath>/MEMORY.md
 //   - Daily notes:      <loamPath>/memory/YYYY-MM/YYYY-MM-DD.md
+//
+// The long-term memory in the system prompt is a per-session snapshot, kept
+// unchanged until the session is compacted so the prompt cache stays valid.
 type MemoryPlugin struct {
 	workspace string
 	loamPath  string
 	memoryDir string
-	agent     *agent.Agent
+	cacheDir  string
+	sessionID string
 }
 
-// NewPlugin returns the memory Plugin. beforeCompacting spawns a one-off
-// sub-agent that writes any lasting notes to the memory files before the
-// session history is compacted.
-func NewPlugin(ag *agent.Agent, workspace, loamPath string) *agent.Plugin {
+// snapshotMaxAge is how long an unused snapshot is kept before it is
+// cleaned up.
+const snapshotMaxAge = 7 * 24 * time.Hour
+
+// NewPlugin returns the memory Plugin for the session identified by
+// sessionID.
+func NewPlugin(workspace, loamPath, sessionID string) *agent.Plugin {
 	memoryDir := filepath.Join(loamPath, "memory")
 	os.MkdirAll(memoryDir, 0o755)
 
@@ -36,7 +42,8 @@ func NewPlugin(ag *agent.Agent, workspace, loamPath string) *agent.Plugin {
 		workspace: workspace,
 		loamPath:  loamPath,
 		memoryDir: memoryDir,
-		agent:     ag,
+		cacheDir:  filepath.Join(loamPath, "memory-cache"),
+		sessionID: sessionID,
 	}
 	return &agent.Plugin{
 		Prompt:               mp.prompt,
@@ -65,60 +72,128 @@ func (mp *MemoryPlugin) todayFile() string {
 	return mp.dailyFile(time.Now())
 }
 
-func (mp *MemoryPlugin) yesterdayFile() string {
-	return mp.dailyFile(time.Now().AddDate(0, 0, -1))
+func (mp *MemoryPlugin) snapshotFile() string {
+	return filepath.Join(mp.cacheDir, mp.sessionID+".md")
+}
+
+// snapshot returns this session's long-term memory snapshot, taking one from
+// MEMORY.md when the session has none yet.
+func (mp *MemoryPlugin) snapshot() string {
+	if data, err := os.ReadFile(mp.snapshotFile()); err == nil {
+		return string(data)
+	}
+	mp.cleanSnapshots()
+	memory := readFileOrEmpty(mp.longTermFile())
+	if err := os.MkdirAll(mp.cacheDir, 0o755); err != nil {
+		slog.Warn("memory snapshot: failed to create cache dir", "error", err)
+		return memory
+	}
+	if err := os.WriteFile(mp.snapshotFile(), []byte(memory), 0o644); err != nil {
+		slog.Warn("memory snapshot: failed to save", "session", mp.sessionID, "error", err)
+	}
+	return memory
+}
+
+// cleanSnapshots removes snapshots older than snapshotMaxAge.
+func (mp *MemoryPlugin) cleanSnapshots() {
+	entries, err := os.ReadDir(mp.cacheDir)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		info, err := e.Info()
+		if err != nil || e.IsDir() || time.Since(info.ModTime()) < snapshotMaxAge {
+			continue
+		}
+		os.Remove(filepath.Join(mp.cacheDir, e.Name()))
+	}
 }
 
 func (mp *MemoryPlugin) prompt() string {
 	b := &strings.Builder{}
-	fmt.Fprintf(b, "# Long-term memory: %s\n\n%s\n\n", mp.longTermFile(), readFileOrEmpty(mp.longTermFile()))
-	fmt.Fprintf(b, "# Today's note: %s\n\n%s\n\n", mp.todayFile(), readFileOrEmpty(mp.todayFile()))
-	fmt.Fprintf(b, "# Yesterday's note: %s\n\n%s\n\n", mp.yesterdayFile(), readFileOrEmpty(mp.yesterdayFile()))
+	fmt.Fprintf(b, "# Long-term memory: %s\n\n", mp.longTermFile())
+	fmt.Fprintf(b, "This is a snapshot taken when the session started; the file may have changed since.\n\n")
+	fmt.Fprintf(b, "%s\n\n", mp.snapshot())
+	fmt.Fprintf(b, "# Daily notes: %s\n\nRead them when you need recent context.\n\n", filepath.Join(mp.memoryDir, "YYYY-MM", "YYYY-MM-DD.md"))
 	return b.String()
 }
 
+// flushMaxSteps keeps the flush within the room left by the compaction
+// threshold.
+const flushMaxSteps = 5
+
+// beforeCompacting forks the turn to write lasting notes to the memory files
+// before the history is compacted. The fork shares the turn's prompt cache.
 func (mp *MemoryPlugin) beforeCompacting(ctx agent.Context, messages agent.Messages) {
-	if len(messages) == 0 {
+	// compaction invalidates the prompt cache anyway, so the snapshot can be
+	// refreshed for free
+	defer mp.dropSnapshot()
+	turn := ctx.Turn()
+	if len(messages) == 0 || turn == nil {
 		return
 	}
 
-	subName := mp.agent.Name + "-flush"
-	sub, err := agent.New(agent.AgentConfig{
-		Name:          subName,
-		Workspace:     mp.workspace,
-		LoamPath:      mp.loamPath,
-		Model:         mp.agent.Model,
-		Params:        mp.agent.Params,
-		ContextWindow: mp.agent.ContextWindow,
-		MaxSteps:      20,
-	})
-	if err != nil {
-		slog.Warn("memory flush: failed to create sub-agent", "agent", subName, "error", err)
-		return
-	}
-	// snapshot seeds the sub-agent's context with this turn's messages via
-	// HookBuildMessages - a fresh slice so the sub-agent can never
-	// alias/mutate the real turn's data.
-	snapshot := append(agent.Messages(nil), messages...)
-	sub.Plugins = agent.Plugins{
-		{HookBuildMessages: func(ctx agent.Context, _ agent.Messages) agent.Messages { return snapshot }},
-		{Prompt: mp.prompt},
-		agentsmd.NewPlugin(mp.workspace),
-		skills.NewPlugin(mp.workspace, mp.loamPath),
-		exec.NewPlugin(mp.workspace),
-		fs.NewPlugin(mp.workspace),
-	}
-
+	req := *turn
+	req.Tools = mp.guardTools(req.Tools)
 	prompt := strings.Join([]string{
-		"Write any lasting notes to your memory files now.",
-		"Do not respond to the user. Just save the memory.",
+		"The conversation history is about to be compacted. Write any lasting notes to your memory files now.",
+		"Do not respond to the user and do not do anything else; only the memory files can be read or written.",
+		"Keep it short: append new notes, and read a file first only when you need to change what it already says.",
 		"long-term memory file: " + mp.longTermFile(),
 		"today's daily note: " + mp.todayFile(),
 	}, "\n")
 
-	slog.Info("memory flush started", "agent", subName)
-	if _, err := sub.Process(ctx, prompt); err != nil {
-		slog.Warn("memory flush failed", "agent", subName, "error", err)
+	slog.Info("memory flush started", "session", mp.sessionID)
+	if _, err := ctx.Fork(&req, messages, prompt, flushMaxSteps); err != nil {
+		slog.Warn("memory flush failed", "session", mp.sessionID, "error", err)
 	}
-	slog.Info("memory flush finished", "agent", subName)
+	slog.Info("memory flush finished", "session", mp.sessionID)
+}
+
+// guardTools keeps the tools' definitions, so the prompt cache still matches,
+// but only lets read, write and edit run on the memory files.
+func (mp *MemoryPlugin) guardTools(tools []agent.Tool) []agent.Tool {
+	guarded := make([]agent.Tool, len(tools))
+	for i, t := range tools {
+		execute := t.Execute
+		allowed := t.Name == "read" || t.Name == "write" || t.Name == "edit"
+		t.Execute = func(ctx context.Context, input json.RawMessage) (string, error) {
+			if !allowed {
+				return "", errFlushOnly
+			}
+			var in struct {
+				Path string `json:"path"`
+			}
+			if err := json.Unmarshal(input, &in); err != nil {
+				return "", err
+			}
+			if !mp.isMemoryFile(in.Path) {
+				return "", errFlushOnly
+			}
+			return execute(ctx, input)
+		}
+		guarded[i] = t
+	}
+	return guarded
+}
+
+var errFlushOnly = errors.New("only the memory files can be read or written while saving memory")
+
+func (mp *MemoryPlugin) isMemoryFile(path string) bool {
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(mp.workspace, path)
+	}
+	path = filepath.Clean(path)
+	if path == mp.longTermFile() {
+		return true
+	}
+	rel, err := filepath.Rel(mp.memoryDir, path)
+	return err == nil && rel != "." && !strings.HasPrefix(rel, "..")
+}
+
+// dropSnapshot makes the next turn take a fresh snapshot.
+func (mp *MemoryPlugin) dropSnapshot() {
+	if err := os.Remove(mp.snapshotFile()); err != nil && !os.IsNotExist(err) {
+		slog.Warn("memory snapshot: failed to remove", "session", mp.sessionID, "error", err)
+	}
 }

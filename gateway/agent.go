@@ -178,14 +178,12 @@ func (a *Agent) newAgent(sessionID string) (*agent.Agent, error) {
 			exec.NewPlugin(a.Workspace),
 			fs.NewPlugin(a.Workspace),
 			a.Store.NewPlugin(sessionID, a.Model),
+			memory.NewPlugin(a.Workspace, a.LoamPath, sessionID),
 		},
 	})
 	if err != nil {
 		return nil, err
 	}
-	ag.Plugins = append(ag.Plugins,
-		memory.NewPlugin(ag, a.Workspace, a.LoamPath),
-	)
 	a.Plugins.HookSessionAgentBuilt(a, ag)
 	return ag, nil
 }

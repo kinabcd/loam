@@ -12,7 +12,7 @@ import (
 )
 
 // DefaultContextWindow is applied to Agent.ContextWindow when the caller
-// does not set it; it feeds MemoryPlugin's flush threshold.
+// does not set it; it feeds the compaction threshold.
 const DefaultContextWindow = 131072
 
 const DefaultMaxOutputTokens = 16384
@@ -115,6 +115,7 @@ func (a *Agent) Process(parentCtx context.Context, userInput string, attachments
 		SystemPrompt:   a.Plugins.Prompt(),
 		Tools:          a.Plugins.Tools(),
 	}
+	ctx.turn = req
 
 	var result *TurnResult
 	var runErr error
@@ -156,7 +157,7 @@ func (a *Agent) Process(parentCtx context.Context, userInput string, attachments
 					Step:             step,
 					Messages:         attachImageToolResults(msgs),
 					ContextTokens:    contextTokens,
-					HighContextUsage: contextTokens >= a.ContextWindow-a.MaxOutputTokens,
+					HighContextUsage: contextTokens >= a.ContextWindow-2*a.MaxOutputTokens,
 				}
 				return a.Plugins.AfterStep(ctx, info)
 			},
@@ -164,7 +165,7 @@ func (a *Agent) Process(parentCtx context.Context, userInput string, attachments
 		if errors.Is(parentCtx.Err(), context.Canceled) {
 			// interrupted: the turn ends here with what it has done, and the
 			// rest of it (answering, recording) must not be cancelled too
-			ctx = &agentContext{Context: context.WithoutCancel(parentCtx), agent: a}
+			ctx = &agentContext{Context: context.WithoutCancel(parentCtx), agent: a, turn: req}
 			result = a.finishReply(ctx, req, result, InterruptedReply)
 			runErr = context.Canceled
 		} else if err != nil {
@@ -180,6 +181,27 @@ func (a *Agent) Process(parentCtx context.Context, userInput string, attachments
 	a.Plugins.AfterChat(ctx, req, result)
 
 	return result, runErr
+}
+
+// Fork runs prompt on top of history with req's exact system prompt and
+// tools, so the request shares the turn's prompt cache. No plugin hooks run
+// and nothing is recorded.
+//   - req: the turn to fork from; pass a copy with wrapped Tools to limit what
+//     the fork may do, keeping each tool's definition unchanged
+//   - history: the messages the turn last sent to the model
+func (a *Agent) Fork(ctx context.Context, req *TurnRequest, history Messages, prompt string, maxSteps int) (*TurnResult, error) {
+	messages := slices.Clone(history)
+	if err := messages.AppendUser(prompt); err != nil {
+		return nil, err
+	}
+	forkReq := &TurnRequest{
+		ID:             uuid.NewV7().String(),
+		RequestMessage: messages[len(messages)-1],
+		InitMessages:   messages,
+		SystemPrompt:   req.SystemPrompt,
+		Tools:          req.Tools,
+	}
+	return runToolLoop(&agentContext{Context: ctx}, a.Model, a.Params, forkReq, maxSteps, loopHooks{})
 }
 
 // finishDirectReply builds a single-step TurnResult for a reply that skips

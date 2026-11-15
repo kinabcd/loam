@@ -168,6 +168,31 @@ func TestStripToTextEmptyInput(t *testing.T) {
 	}
 }
 
+// turnContext is an agent.Context with a running turn, so compaction can fork
+// it outside agent.Process.
+type turnContext struct {
+	context.Context
+	agent *agent.Agent
+	turn  *agent.TurnRequest
+}
+
+func newTurnContext(t *testing.T, model provider.LanguageModel) agent.Context {
+	t.Helper()
+	a, err := agent.New(agent.AgentConfig{Name: "test", LoamPath: t.TempDir(), Model: model})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	return &turnContext{Context: context.Background(), agent: a, turn: &agent.TurnRequest{SystemPrompt: "turn prompt"}}
+}
+
+func (c *turnContext) EmitBeforeCompacting(messages agent.Messages) {}
+
+func (c *turnContext) Turn() *agent.TurnRequest { return c.turn }
+
+func (c *turnContext) Fork(req *agent.TurnRequest, history agent.Messages, prompt string, maxSteps int) (*agent.TurnResult, error) {
+	return c.agent.Fork(c, req, history, prompt, maxSteps)
+}
+
 // TestAfterStep_LowContextUsageIsNoop verifies that when the agent reports
 // low context usage, AfterStep returns the history unchanged and never calls
 // the model.
@@ -200,12 +225,12 @@ func TestAfterStep_HighContextUsageCompacts(t *testing.T) {
 	sess := &Session{ID: "s1"}
 	sess.Messages.AppendUser("hello")
 	model := &recordingModel{reply: "the summary"}
-	sp := &SessionPlugin{model: model, session: sess}
+	sp := &SessionPlugin{session: sess}
 
 	var in agent.Messages
 	in.AppendUser("hello")
 	in.AppendAssistant("hi")
-	out := sp.AfterStep(agent.NewContext(context.Background()), agent.AfterStepInfo{
+	out := sp.AfterStep(newTurnContext(t, model), agent.AfterStepInfo{
 		Step:             1,
 		Messages:         in,
 		ContextTokens:    100000,
@@ -225,20 +250,35 @@ func TestAfterStep_HighContextUsageCompacts(t *testing.T) {
 	}
 }
 
+func TestAfterStep_CompactionWithoutTurnKeepsHistory(t *testing.T) {
+	sp := &SessionPlugin{session: &Session{ID: "s1"}}
+	var in agent.Messages
+	in.AppendUser("hello")
+	in.AppendAssistant("hi")
+	out := sp.AfterStep(agent.NewContext(context.Background()), agent.AfterStepInfo{
+		Step:             1,
+		Messages:         in,
+		HighContextUsage: true,
+	})
+	if !reflect.DeepEqual(out, in) {
+		t.Fatalf("expected the history unchanged when there is no turn to fork, got %+v", out)
+	}
+}
+
 // TestAfterStep_HighContextUsageKeepsToolRoundTail verifies that when the
 // history ends on a tool result, the last assistant message and everything
 // after it are kept verbatim after the summary.
 func TestAfterStep_HighContextUsageKeepsToolRoundTail(t *testing.T) {
 	sess := &Session{ID: "s1"}
 	model := &recordingModel{reply: "the summary"}
-	sp := &SessionPlugin{model: model, session: sess}
+	sp := &SessionPlugin{session: sess}
 
 	var in agent.Messages
 	in.AppendUser("hello")
 	in.AppendAssistant("let me check")
 	in.AppendAssistant("", agent.ToolCall{ID: "1", Name: "exec"})
 	in.AppendTool(agent.ToolResult{ToolCallID: "1", ToolName: "exec", Output: "out"})
-	out := sp.AfterStep(agent.NewContext(context.Background()), agent.AfterStepInfo{
+	out := sp.AfterStep(newTurnContext(t, model), agent.AfterStepInfo{
 		Step:             1,
 		Messages:         in,
 		ContextTokens:    100000,
@@ -259,11 +299,13 @@ func TestAfterStep_HighContextUsageKeepsToolRoundTail(t *testing.T) {
 }
 
 // compactingModel streams a fixed reply with usage high enough to trip
-// HighContextUsage, and answers DoGenerate (compaction/summary) with a
-// fixed summary.
+// HighContextUsage, and answers compaction and summary requests with a fixed
+// summary.
 type compactingModel struct {
 	reply   string
 	summary string
+	// forks records the compaction forks' requests.
+	forks []provider.GenerateParams
 }
 
 func (m *compactingModel) ModelID() string { return "fake-compacting" }
@@ -273,8 +315,13 @@ func (m *compactingModel) DoGenerate(ctx context.Context, params provider.Genera
 }
 
 func (m *compactingModel) DoStream(ctx context.Context, params provider.GenerateParams) (*provider.StreamResult, error) {
+	text := m.reply
+	if last := params.Messages[len(params.Messages)-1]; last.Content[0].Text == compactionPrompt {
+		m.forks = append(m.forks, params)
+		text = m.summary
+	}
 	ch := make(chan provider.StreamChunk, 2)
-	ch <- provider.StreamChunk{Type: provider.ChunkText, Text: m.reply}
+	ch <- provider.StreamChunk{Type: provider.ChunkText, Text: text}
 	ch <- provider.StreamChunk{Type: provider.ChunkFinish, FinishReason: provider.FinishStop, Usage: provider.Usage{InputTokens: 120000}}
 	close(ch)
 	return &provider.StreamResult{Stream: ch}, nil
@@ -298,7 +345,7 @@ func TestAfterChatReceivesCompactedHistory(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
-	a.Plugins = agent.Plugins{store.NewPlugin(sessionID, a.Model)}
+	a.Plugins = agent.Plugins{{Prompt: func() string { return "turn prompt" }}, store.NewPlugin(sessionID, a.Model)}
 
 	if _, err := a.Process(context.Background(), "hello"); err != nil {
 		t.Fatalf("Process: %v", err)
@@ -313,6 +360,26 @@ func TestAfterChatReceivesCompactedHistory(t *testing.T) {
 	}
 	if sess.Messages[0].Role != provider.RoleUser || !strings.Contains(sess.Messages[0].Content[0].Text, "the summary") {
 		t.Fatalf("expected persisted history to start with the compacted summary, got %+v", sess.Messages[0])
+	}
+	if len(model.forks) != 1 {
+		t.Fatalf("expected compaction to fork the turn once, got %d", len(model.forks))
+	}
+	if !strings.HasPrefix(model.forks[0].System, "turn prompt") {
+		t.Fatalf("expected the fork to reuse the turn's system prompt, got %q", model.forks[0].System)
+	}
+}
+
+func TestDenyToolsKeepsDefinitions(t *testing.T) {
+	tool := agent.NewTool("exec", "run a command", "", func(ctx context.Context, in struct{}) (string, error) { return "ran", nil })
+	denied := denyTools([]agent.Tool{tool})
+	if denied[0].Name != tool.Name || string(denied[0].InputSchema) != string(tool.InputSchema) {
+		t.Fatalf("expected the tool definition to stay unchanged, got %+v", denied[0])
+	}
+	if _, err := denied[0].Execute(context.Background(), []byte("{}")); err == nil {
+		t.Fatalf("expected the denied tool to refuse the call")
+	}
+	if out, _ := tool.Execute(context.Background(), []byte("{}")); out != "ran" {
+		t.Fatalf("denyTools must not change the original tool, got %q", out)
 	}
 }
 

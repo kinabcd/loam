@@ -52,15 +52,12 @@ a, err := agent.New(agent.AgentConfig{
         exec.NewPlugin(workspace),
         fs.NewPlugin(workspace),
         store.NewPlugin(sessionID, model),
+        memory.NewPlugin(workspace, loamPath, sessionID),
     },
 })
 if err != nil {
     // ...
 }
-// 需要長期記憶時，再補上依賴 agent 本身的 plugin：
-a.Plugins = append(a.Plugins,
-    memory.NewPlugin(a, workspace, loamPath),
-)
 
 result, err := a.Process(ctx, "幫我看一下這個 repo 的結構")
 if err != nil {
@@ -71,10 +68,7 @@ fmt.Println(result.Text)
 
 ### Plugin 順序
 
-`Plugins` 依 slice 順序執行所有 hook（`Prompt`／`Tools`／`BuildMessages`／`BeforeChat`／`AfterChat` 等）。慣例上：
-
-1. 不依賴 agent 的 plugin（`agentsmd`／`soul`／`skills`／`exec`／`fs`／`session`）直接放進 `AgentConfig.Plugins`。
-2. 需要 `*agent.Agent` 參數的 plugin（`memory`）必須在 `New` 回傳後 `append` 到 `a.Plugins`。
+`Plugins` 依 slice 順序執行所有 hook（`Prompt`／`Tools`／`BuildMessages`／`BeforeChat`／`AfterChat` 等），system prompt 也依這個順序串接。
 
 ## `Plugin`
 
@@ -99,6 +93,12 @@ type Plugin struct {
 }
 ```
 
+hook 收到的 `ctx` 實際上是 `agent.Context`，除了 `context.Context` 之外還提供：
+
+- `EmitBeforeCompacting(messages)`：通知各 plugin 的 `HookBeforeCompacting`。
+- `Turn()`：進行中的 `TurnRequest`，在 `Process` 之外為 nil。
+- `Fork(req, history, prompt, maxSteps)`：用進行中回合的 agent 執行 `Agent.Fork`，在 `Process` 之外回傳錯誤。
+
 `HookAfterStep` 收到的 `AfterStepInfo`：
 
 ```go
@@ -113,7 +113,7 @@ type AfterStepInfo struct {
 - `Step`：剛完成的 step 編號（1 起算）。
 - `Messages`：目前的歷史（已含本 step 的 round-trip）；hook 回傳值取代它。
 - `ContextTokens`：本 step 的 context token 用量（input + cache read + cache write + output），由 loop 計算後傳上層。
-- `HighContextUsage`：`ContextTokens` 是否超過 `ContextWindow/2`，由 `Agent` 層計算（loop 不知道 `ContextWindow`），可據此決定要不要壓縮。
+- `HighContextUsage`：`ContextTokens` 是否已達 `ContextWindow - 2*MaxOutputTokens`（多留一份輸出空間給壓縮前的 fork），由 `Agent` 層計算（loop 不知道 `ContextWindow`），可據此決定要不要壓縮。
 
 各 hook 的用途：
 
@@ -258,6 +258,18 @@ func (a *Agent) Process(ctx context.Context, userInput string, attachments ...At
 - model 呼叫失敗時，錯誤訊息（`發生錯誤：...`）成為該回合的回覆，已完成的步驟保留，`Process` 仍回傳該錯誤。
 - `ctx` 被取消時回合中斷：不再發起新的 model 呼叫，以 `InterruptedReply`（`（使用者中斷了這個回合）`，留在歷史中讓 model 知道工作停下的原因）結束，已完成的步驟保留；`HookAnswer`／`HookAfterChat` 改用不會被取消的 context 照常執行（回覆、存檔），`Process` 回傳 `context.Canceled`。
 
+## `Fork`
+
+```go
+func (a *Agent) Fork(ctx context.Context, req *TurnRequest, history Messages, prompt string, maxSteps int) (*TurnResult, error)
+```
+
+沿用某個回合的 system prompt、tools 與歷史，在後面接上 `prompt` 另跑一段，讓請求與該回合共用 prompt cache（例如壓縮前的記憶整理）。
+
+- 不執行任何 plugin hook，也不會存回 session。
+- 要限制 fork 能做的事時，傳入 `req` 的副本並包裝 `Tools` 的 `Execute`；工具定義（名稱、描述、schema、順序）要維持不變，否則 cache 對不上。
+- Model 與 `Params` 用 `a` 自己的。
+
 ## 製作一個新的 Plugin
 
 在 `plugins/` 下建一個獨立套件，提供 `NewPlugin(...) *agent.Plugin`，只填需要的 hook（其餘留 nil 即跳過），再放進 `AgentConfig.Plugins`。最簡單的例子——只貢獻 system prompt：
@@ -305,11 +317,11 @@ agent plugin 各自是 `plugins/` 下的獨立套件，皆提供 `NewPlugin(...)
 | `agentsmd` | `plugins/agentsmd/` | 讀 `<workspace>/AGENTS.md`，作為 `Prompt()` 內容 |
 | `soul` | `plugins/soul/` | 讀 `<loam_path>/SOUL.md`，作為 `Prompt()` 內容 |
 | `skills` | `plugins/skills/` | 掃描 `<loam_path>/skills` 與 `<workspace>/.agents/skills` 的技能清單，作為 `Prompt()` 內容；同名技能以 `.agents/skills` 為準 |
-| `memory` | `plugins/memory/` | 長期記憶＋每日筆記；`Prompt()` 併入 system prompt，`AfterChat` 視需要另開一次性子 Agent 整理寫入記憶檔 |
+| `memory` | `plugins/memory/` | 長期記憶＋每日筆記；詳見該套件 README.md |
 | `exec` | `plugins/exec/` | `exec`（shell 執行，預設 5 分鐘 timeout，輸出純文字並截斷） |
 | `fs` | `plugins/fs/` | `read`／`write`／`edit` 檔案工具 |
 | `session` | `plugins/session/` | session 持久化：載入／存檔、compaction、Session Summary |
 
-`session` 的 plugin 由 `*Store` 建立：`store.NewPlugin(sessionID, model)`。壓縮由 agent 的 `HighContextUsage` 訊號驅動（context token 數超過 `ContextWindow/2`），不需要 `triggerSize`。
+`session` 的 plugin 由 `*Store` 建立：`store.NewPlugin(sessionID, model)`。壓縮由 agent 的 `HighContextUsage` 訊號驅動（context token 數達到 `ContextWindow - 2*MaxOutputTokens`），不需要 `triggerSize`。
 
 **執行安全性**：所有工具（`exec`／`read`／`write`／`edit`）皆**不經確認、自動執行**。若之後需要權限閘門（allowlist／confirmation），可透過 `HookBeforeToolCall`／`HookAfterToolCall` hook 擴充。

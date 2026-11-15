@@ -36,7 +36,7 @@ func (s *Store) NewPlugin(sessionID string, model provider.LanguageModel) *agent
 ```
 
 - `Load` 對不存在的 ID 回傳空的新 session（非錯誤），讓 `-session <id>` 兼作「缺檔即建立」。
-- `NewPlugin` 回傳綁定該 Store 的 `SessionPlugin`；`model` 供摘要與壓縮使用。
+- `NewPlugin` 回傳綁定該 Store 的 `SessionPlugin`；`model` 供產生 session 摘要使用。
 
 ## `SessionPlugin`
 
@@ -45,5 +45,5 @@ func (s *Store) NewPlugin(sessionID string, model provider.LanguageModel) *agent
 - **建立**：`HookBeforeChat` 時若 session 尚未存檔，先存一個空的 session，讓列表在第一輪對話進行中就能看到它。
 - **持久化**：每輪對話結束後把 loop 的最終歷史（若觸發過壓縮，即壓縮後的歷史）存回磁碟。
 - **Summary**：每輪結束後若 session 還沒有摘要，自動產生一句話摘要（≤20 字）存入 `summary.txt`，供 `-r` 列出 session 時顯示。已有摘要（包含使用者手動修改過的）不會被覆寫；用 `SetSummary` 設成空字串則會在下一輪重新產生。
-- **壓縮**：在 `HookAfterStep` 中，當 agent 回報 `HighContextUsage` 時，自動把完整歷史改寫成一份摘要，避免 context 無限累積。若歷史結尾是 tool result（模型正在 tool round 中），最後一則 assistant 訊息及其後的訊息會原樣保留。壓縮是破壞性操作，原始對話內容不會保留。
+- **壓縮**：在 `HookAfterStep` 中，當 agent 回報 `HighContextUsage` 時，自動把完整歷史改寫成一份摘要，避免 context 無限累積。若歷史結尾是 tool result（模型正在 tool round 中），最後一則 assistant 訊息及其後的訊息會原樣保留。摘要由 `ctx.Fork` 接著這一回合產生，與該回合共用 prompt cache；fork 保留原本的工具定義但拒絕所有工具呼叫。壓縮是破壞性操作，原始對話內容不會保留。
 - **`/compact` 指令**：透過 `agent.Plugin.Commands` 註冊，無條件壓縮（不看 `HighContextUsage`）並立即存檔，跳過 LLM 呼叫；下一輪從壓縮後的歷史開始。

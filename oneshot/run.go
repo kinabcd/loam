@@ -113,14 +113,12 @@ func Run(ctx context.Context, opts Options) error {
 			exec.NewPlugin(workspace),
 			fs.NewPlugin(workspace),
 			store.NewPlugin(sessionID, model),
+			memory.NewPlugin(workspace, loamPath, sessionID),
 		},
 	})
 	if err != nil {
 		return fmt.Errorf("cannot create agent: %w", err)
 	}
-	a.Plugins = append(a.Plugins,
-		memory.NewPlugin(a, workspace, loamPath),
-	)
 
 	switch opts.Mode {
 	case "stream-jsonl":

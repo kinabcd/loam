@@ -1,9 +1,11 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"strconv"
 	"strings"
 	"sync"
@@ -638,5 +640,63 @@ func TestForkReusesTurnPrefixWithoutHooks(t *testing.T) {
 	}
 	if len(history) != 2 {
 		t.Fatalf("Fork must not modify the caller's history, got %d messages", len(history))
+	}
+}
+
+func TestProcessLogsWhyTurnFinished(t *testing.T) {
+	var buf bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&buf, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
+	echo := NewTool("echo", "echo", "", func(ctx context.Context, in struct {
+		Text string `json:"text"`
+	}) (string, error) {
+		return in.Text, nil
+	})
+	cases := []struct {
+		name   string
+		model  provider.LanguageModel
+		steps  int
+		input  string
+		reason string
+	}{
+		{"stop", &streamingFakeModel{text: "hi"}, 0, "hello", "stop"},
+		{"max_steps", &toolCallFakeModel{}, 1, "hello", "max_steps"},
+		{"error", failingModel{}, 0, "hello", "error"},
+		{"command", &streamingFakeModel{}, 0, "/ping", "command"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			buf.Reset()
+			a := newTestAgent(t, c.model)
+			if c.steps > 0 {
+				a.MaxSteps = c.steps
+			}
+			a.Plugins = Plugins{{
+				Tools: func() []Tool { return []Tool{echo} },
+				Commands: func() []Command {
+					return []Command{{Name: "ping", Run: func(ctx Context, req *TurnRequest) string { return "pong" }}}
+				},
+			}}
+			a.Process(context.Background(), c.input)
+
+			var entry map[string]any
+			for _, line := range strings.Split(strings.TrimSpace(buf.String()), "\n") {
+				var e map[string]any
+				if json.Unmarshal([]byte(line), &e) == nil && e["msg"] == "turn finished" {
+					entry = e
+				}
+			}
+			if entry == nil {
+				t.Fatalf("expected a turn finished log, got %q", buf.String())
+			}
+			if entry["reason"] != c.reason {
+				t.Fatalf("reason = %v, want %q", entry["reason"], c.reason)
+			}
+			if _, hasErr := entry["error"]; hasErr != (c.reason == "error") {
+				t.Fatalf("error attr present = %v for reason %q", hasErr, c.reason)
+			}
+		})
 	}
 }

@@ -119,6 +119,7 @@ func (a *Agent) Process(parentCtx context.Context, userInput string, attachments
 
 	var result *TurnResult
 	var runErr error
+	var reason string
 	// BeforeChat runs for every turn, including triggered commands, and may
 	// rewrite req.InitMessages (e.g. compaction).
 	a.Plugins.BeforeChat(ctx, req)
@@ -128,6 +129,7 @@ func (a *Agent) Process(parentCtx context.Context, userInput string, attachments
 	// whatever it leaves there.
 	if cmd, _, ok := a.Plugins.MatchCommand(userInput); ok {
 		result = a.finishDirectReply(ctx, req, cmd.Run(ctx, req))
+		reason = "command"
 	} else {
 		var err error
 		result, err = runToolLoop(ctx, a.Model, a.Params, req, a.MaxSteps, loopHooks{
@@ -168,19 +170,48 @@ func (a *Agent) Process(parentCtx context.Context, userInput string, attachments
 			ctx = &agentContext{Context: context.WithoutCancel(parentCtx), agent: a, turn: req}
 			result = a.finishReply(ctx, req, result, InterruptedReply)
 			runErr = context.Canceled
+			reason = "interrupted"
 		} else if err != nil {
 			// the failure becomes the turn's reply, so plugins treat it like
 			// any other answer (shown, recorded) and the caller still gets
 			// the error
 			result = a.finishReply(ctx, req, result, "發生錯誤："+err.Error())
 			runErr = err
+			reason = "error"
+		} else if result.StepsExhausted {
+			reason = "max_steps"
+		} else {
+			reason = string(result.FinishReason)
 		}
 	}
 
 	a.Plugins.Answer(ctx, result)
 	a.Plugins.AfterChat(ctx, req, result)
 
+	a.logTurnFinished(req, result, reason, runErr)
 	return result, runErr
+}
+
+// logTurnFinished logs why the turn ended and its total token usage.
+func (a *Agent) logTurnFinished(req *TurnRequest, result *TurnResult, reason string, err error) {
+	if reason == "" {
+		reason = "empty"
+	}
+	u := result.TotalUsage
+	attrs := []any{
+		"agent", a.Name,
+		"turn", req.ID,
+		"reason", reason,
+		"steps", len(result.Steps),
+		"input_tokens", u.InputTokens,
+		"cache_read_tokens", u.CacheReadTokens,
+		"cache_write_tokens", u.CacheWriteTokens,
+		"output_tokens", u.OutputTokens,
+	}
+	if err != nil && !errors.Is(err, context.Canceled) {
+		attrs = append(attrs, "error", err)
+	}
+	slog.Info("turn finished", attrs...)
 }
 
 // Fork runs prompt on top of history with req's exact system prompt and

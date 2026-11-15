@@ -257,6 +257,7 @@ func (a *Agent) Process(ctx context.Context, userInput string, attachments ...At
 - `Agent` 本身不保存任何 session 狀態；持久化完全由 `SessionPlugin` 負責。
 - model 呼叫失敗時，錯誤訊息（`發生錯誤：...`）成為該回合的回覆，已完成的步驟保留，`Process` 仍回傳該錯誤。
 - `ctx` 被取消時回合中斷：不再發起新的 model 呼叫，以 `InterruptedReply`（`（使用者中斷了這個回合）`，留在歷史中讓 model 知道工作停下的原因）結束，已完成的步驟保留；`HookAnswer`／`HookAfterChat` 改用不會被取消的 context 照常執行（回覆、存檔），`Process` 回傳 `context.Canceled`。
+- 每個回合結束時印一行 `Info` 等級的 `turn finished` log，帶 `reason` 與整個回合的 token 用量（`input_tokens`／`cache_read_tokens`／`cache_write_tokens`／`output_tokens`）。`reason` 是最後一步的 finish reason（例如 `stop`、`length`），或 `max_steps`（步數用完）、`interrupted`、`error`（附 `error` 欄位）、`command`（觸發指令，沒有呼叫模型）。
 
 ## `Fork`
 

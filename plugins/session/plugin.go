@@ -9,17 +9,14 @@ import (
 	"time"
 
 	"github.com/kinabcd/loam/agent"
-	"github.com/zendev-sh/goai"
 	"github.com/zendev-sh/goai/provider"
 )
 
 // SessionPlugin owns <loamPath>/sessions/<id>.json end to end - the only
 // thing in this package that holds a *Session across calls.
 // HookBuildMessages reloads the session each turn; HookAfterStep compacts the
-// history when context usage is high; HookAfterChat generates the Session
-// summary and writes the session back.
+// history when context usage is high; HookAfterChat writes the session back.
 type SessionPlugin struct {
-	model   provider.LanguageModel
 	store   *Store
 	session *Session
 
@@ -28,9 +25,15 @@ type SessionPlugin struct {
 	currentPage *Page
 }
 
-// BeforeChat saves an empty session if this one has never been saved, so it
-// shows up in session lists while its first turn is still running.
+// BeforeChat names the session after the user's message when it has no
+// summary yet, and saves an empty session if this one has never been saved,
+// so it shows up in session lists while its first turn is still running.
 func (sp *SessionPlugin) BeforeChat(ctx agent.Context, req *agent.TurnRequest) {
+	if text := strings.TrimSpace(req.Text()); text != "" {
+		if err := sp.store.setSummaryIfEmpty(sp.session.ID, text); err != nil {
+			slog.Warn("session summary save failed", "session", sp.session.ID, "error", err)
+		}
+	}
 	if sp.store.exists(sp.session.ID) {
 		return
 	}
@@ -110,10 +113,9 @@ func (sp *SessionPlugin) compactCommand(ctx agent.Context, req *agent.TurnReques
 
 // AfterChat updates sp.session with this turn's final messages (the loop's
 // final history, already compacted if HookAfterStep or a "/compact" command
-// fired), generates the Session Summary, then persists it.
+// fired), then persists it.
 func (sp *SessionPlugin) AfterChat(ctx agent.Context, req *agent.TurnRequest, result *agent.TurnResult) {
 	sp.session.Messages = result.FinalMessages
-	sp.generateSummary(ctx)
 	sp.recordTurn(req, result)
 	if err := sp.store.Save(sp.session); err != nil {
 		slog.Warn("session save failed", "session", sp.session.ID, "error", err)
@@ -169,10 +171,6 @@ const compactionPrompt = "對話歷史即將被壓縮。請把以上對話整理
 const compactionMaxSteps = 3
 
 var errCompacting = errors.New("tools are unavailable while the conversation is being compacted; reply with the summary only")
-
-var disableThinkingOption = goai.WithProviderOptions(map[string]any{
-	"thinking": map[string]any{"type": "disabled"},
-})
 
 // AfterStep compacts the history when the agent reports high context usage.
 // It is the HookAfterStep implementation: the agent computes
@@ -266,91 +264,4 @@ func denyTools(tools []agent.Tool) []agent.Tool {
 		denied[i] = t
 	}
 	return denied
-}
-
-// stripToText reduces messages to a lightweight, text-only transcript: plain
-// text parts are kept, tool calls collapse to a short marker, and tool
-// results / image / file attachments are dropped entirely.
-//
-// Dropping tool-result (role "tool") messages can leave two same-role
-// messages adjacent, which most chat APIs reject, so adjacent same-role
-// messages are merged into one instead of left as separate entries.
-func stripToText(messages agent.Messages) agent.Messages {
-	out := make(agent.Messages, 0, len(messages))
-	for _, m := range messages {
-		var parts []provider.Part
-		for _, p := range m.Content {
-			switch p.Type {
-			case provider.PartText:
-				if p.Text != "" {
-					parts = append(parts, provider.Part{Type: provider.PartText, Text: p.Text})
-				}
-			case provider.PartToolCall:
-				parts = append(parts, provider.Part{Type: provider.PartText, Text: "[使用了工具: " + p.ToolName + "]"})
-			}
-		}
-		if len(parts) == 0 {
-			continue
-		}
-		if n := len(out); n > 0 && out[n-1].Role == m.Role {
-			out[n-1].Content = append(out[n-1].Content, parts...)
-			continue
-		}
-		out = append(out, provider.Message{Role: m.Role, Content: parts})
-	}
-	return out
-}
-
-const summarySystemPrompt = "你是對話摘要產生器。你的唯一任務是把使用者提供的對話記錄濃縮成一句極簡摘要。" +
-	"規則：只輸出這一句話本身；最多 20 個字；不要換行；不要條列；不要加引號、前綴（例如「摘要：」）或任何說明；不要逐字重複或繼續對話內容；不要超過 20 個字。"
-
-const summaryUserPrompt = "以上是完整對話記錄。請依照系統指示的規則，直接輸出這句摘要，不要做其他任何事。"
-
-// MaxSummaryLen caps a session summary's length (in runes) as a defensive
-// backstop - the prompt already asks for <=20 characters, but models don't
-// always obey exactly.
-const MaxSummaryLen = 40
-
-// generateSummary starts producing the session summary in the background
-// from a lightweight, text-only view of the history, unless the session
-// already has one. Failures are logged and otherwise ignored: they must
-// never interrupt Process.
-func (sp *SessionPlugin) generateSummary(ctx agent.Context) {
-	id := sp.session.ID
-	if sp.store.Summary(id) != "" {
-		return
-	}
-	lightMessages := stripToText(sp.session.Messages)
-	if len(lightMessages) == 0 {
-		return
-	}
-	// lightMessages ends on whichever role the real conversation ended on
-	// (usually assistant). Without a trailing user turn actually asking for
-	// the summary, some models just continue the assistant's last message
-	// (or ignore the system prompt outright) instead of answering it -
-	// found by testing: the "summary" came back as the start of the
-	// model's own previous long answer. Appending an explicit user request
-	// gives the model a live turn to respond to.
-	messages := agent.Messages(lightMessages)
-	messages.AppendUser(summaryUserPrompt)
-	bg := context.WithoutCancel(ctx)
-	sp.store.background.Go(func() {
-		result, err := goai.GenerateText(bg, sp.model,
-			goai.WithSystem(summarySystemPrompt),
-			goai.WithMessages(messages...),
-			goai.WithMaxSteps(1),
-			disableThinkingOption,
-		)
-		if err != nil {
-			slog.Warn("session summary generation failed", "session", id, "error", err)
-			return
-		}
-		if strings.TrimSpace(result.Text) == "" {
-			slog.Warn("session summary generation returned no text", "session", id, "finish_reason", result.FinishReason)
-			return
-		}
-		if err := sp.store.setSummaryIfEmpty(id, result.Text); err != nil {
-			slog.Warn("session summary save failed", "session", id, "error", err)
-		}
-	})
 }

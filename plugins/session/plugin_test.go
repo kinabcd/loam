@@ -12,11 +12,8 @@ import (
 	"github.com/zendev-sh/goai/provider"
 )
 
-// recordingModel is a non-streaming fake that returns a fixed reply and
-// records the Messages it was called with, in call order.
-// recordingModel records every call. Appends are locked because a background
-// summary call can overlap the next turn's call; tests read calls only after
-// store.Wait().
+// recordingModel returns a fixed reply and records the Messages it was
+// called with, in call order.
 type recordingModel struct {
 	reply string
 	mu    sync.Mutex
@@ -47,7 +44,7 @@ func (m *recordingModel) DoStream(ctx context.Context, params provider.GenerateP
 
 // TestSessionPluginPersistsAndReloads is a regression test for
 // plugin.go: HookAfterChat must save this turn's (compacted,
-// summarized) session to disk, and a *separate* Agent+SessionPlugin pointed
+// session to disk, and a *separate* Agent+SessionPlugin pointed
 // at the same store/session ID - starting from a bare &Session{ID: ...},
 // exactly like gateway/gateway.go's per-dispatch newAgent - must see turn
 // one's history via HookBuildMessages on its very first Process call.
@@ -61,14 +58,13 @@ func TestSessionPluginPersistsAndReloads(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewStore: %v", err)
 	}
-	t.Cleanup(store.Wait) // background summary must finish before TempDir removal
 
 	model1 := &recordingModel{reply: "Hi there!"}
 	a1, err := agent.New(agent.AgentConfig{Name: "test", LoamPath: loamPath, Model: model1})
 	if err != nil {
 		t.Fatalf("New (agent 1): %v", err)
 	}
-	a1.Plugins = agent.Plugins{store.NewPlugin(sessionID, a1.Model)}
+	a1.Plugins = agent.Plugins{store.NewPlugin(sessionID)}
 
 	if _, err := a1.Process(context.Background(), "hello"); err != nil {
 		t.Fatalf("Process (turn 1): %v", err)
@@ -79,92 +75,21 @@ func TestSessionPluginPersistsAndReloads(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New (agent 2): %v", err)
 	}
-	a2.Plugins = agent.Plugins{store.NewPlugin(sessionID, a2.Model)}
+	a2.Plugins = agent.Plugins{store.NewPlugin(sessionID)}
 
 	if _, err := a2.Process(context.Background(), "second message"); err != nil {
 		t.Fatalf("Process (turn 2): %v", err)
 	}
 
-	store.Wait()
 	if len(model2.calls) == 0 {
 		t.Fatalf("expected at least one model call")
 	}
-	// calls[0] is the main chat call; any later call is generateSummary's.
 	got := model2.calls[0]
 	if len(got) < 3 {
 		t.Fatalf("expected turn 1's history plus this turn's message to be reloaded from disk, got %d messages: %+v", len(got), got)
 	}
 	if got[0].Role != provider.RoleUser || got[0].Content[0].Text != "hello" {
 		t.Fatalf("expected reloaded history to start with turn 1's user message, got %+v", got[0])
-	}
-}
-
-func TestStripToTextKeepsPlainText(t *testing.T) {
-	var msgs agent.Messages
-	msgs.AppendUser("hello")
-	msgs.AppendAssistant("hi there")
-	got := stripToText(msgs)
-	if len(got) != 2 {
-		t.Fatalf("expected 2 messages, got %d", len(got))
-	}
-	if got[0].Content[0].Text != "hello" || got[1].Content[0].Text != "hi there" {
-		t.Fatalf("unexpected content: %+v", got)
-	}
-}
-
-func TestStripToTextDropsAttachmentsAndToolResults(t *testing.T) {
-	var msgs agent.Messages
-	msgs.AppendUser("look at this")
-	att, _ := agent.MediaToAttachment("data:image/png;base64,xx")
-	msgs.AppendUser("", att)
-	msgs.AppendAssistant("", agent.ToolCall{ID: "1", Name: "exec"})
-	msgs.AppendTool(agent.ToolResult{ToolCallID: "1", ToolName: "exec", Output: "some huge output"})
-	msgs.AppendAssistant("done")
-	got := stripToText(msgs)
-
-	for _, m := range got {
-		for _, p := range m.Content {
-			if p.Type != provider.PartText {
-				t.Fatalf("expected only PartText after stripping, found %v", p.Type)
-			}
-		}
-	}
-
-	// The image-only message contributes nothing and must be dropped
-	// entirely, not left behind as an empty message.
-	for _, m := range got {
-		if len(m.Content) == 0 {
-			t.Fatalf("stripToText must not emit empty messages: %+v", got)
-		}
-	}
-}
-
-func TestStripToTextMergesAdjacentSameRoleMessages(t *testing.T) {
-	// Regression test: dropping a tool-result message must not leave two
-	// consecutive assistant messages, which most chat APIs reject.
-	var msgs agent.Messages
-	msgs.AppendUser("run ls")
-	msgs.AppendAssistant("", agent.ToolCall{ID: "1", Name: "exec"})
-	msgs.AppendTool(agent.ToolResult{ToolCallID: "1", ToolName: "exec", Output: "file1\nfile2"})
-	msgs.AppendAssistant("there are two files")
-	got := stripToText(msgs)
-
-	for i := 1; i < len(got); i++ {
-		if got[i].Role == got[i-1].Role {
-			t.Fatalf("found adjacent same-role messages at index %d: %+v", i, got)
-		}
-	}
-	if len(got) != 2 {
-		t.Fatalf("expected the two assistant entries to merge into one, got %d messages: %+v", len(got), got)
-	}
-	if got[1].Role != provider.RoleAssistant {
-		t.Fatalf("expected merged message to be assistant, got %v", got[1].Role)
-	}
-}
-
-func TestStripToTextEmptyInput(t *testing.T) {
-	if got := stripToText(nil); len(got) != 0 {
-		t.Fatalf("expected empty result for empty input, got %+v", got)
 	}
 }
 
@@ -199,7 +124,7 @@ func (c *turnContext) Fork(req *agent.TurnRequest, history agent.Messages, promp
 func TestAfterStep_LowContextUsageIsNoop(t *testing.T) {
 	sess := &Session{ID: "s1"}
 	sess.Messages.AppendUser("hello")
-	sp := &SessionPlugin{model: &recordingModel{reply: "summary"}, session: sess}
+	sp := &SessionPlugin{session: sess}
 
 	var in agent.Messages
 	in.AppendUser("hello")
@@ -338,14 +263,13 @@ func TestAfterChatReceivesCompactedHistory(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewStore: %v", err)
 	}
-	t.Cleanup(store.Wait) // background summary must finish before TempDir removal
 
 	model := &compactingModel{reply: "hi", summary: "the summary"}
 	a, err := agent.New(agent.AgentConfig{Name: "test", LoamPath: loamPath, Model: model})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
-	a.Plugins = agent.Plugins{{Prompt: func() string { return "turn prompt" }}, store.NewPlugin(sessionID, a.Model)}
+	a.Plugins = agent.Plugins{{Prompt: func() string { return "turn prompt" }}, store.NewPlugin(sessionID)}
 
 	if _, err := a.Process(context.Background(), "hello"); err != nil {
 		t.Fatalf("Process: %v", err)
@@ -394,14 +318,13 @@ func TestCompactCommand(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewStore: %v", err)
 	}
-	t.Cleanup(store.Wait) // background summary must finish before TempDir removal
 
 	model := &recordingModel{reply: "the summary"}
 	a, err := agent.New(agent.AgentConfig{Name: "test", LoamPath: loamPath, Model: model})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
-	a.Plugins = agent.Plugins{store.NewPlugin(sessionID, a.Model)}
+	a.Plugins = agent.Plugins{store.NewPlugin(sessionID)}
 
 	// Seed a multi-message history.
 	if _, err := a.Process(context.Background(), "first"); err != nil {
@@ -412,7 +335,6 @@ func TestCompactCommand(t *testing.T) {
 	}
 
 	// Reset the call count so we can count only the /compact turn's calls.
-	store.Wait()
 	model.calls = nil
 
 	result, err := a.Process(context.Background(), "/compact")
@@ -422,9 +344,7 @@ func TestCompactCommand(t *testing.T) {
 	if !strings.Contains(result.Text(), "已壓縮") {
 		t.Fatalf("expected a compaction confirmation reply, got %q", result.Text())
 	}
-	store.Wait()
-	// One LLM call: the compaction itself. The summary already exists from
-	// the seed turns, so AfterChat does not generate it again.
+	// One LLM call: the compaction itself.
 	if len(model.calls) != 1 {
 		t.Fatalf("expected 1 LLM call (compaction only), got %d", len(model.calls))
 	}
@@ -449,12 +369,10 @@ func TestCompactCommand(t *testing.T) {
 	}
 
 	// The next turn must start from the compacted history, not the full one.
-	store.Wait()
 	model.calls = nil
 	if _, err := a.Process(context.Background(), "next"); err != nil {
 		t.Fatalf("Process (next): %v", err)
 	}
-	store.Wait()
 	if len(model.calls) == 0 {
 		t.Fatalf("expected a model call for the next turn")
 	}
@@ -477,19 +395,17 @@ func TestNonCompactPassesThrough(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewStore: %v", err)
 	}
-	t.Cleanup(store.Wait) // background summary must finish before TempDir removal
 
 	model := &recordingModel{reply: "hi"}
 	a, err := agent.New(agent.AgentConfig{Name: "test", LoamPath: loamPath, Model: model})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
-	a.Plugins = agent.Plugins{store.NewPlugin(sessionID, a.Model)}
+	a.Plugins = agent.Plugins{store.NewPlugin(sessionID)}
 
 	if _, err := a.Process(context.Background(), "hello"); err != nil {
 		t.Fatalf("Process: %v", err)
 	}
-	store.Wait()
 	if len(model.calls) == 0 {
 		t.Fatalf("expected the model to be called for a normal message")
 	}
@@ -502,7 +418,7 @@ func TestBeforeChatCreatesEmptySession(t *testing.T) {
 	}
 	var updated []string
 	store.SetOnUpdate(func(id string) { updated = append(updated, id) })
-	p := store.NewPlugin("new-session", &recordingModel{reply: "x"})
+	p := store.NewPlugin("new-session")
 
 	p.HookBeforeChat(agent.NewContext(context.Background()), &agent.TurnRequest{})
 
@@ -518,5 +434,31 @@ func TestBeforeChatCreatesEmptySession(t *testing.T) {
 	p.HookBeforeChat(agent.NewContext(context.Background()), &agent.TurnRequest{})
 	if len(updated) != 1 {
 		t.Fatalf("second BeforeChat re-saved the session: %v", updated)
+	}
+}
+
+func TestBeforeChatNamesSessionAfterFirstMessage(t *testing.T) {
+	store, err := NewStore(filepath.Join(t.TempDir(), "sessions"))
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	p := store.NewPlugin("s1")
+	ctx := agent.NewContext(context.Background())
+	turn := func(text string) *agent.TurnRequest {
+		var msgs agent.Messages
+		msgs.AppendUser(text)
+		return &agent.TurnRequest{RequestMessage: msgs[0]}
+	}
+
+	long := strings.Repeat("字", MaxSummaryLen+10)
+	p.HookBeforeChat(ctx, turn("  "+long+"\n第二行"))
+	want := strings.Repeat("字", MaxSummaryLen) + "…"
+	if got := store.Summary("s1"); got != want {
+		t.Fatalf("expected the first message cut to %d runes, got %q", MaxSummaryLen, got)
+	}
+
+	p.HookBeforeChat(ctx, turn("later message"))
+	if got := store.Summary("s1"); got != want {
+		t.Fatalf("expected later messages to keep the first summary, got %q", got)
 	}
 }

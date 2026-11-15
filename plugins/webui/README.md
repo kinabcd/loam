@@ -20,7 +20,7 @@
 | `PUT` | `/api/agents/{name}/config` | 修改 agent 設定 `{model, max_steps, workspace, loam_path}`（數字 0、字串空表示預設）並寫回 `gateway.json`，回傳更新後的資訊；設定無效回 400；agent 會以新設定重建（見 `gateway/README.md`） |
 | `GET` | `/api/agents/{name}/sessions/{id}/history` | 對話紀錄，游標分頁（見下） |
 | `POST` | `/api/agents/{name}/sessions` | 建立新 session，回傳 `{id}` |
-| `PUT` | `/api/agents/{name}/sessions/{id}/summary` | 修改 session 摘要 `{summary}`，回 204；空字串表示讓它在下一輪重新產生 |
+| `PUT` | `/api/agents/{name}/sessions/{id}/summary` | 修改 session 摘要 `{summary}`，回 204；空字串表示讓下一輪的訊息成為新摘要 |
 | `DELETE` | `/api/agents/{name}/sessions/{id}` | 刪除 session（歷史、頁面、摘要）；回 204，該 session 正在工作時回 409 |
 | `POST` | `/api/agents/{name}/sessions/{id}/messages` | 發送訊息 `{content}`，走 gateway 內部訊息路徑（空 ChannelName、Target=session ID），立即回 202，結果經 SSE 流回 |
 | `POST` | `/api/agents/{name}/sessions/{id}/insert` | 把訊息 `{content}` 插入該 session 執行中的回合（`Agent.InsertInput`），回 202；沒有回合在執行時回 409 |

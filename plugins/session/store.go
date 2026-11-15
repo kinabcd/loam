@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/kinabcd/loam/agent"
-	"github.com/zendev-sh/goai/provider"
 )
 
 var ErrNoLastSession = errors.New("session: no last session recorded")
@@ -21,10 +20,6 @@ var ErrNoLastSession = errors.New("session: no last session recorded")
 // pass <loamPath>/sessions).
 type Store struct {
 	dir string
-
-	// background tracks work (summary generation) that outlives the turn
-	// that started it.
-	background sync.WaitGroup
 
 	// summaryMu serializes summary writes so a generated summary cannot
 	// overwrite one set in between.
@@ -55,18 +50,10 @@ func (st *Store) notifyUpdate(sessionID string) {
 	}
 }
 
-// Wait blocks until all background work started by this Store's plugins has
-// finished. Short-lived processes should call it before exiting so a
-// summary being generated is not lost.
-func (st *Store) Wait() {
-	st.background.Wait()
-}
-
 // NewPlugin returns the session persistence Plugin for the session
-// identified by sessionID (a fresh, unsaved ID is fine). model is used
-// for summary generation.
-func (st *Store) NewPlugin(sessionID string, model provider.LanguageModel) *agent.Plugin {
-	sp := &SessionPlugin{model: model, store: st, session: &Session{ID: sessionID}}
+// identified by sessionID (a fresh, unsaved ID is fine).
+func (st *Store) NewPlugin(sessionID string) *agent.Plugin {
+	sp := &SessionPlugin{store: st, session: &Session{ID: sessionID}}
 	return &agent.Plugin{
 		HookBeforeChat:    sp.BeforeChat,
 		HookBuildMessages: sp.BuildMessages,
@@ -152,6 +139,9 @@ func (st *Store) Save(sess *Session) error {
 	return nil
 }
 
+// MaxSummaryLen caps a session summary's length, in runes.
+const MaxSummaryLen = 40
+
 // Summary returns the session's summary, or "" if it has none.
 func (st *Store) Summary(sessionID string) string {
 	data, err := os.ReadFile(st.summaryPath(sessionID))
@@ -162,8 +152,8 @@ func (st *Store) Summary(sessionID string) string {
 }
 
 // SetSummary replaces the session's summary, flattened to a single line and
-// capped at MaxSummaryLen runes. An empty summary lets it be regenerated
-// after the next turn.
+// capped at MaxSummaryLen runes. An empty summary lets the next user message
+// become the summary.
 func (st *Store) SetSummary(sessionID, summary string) error {
 	st.summaryMu.Lock()
 	err := st.writeSummary(sessionID, summary)
@@ -285,7 +275,7 @@ func (st *Store) List() ([]SessionMeta, error) {
 		}
 		summary := st.Summary(id)
 		if summary == "" {
-			summary = sess.firstUserText(80)
+			summary = sess.firstUserText(MaxSummaryLen)
 		}
 		metas = append(metas, SessionMeta{
 			ID:           sess.ID,

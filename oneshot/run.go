@@ -53,8 +53,6 @@ func Run(ctx context.Context, opts Options) error {
 	if err != nil {
 		return fmt.Errorf("cannot open session store: %w", err)
 	}
-	// the process must not exit while a summary is still being generated
-	defer store.Wait()
 
 	if opts.List {
 		metas, err := store.List()
@@ -112,7 +110,7 @@ func Run(ctx context.Context, opts Options) error {
 			skills.NewPlugin(workspace, loamPath),
 			exec.NewPlugin(workspace),
 			fs.NewPlugin(workspace),
-			store.NewPlugin(sessionID, model),
+			store.NewPlugin(sessionID),
 			memory.NewPlugin(workspace, loamPath, sessionID),
 		},
 	})

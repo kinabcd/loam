@@ -500,8 +500,8 @@ func (s *server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"id": session.NewSessionID()})
 }
 
-// handleSetSummary replaces the session's summary; an empty summary lets it
-// be regenerated after the next turn.
+// handleSetSummary replaces the session's summary; an empty summary lets the
+// next user message become the summary.
 func (s *server) handleSetSummary(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
 	sessionID := r.PathValue("id")

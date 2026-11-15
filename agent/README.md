@@ -51,7 +51,7 @@ a, err := agent.New(agent.AgentConfig{
         skills.NewPlugin(workspace, loamPath),
         exec.NewPlugin(workspace),
         fs.NewPlugin(workspace),
-        store.NewPlugin(sessionID, model),
+        store.NewPlugin(sessionID),
         memory.NewPlugin(workspace, loamPath, sessionID),
     },
 })
@@ -322,6 +322,6 @@ agent plugin 各自是 `plugins/` 下的獨立套件，皆提供 `NewPlugin(...)
 | `fs` | `plugins/fs/` | `read`／`write`／`edit` 檔案工具 |
 | `session` | `plugins/session/` | session 持久化：載入／存檔、compaction、Session Summary |
 
-`session` 的 plugin 由 `*Store` 建立：`store.NewPlugin(sessionID, model)`。壓縮由 agent 的 `HighContextUsage` 訊號驅動（context token 數達到 `ContextWindow - 2*MaxOutputTokens`），不需要 `triggerSize`。
+`session` 的 plugin 由 `*Store` 建立：`store.NewPlugin(sessionID)`。壓縮由 agent 的 `HighContextUsage` 訊號驅動（context token 數達到 `ContextWindow - 2*MaxOutputTokens`），不需要 `triggerSize`。
 
 **執行安全性**：所有工具（`exec`／`read`／`write`／`edit`）皆**不經確認、自動執行**。若之後需要權限閘門（allowlist／confirmation），可透過 `HookBeforeToolCall`／`HookAfterToolCall` hook 擴充。

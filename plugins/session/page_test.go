@@ -129,7 +129,7 @@ func TestSessionPluginRecordsTurnsOnPage(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
-	a.Plugins = agent.Plugins{store.NewPlugin(sessionID, a.Model)}
+	a.Plugins = agent.Plugins{store.NewPlugin(sessionID)}
 
 	if _, err := a.Process(context.Background(), "hello"); err != nil {
 		t.Fatalf("Process (turn 1): %v", err)
@@ -179,7 +179,7 @@ func TestSessionPluginCompactionStartsNewPage(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
-	a.Plugins = agent.Plugins{store.NewPlugin(sessionID, a.Model)}
+	a.Plugins = agent.Plugins{store.NewPlugin(sessionID)}
 
 	if _, err := a.Process(context.Background(), "hello"); err != nil {
 		t.Fatalf("Process (turn 1): %v", err)

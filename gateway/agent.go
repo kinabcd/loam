@@ -177,7 +177,7 @@ func (a *Agent) newAgent(sessionID string) (*agent.Agent, error) {
 			skills.NewPlugin(a.Workspace, a.LoamPath),
 			exec.NewPlugin(a.Workspace),
 			fs.NewPlugin(a.Workspace),
-			a.Store.NewPlugin(sessionID, a.Model),
+			a.Store.NewPlugin(sessionID),
 			memory.NewPlugin(a.Workspace, a.LoamPath, sessionID),
 		},
 	})

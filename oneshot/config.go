@@ -149,9 +149,13 @@ func compatOpts(p ProviderConfig) []compat.Option {
 
 // BuildParams converts the generation-parameter fields of m into a
 // provider.GenerateParams. Unset fields contribute nothing, leaving the LLM
-// server's own defaults in effect.
-func BuildParams(m ModelConfig) provider.GenerateParams {
+// server's own defaults in effect. Prompt caching is turned on for providers
+// that need it requested explicitly.
+func BuildParams(pc ProviderConfig, m ModelConfig) provider.GenerateParams {
 	var p provider.GenerateParams
+	// other providers cache prefixes on their own, and openai-compat warns on
+	// every request when it is set
+	p.PromptCaching = pc.Type == "anthropic"
 	if m.Temperature != nil {
 		p.Temperature = m.Temperature
 	}

@@ -103,7 +103,7 @@ func Run(ctx context.Context, opts Options) error {
 		Workspace:     workspace,
 		LoamPath:      loamPath,
 		Model:         model,
-		Params:        BuildParams(modelCfg),
+		Params:        BuildParams(providerCfg, modelCfg),
 		ContextWindow: modelCfg.ContextWindow,
 		MaxSteps:      cfg.MaxSteps,
 		Plugins: []*agent.Plugin{

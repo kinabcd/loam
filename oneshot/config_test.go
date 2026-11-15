@@ -121,20 +121,24 @@ func TestBuildModelKnownTypesSucceed(t *testing.T) {
 }
 
 func TestBuildParamsOnlyIncludesSetFields(t *testing.T) {
-	p := BuildParams(ModelConfig{ID: "m"})
-	if p.Temperature != nil || p.TopP != nil || p.MaxOutputTokens != 0 || p.ProviderOptions != nil {
+	p := BuildParams(ProviderConfig{Type: "openai-compat"}, ModelConfig{ID: "m"})
+	if p.Temperature != nil || p.TopP != nil || p.MaxOutputTokens != 0 || p.ProviderOptions != nil || p.PromptCaching {
 		t.Fatalf("expected zero-value params for a bare ModelConfig, got %+v", p)
 	}
 
 	temp := 0.5
-	p = BuildParams(ModelConfig{ID: "m", Temperature: &temp})
+	p = BuildParams(ProviderConfig{Type: "openai-compat"}, ModelConfig{ID: "m", Temperature: &temp})
 	if p.Temperature == nil || *p.Temperature != 0.5 {
 		t.Fatalf("expected Temperature 0.5, got %v", p.Temperature)
 	}
 
-	p = BuildParams(ModelConfig{ID: "m", Thinking: &ThinkingConfig{Enabled: true, BudgetTokens: 1024}})
+	p = BuildParams(ProviderConfig{Type: "openai-compat"}, ModelConfig{ID: "m", Thinking: &ThinkingConfig{Enabled: true, BudgetTokens: 1024}})
 	thinking, ok := p.ProviderOptions["thinking"].(map[string]any)
 	if !ok || thinking["type"] != "enabled" || thinking["budgetTokens"] != 1024 {
 		t.Fatalf("expected thinking provider option, got %v", p.ProviderOptions)
+	}
+
+	if p = BuildParams(ProviderConfig{Type: "anthropic"}, ModelConfig{ID: "m"}); !p.PromptCaching {
+		t.Fatalf("expected prompt caching for anthropic")
 	}
 }

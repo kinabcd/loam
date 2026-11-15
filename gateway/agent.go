@@ -403,10 +403,8 @@ func (a *Agent) replyTo(ctx context.Context, ag *agent.Agent, ch Channel, target
 	}
 
 	// Send the real answer the moment agent.Process has it, via HookAnswer -
-	// Process still has compaction/summary/persistence/AfterChat left to run
-	// (AfterChat can spawn a memory-flush sub-agent that takes several
-	// seconds, see plugins/memory), but none of that should delay delivery
-	// to the user.
+	// Process still has persistence and AfterChat left to run, but none of
+	// that should delay delivery to the user.
 	sent := false
 	replyPlugin.HookAnswer = func(ctx agent.Context, result *agent.TurnResult) {
 		sent = true

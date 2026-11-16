@@ -55,6 +55,36 @@ export class LoamSidebar extends LitElement {
       header .side.right {
         justify-content: flex-end;
       }
+      footer {
+        flex: none;
+        display: flex;
+        justify-content: flex-end;
+        gap: 6px;
+        padding: 8px;
+        border-top: 1px solid var(--border);
+      }
+      footer button {
+        flex: none;
+        width: 34px;
+        height: 34px;
+        background: none;
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        color: var(--muted);
+        padding: 0;
+        font: inherit;
+        font-size: 17px;
+        line-height: 1;
+        cursor: pointer;
+      }
+      footer button:hover,
+      footer button.selected {
+        color: var(--text);
+        background: var(--bg3);
+      }
+      footer button.selected {
+        border-color: var(--accent);
+      }
       /* narrow screens: the sidebar is a drawer covering the whole page */
       @media (max-width: 700px) {
         :host {
@@ -235,6 +265,8 @@ export class LoamSidebar extends LitElement {
   // the server pushes the whole list on connect and after every change
   #onSessions = (data: AgentView[]) => {
     this.agents = data;
+    // the agent being browsed may have been deleted
+    if (browse.agent && !data.some((a) => a.id === browse.agent)) browse.set(null);
   };
 
   override connectedCallback() {
@@ -249,7 +281,7 @@ export class LoamSidebar extends LitElement {
 
   // the agents on show: only the one being browsed while files are open
   get #visibleAgents(): AgentView[] {
-    return browse.agent ? this.agents.filter((a) => a.name === browse.agent) : this.agents;
+    return browse.agent ? this.agents.filter((a) => a.id === browse.agent) : this.agents;
   }
 
   #editSummary(s: SessionView) {
@@ -343,18 +375,18 @@ export class LoamSidebar extends LitElement {
     return html`
       <div>
         <div
-          class="agent-row ${nav.agent === a.name && !nav.session ? "selected" : ""}"
-          @click=${() => browse.set(a.name)}
+          class="agent-row ${nav.agent === a.id && !nav.session ? "selected" : ""}"
+          @click=${() => browse.set(a.id)}
         >
           <span>🤖</span>
           <span>${a.name}</span>
           ${a.sessions.some((s) => s.working) ? html`<span class="working-dot" title="工作中"></span>` : nothing}
           <div class="actions">
-            <button class="settings-btn" title="Agent 設定" @click=${stop(() => nav.selectAgent(a.name))}>⚙</button>
-            <button class="new-btn" title="建立新 Session" @click=${stop(() => nav.newSession(a.name))}>＋</button>
+            <button class="settings-btn" title="Agent 設定" @click=${stop(() => nav.selectAgent(a.id))}>⚙</button>
+            <button class="new-btn" title="建立新 Session" @click=${stop(() => nav.newSession(a.id))}>＋</button>
           </div>
         </div>
-        ${a.sessions.map((s) => this.#session(a.name, s))}
+        ${a.sessions.map((s) => this.#session(a.id, s))}
       </div>
     `;
   }
@@ -384,6 +416,24 @@ export class LoamSidebar extends LitElement {
       ${browse.agent
         ? html`<loam-file-browser class="file-pane" .agent=${browse.agent}></loam-file-browser>`
         : nothing}
+      ${browse.agent
+        ? nothing
+        : html`<footer>
+            <button
+              class=${nav.page === "agents" ? "selected" : ""}
+              title="Agents"
+              @click=${() => nav.openPage("agents")}
+            >
+              🤖
+            </button>
+            <button
+              class=${nav.page === "providers" ? "selected" : ""}
+              title="Providers"
+              @click=${() => nav.openPage("providers")}
+            >
+              🔌
+            </button>
+          </footer>`}
     `;
   }
 }

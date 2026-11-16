@@ -47,10 +47,16 @@ class ConnStore extends Store {
   }
 }
 
-// the agent and session the user is looking at
+export type SettingsPage = "agents" | "providers";
+
+// what the main area shows: a settings page, or the agent and session the
+// user is looking at
 class NavStore extends Store {
   agent: string | null = null;
   session: string | null = null;
+  page: SettingsPage | null = null;
+  // the provider being edited on the providers page, or null for the list
+  provider: string | null = null;
 
   // changes whenever the selection does
   get key(): string {
@@ -60,6 +66,7 @@ class NavStore extends Store {
   selectAgent(name: string) {
     this.agent = name;
     this.session = null;
+    this.page = null;
     this.changed();
     drawer.set(false);
   }
@@ -67,6 +74,7 @@ class NavStore extends Store {
   selectSession(agent: string, id: string) {
     this.agent = agent;
     this.session = id;
+    this.page = null;
     this.changed();
     drawer.set(false);
   }
@@ -75,6 +83,23 @@ class NavStore extends Store {
   restore(agent: string | null, session: string | null) {
     this.agent = agent;
     this.session = session;
+    this.page = null;
+    this.changed();
+  }
+
+  // leaves the selection for a settings page
+  openPage(page: SettingsPage) {
+    this.agent = null;
+    this.session = null;
+    this.page = page;
+    this.provider = null;
+    this.changed();
+    drawer.set(false);
+  }
+
+  openProvider(name: string) {
+    this.openPage("providers");
+    this.provider = name;
     this.changed();
   }
 
@@ -86,6 +111,25 @@ class NavStore extends Store {
   async newSession(agent: string) {
     const { id } = await api.createSession(agent);
     this.selectSession(agent, id);
+  }
+}
+
+// the agents' names by id; agents are referred to by id everywhere else
+class AgentNamesStore extends Store {
+  #names = new Map<string, string>();
+
+  set(agents: { id: string; name: string }[]) {
+    this.#names = new Map(agents.map((a) => [a.id, a.name]));
+    this.changed();
+  }
+
+  has(id: string): boolean {
+    return this.#names.has(id);
+  }
+
+  // the name to show for an agent, its id while the name is not known
+  of(id: string | null): string {
+    return id ? (this.#names.get(id) ?? id) : "";
   }
 }
 
@@ -443,6 +487,7 @@ class ToolsStore extends Store {
 
 export const conn = new ConnStore();
 export const nav = new NavStore();
+export const agentNames = new AgentNamesStore();
 export const drawer = new DrawerStore();
 export const browse = new BrowseStore();
 export const openFile = new OpenFileStore();

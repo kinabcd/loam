@@ -9,6 +9,7 @@ export interface SessionView {
 }
 
 export interface AgentView {
+  id: string;
   name: string;
   sessions: SessionView[];
 }
@@ -46,6 +47,7 @@ export interface ModelOption {
 
 // The editable part of an agent's config; 0 and "" mean the default.
 export interface AgentConfig {
+  name: string;
   model: string;
   max_steps: number;
   workspace: string;
@@ -53,6 +55,7 @@ export interface AgentConfig {
 }
 
 export interface AgentInfo {
+  id: string;
   name: string;
   model: string;
   context_window: number;
@@ -63,6 +66,55 @@ export interface AgentInfo {
   models: ModelOption[];
   default_context_window: number;
   default_max_steps: number;
+}
+
+// One agent in the agent list.
+export interface AgentSummary {
+  id: string;
+  name: string;
+  model: string;
+  workspace: string;
+}
+
+export interface AgentList {
+  agents: AgentSummary[];
+}
+
+export interface Thinking {
+  enabled: boolean;
+  budget_tokens: number;
+}
+
+// One model of a provider; null leaves the provider's own default in effect.
+export interface ProviderModel {
+  name: string;
+  id: string;
+  context_window: number;
+  temperature: number | null;
+  top_p: number | null;
+  max_output_tokens: number | null;
+  thinking: Thinking | null;
+}
+
+export interface Provider {
+  name: string;
+  type: string;
+  base_url: string;
+  has_api_key: boolean;
+  models: ProviderModel[];
+}
+
+export interface ProviderList {
+  providers: Provider[];
+  types: string[];
+}
+
+// What is saved for a provider; without api_key the saved key is kept.
+export interface ProviderInput {
+  type: string;
+  base_url: string;
+  api_key?: string;
+  models: ProviderModel[];
 }
 
 export interface FileEntry {
@@ -137,6 +189,23 @@ function jsonBody(method: string, body: unknown): RequestInit {
 }
 
 export const api = {
+  agents: () => request<AgentList>("/api/agents"),
+
+  // adds an agent with default settings
+  createAgent: () => request<AgentInfo>("/api/agents", { method: "POST" }),
+
+  deleteAgent: (agent: string) => request<void>(agentURL(agent), { method: "DELETE" }),
+
+  providers: () => request<ProviderList>("/api/providers"),
+
+  // adds a provider with default settings and no models
+  createProvider: (name: string) => request<Provider>("/api/providers", jsonBody("POST", { name })),
+
+  setProvider: (name: string, provider: ProviderInput) =>
+    request<Provider>("/api/providers/" + enc(name), jsonBody("PUT", provider)),
+
+  deleteProvider: (name: string) => request<void>("/api/providers/" + enc(name), { method: "DELETE" }),
+
   agent: (agent: string) => request<AgentInfo>(agentURL(agent)),
 
   setAgentConfig: (agent: string, config: AgentConfig) =>

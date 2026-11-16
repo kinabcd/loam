@@ -1,12 +1,13 @@
 // An agent's settings, editable and saved back to the gateway config.
-import { css, html, LitElement, type PropertyValues } from "lit";
+import { html, LitElement, type PropertyValues } from "lit";
 import { customElement, property, state } from "lit/decorators.js";
 import { api, type AgentConfig, type AgentInfo } from "../api.ts";
 import { drawer, nav } from "../store.ts";
-import { baseStyles, btnStyles, drawerBtnStyles } from "../styles.ts";
+import { baseStyles, drawerBtnStyles, pageStyles } from "../styles.ts";
 
 // the config being edited; an empty max_steps means the default
 interface Form {
+  name: string;
   model: string;
   max_steps: string;
   workspace: string;
@@ -15,6 +16,7 @@ interface Form {
 
 function formOf(c: AgentConfig): Form {
   return {
+    name: c.name,
     model: c.model,
     max_steps: c.max_steps ? String(c.max_steps) : "",
     workspace: c.workspace,
@@ -24,6 +26,7 @@ function formOf(c: AgentConfig): Form {
 
 function configOf(f: Form): AgentConfig {
   return {
+    name: f.name.trim(),
     model: f.model,
     max_steps: Number(f.max_steps) || 0,
     workspace: f.workspace.trim(),
@@ -33,83 +36,9 @@ function configOf(f: Form): AgentConfig {
 
 @customElement("loam-agent-info")
 export class LoamAgentInfo extends LitElement {
-  static override styles = [
-    baseStyles,
-    btnStyles,
-    drawerBtnStyles,
-    css`
-      :host {
-        display: block;
-        padding: 24px 28px;
-        overflow-y: auto;
-      }
-      h2 {
-        margin: 0 0 16px;
-      }
-      .drawer-btn {
-        margin-bottom: 12px;
-      }
-      table {
-        border-collapse: collapse;
-      }
-      td {
-        padding: 6px 18px 6px 0;
-        vertical-align: top;
-      }
-      td:first-child {
-        color: var(--muted);
-        white-space: nowrap;
-        vertical-align: middle;
-      }
-      input,
-      select {
-        width: 360px;
-        max-width: 100%;
-        background: var(--bg3);
-        color: var(--text);
-        border: 1px solid var(--border);
-        border-radius: 6px;
-        padding: 5px 8px;
-        font: inherit;
-      }
-      input::placeholder {
-        color: var(--muted);
-        opacity: 0.7;
-      }
-      .config-error {
-        color: var(--error);
-        margin-top: 10px;
-      }
-      .new-session {
-        margin-top: 24px;
-        display: block;
-      }
-      /* narrow screens: each label sits above its field */
-      @media (max-width: 700px) {
-        :host {
-          padding: 16px;
-        }
-        table,
-        tbody,
-        tr,
-        td {
-          display: block;
-        }
-        td {
-          padding: 0 0 4px;
-        }
-        tr {
-          margin-bottom: 10px;
-        }
-        input,
-        select {
-          width: 100%;
-          font-size: 16px;
-        }
-      }
-    `,
-  ];
+  static override styles = [baseStyles, drawerBtnStyles, pageStyles];
 
+  // the id of the agent on show
   @property()
   accessor agent = "";
 
@@ -117,7 +46,7 @@ export class LoamAgentInfo extends LitElement {
   accessor info: AgentInfo | null = null;
 
   @state()
-  accessor form: Form = { model: "", max_steps: "", workspace: "", loam_path: "" };
+  accessor form: Form = { name: "", model: "", max_steps: "", workspace: "", loam_path: "" };
 
   @state()
   accessor saving = false;
@@ -159,7 +88,7 @@ export class LoamAgentInfo extends LitElement {
     if (!this.info) return false;
     const a = configOf(this.form);
     const b = this.info.config;
-    return a.model !== b.model || a.max_steps !== b.max_steps || a.workspace !== b.workspace ||
+    return a.name !== b.name || a.model !== b.model || a.max_steps !== b.max_steps || a.workspace !== b.workspace ||
       a.loam_path !== b.loam_path;
   }
 
@@ -189,52 +118,64 @@ export class LoamAgentInfo extends LitElement {
     const input = (key: keyof Form) => (e: Event) => this.#set(key, (e.target as HTMLInputElement).value);
     const loamDefault = f.workspace ? f.workspace.replace(/\/+$/, "") + "/.loam" : "";
     return html`
-      <button class="drawer-btn" title="Agent 列表" @click=${() => drawer.set(true)}>☰</button>
-      <h2>🤖 <span>${this.agent}</span></h2>
-      <form class="agent-config" @submit=${this.#save}>
-        <table>
-          <tr>
-            <td>Model</td>
-            <td>
-              <select @change=${input("model")}>
-                ${(this.info?.models ?? []).map(
-                  (m) => html`<option .value=${m.selector} ?selected=${m.selector === f.model}>${m.selector}</option>`,
-                )}
-              </select>
-            </td>
-          </tr>
-          <tr>
-            <td>Context window</td>
-            <td>${this.#contextWindow}</td>
-          </tr>
-          <tr>
-            <td>Max steps</td>
-            <td>
-              <input
-                type="number"
-                min="0"
-                .value=${f.max_steps}
-                placeholder=${this.info?.default_max_steps ?? ""}
-                @input=${input("max_steps")}
-              />
-            </td>
-          </tr>
-          <tr>
-            <td>Workspace</td>
-            <td><input .value=${f.workspace} @input=${input("workspace")} /></td>
-          </tr>
-          <tr>
-            <td>LoamPath</td>
-            <td><input .value=${f.loam_path} placeholder=${loamDefault} @input=${input("loam_path")} /></td>
-          </tr>
-        </table>
-        <div class="config-error" ?hidden=${!this.error}>${this.error}</div>
-        <button class="btn" type="submit" ?disabled=${!this.#dirty || this.saving}>儲存</button>
-        <button class="btn secondary" type="button" ?hidden=${!this.#dirty} @click=${() => this.info && this.#show(this.info)}>
-          取消
+      <header>
+        <button class="drawer-btn" title="Agent 列表" @click=${() => drawer.set(true)}>☰</button>
+        <button class="crumb" @click=${() => nav.openPage("agents")}>Agents</button>
+        <span>/</span>
+        <span class="title">${this.info?.name ?? ""}</span>
+        <span class="spacer"></span>
+        <button
+          class="icon-btn revert"
+          title="還原"
+          ?disabled=${!this.#dirty || this.saving}
+          @click=${() => this.info && this.#show(this.info)}
+        >
+          ↺
         </button>
-      </form>
-      <button class="btn new-session" @click=${() => nav.newSession(this.agent)}>＋ 建立新 Session</button>
+        <button
+          class="icon-btn primary save"
+          title="儲存"
+          ?disabled=${!this.#dirty || this.saving}
+          @click=${() => this.renderRoot.querySelector("form")?.requestSubmit()}
+        >
+          💾
+        </button>
+      </header>
+      <div class="body">
+        <div class="content">
+          <section>
+            <h4>設定</h4>
+            <form class="group form agent-config" @submit=${this.#save}>
+              <div class="form-grid">
+                <label for="name">名稱</label>
+                <input id="name" .value=${f.name} placeholder=${this.agent} @input=${input("name")} />
+                <label for="model">Model</label>
+                <select id="model" @change=${input("model")}>
+                  ${(this.info?.models ?? []).map(
+                    (m) => html`<option .value=${m.selector} ?selected=${m.selector === f.model}>${m.selector}</option>`,
+                  )}
+                </select>
+                <span class="label">Context window</span>
+                <span class="context-window">${this.#contextWindow}</span>
+                <label for="max-steps">Max steps</label>
+                <input
+                  id="max-steps"
+                  type="number"
+                  min="0"
+                  .value=${f.max_steps}
+                  placeholder=${this.info?.default_max_steps ?? ""}
+                  @input=${input("max_steps")}
+                />
+                <label for="workspace">Workspace</label>
+                <input id="workspace" .value=${f.workspace} @input=${input("workspace")} />
+                <label for="loam-path">LoamPath</label>
+                <input id="loam-path" .value=${f.loam_path} placeholder=${loamDefault} @input=${input("loam_path")} />
+              </div>
+              <div class="error config-error" ?hidden=${!this.error}>${this.error}</div>
+            </form>
+          </section>
+        </div>
+      </div>
     `;
   }
 }

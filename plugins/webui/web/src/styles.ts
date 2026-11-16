@@ -25,14 +25,254 @@ export const btnStyles = css`
   .btn:hover {
     filter: brightness(1.1);
   }
-  .btn:disabled {
-    opacity: 0.5;
+  .btn:disabled,
+  .icon-btn:disabled {
+    opacity: 0.4;
     cursor: default;
   }
   .btn.secondary {
     background: var(--bg3);
     color: var(--text);
     margin-left: 8px;
+  }
+`;
+
+// a settings page in the main area: a header bar like the conversation's,
+// then a scrolling body of sections, lists and forms
+export const pageStyles = css`
+  :host {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+  header {
+    flex: none;
+    min-height: 45px;
+    padding: 8px 16px;
+    border-bottom: 1px solid var(--border);
+    color: var(--muted);
+    font-size: 12px;
+    display: flex;
+    gap: 10px;
+    align-items: center;
+  }
+  header .title {
+    color: var(--text);
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  /* the page this one belongs to, leading back to it */
+  header .crumb {
+    background: none;
+    border: none;
+    padding: 0;
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
+  }
+  header .crumb:hover {
+    color: var(--text);
+  }
+  .spacer {
+    flex: 1;
+  }
+  .body {
+    flex: 1;
+    overflow-y: auto;
+    padding: 16px 20px;
+  }
+  .content {
+    max-width: 720px;
+    margin: 0 auto;
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+  }
+  h4 {
+    margin: 0 0 8px;
+    font-size: 12px;
+    color: var(--muted);
+    font-weight: 600;
+  }
+  input,
+  select {
+    width: 100%;
+    min-width: 0;
+    background: var(--bg);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 5px 8px;
+    font: inherit;
+  }
+  input:focus,
+  select:focus {
+    outline: none;
+    border-color: var(--accent);
+  }
+  input[type="checkbox"] {
+    width: auto;
+  }
+  input::placeholder {
+    color: var(--muted);
+    opacity: 0.7;
+  }
+  /* a bordered group: list rows, or a form */
+  .group {
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--bg2);
+    overflow: hidden;
+  }
+  .group.form {
+    padding: 14px;
+  }
+  .item {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 12px;
+  }
+  .item + .item {
+    border-top: 1px solid var(--border);
+  }
+  .item .main {
+    flex: 1;
+    min-width: 0;
+  }
+  .name {
+    font-weight: 600;
+    word-break: break-all;
+  }
+  .detail {
+    color: var(--muted);
+    font-size: 12px;
+    word-break: break-all;
+  }
+  .empty {
+    color: var(--muted);
+    font-style: italic;
+  }
+  /* label on the left, field on the right */
+  .form-grid {
+    display: grid;
+    grid-template-columns: 130px minmax(0, 1fr);
+    gap: 8px 14px;
+    align-items: center;
+  }
+  .form-grid > label,
+  .form-grid > .label {
+    color: var(--muted);
+    font-size: 12px;
+  }
+  /* small fields side by side, each under its label */
+  .fields {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+    gap: 8px 10px;
+  }
+  .fields label {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    color: var(--muted);
+    font-size: 12px;
+  }
+  .actions {
+    display: flex;
+    gap: 8px;
+    margin-top: 14px;
+  }
+  .btn,
+  .icon-btn {
+    flex: none;
+    background: none;
+    border: 1px solid var(--border);
+    color: var(--muted);
+    border-radius: 6px;
+    cursor: pointer;
+    font: inherit;
+    white-space: nowrap;
+  }
+  .btn {
+    height: 28px;
+    padding: 0 12px;
+  }
+  header .btn {
+    height: 24px;
+    padding: 0 8px;
+  }
+  .icon-btn {
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    font-size: 14px;
+    line-height: 1;
+  }
+  .btn:hover:not(:disabled),
+  .icon-btn:hover:not(:disabled) {
+    color: var(--text);
+    border-color: var(--muted);
+  }
+  .icon-btn.primary:not(:disabled) {
+    color: var(--accent);
+    border-color: var(--accent);
+  }
+  .btn.primary {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: #fff;
+  }
+  .btn.primary:hover:not(:disabled) {
+    color: #fff;
+    border-color: var(--accent);
+    filter: brightness(1.1);
+  }
+  .btn:disabled {
+    opacity: 0.5;
+    cursor: default;
+  }
+  .error {
+    color: var(--error);
+    margin-top: 10px;
+  }
+  dialog {
+    background: var(--bg2);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 16px;
+    width: 340px;
+    max-width: calc(100vw - 32px);
+  }
+  dialog::backdrop {
+    background: rgba(0, 0, 0, 0.5);
+  }
+  dialog h4 {
+    margin-bottom: 12px;
+  }
+  dialog .actions {
+    justify-content: flex-end;
+  }
+  @media (max-width: 700px) {
+    .body {
+      padding: 12px;
+    }
+    .form-grid {
+      grid-template-columns: minmax(0, 1fr);
+      gap: 3px;
+    }
+    .form-grid > :nth-child(even) {
+      margin-bottom: 8px;
+    }
+    /* iOS zooms the page on focusing smaller text */
+    input,
+    select {
+      font-size: 16px;
+    }
   }
 `;
 

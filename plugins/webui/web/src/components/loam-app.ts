@@ -4,9 +4,12 @@ import { css, html, LitElement } from "lit";
 import { customElement } from "lit/decorators.js";
 import type { AgentView } from "../api.ts";
 import { stream } from "../sse.ts";
-import { nav, panel, sessionFiles, StoreController, tools } from "../store.ts";
+import { agentNames, nav, panel, sessionFiles, StoreController, tools } from "../store.ts";
 import "./loam-sidebar.ts";
 import "./loam-agent-info.ts";
+import "./loam-agents-page.ts";
+import "./loam-providers-page.ts";
+import "./loam-provider-info.ts";
 import "./loam-chat.ts";
 import "./loam-editor.ts";
 import "./loam-file-bubbles.ts";
@@ -45,7 +48,11 @@ export class LoamApp extends LitElement {
   };
 
   #onSessions = (agents: AgentView[]) => {
-    sessionFiles.prune(new Set(agents.flatMap((a) => a.sessions.map((s) => a.name + "/" + s.id))));
+    // the agent on show was deleted; one just added may not be listed yet
+    const deleted = !!nav.agent && agentNames.has(nav.agent) && !agents.some((a) => a.id === nav.agent);
+    agentNames.set(agents);
+    sessionFiles.prune(new Set(agents.flatMap((a) => a.sessions.map((s) => a.id + "/" + s.id))));
+    if (deleted) nav.restore(null, null);
   };
 
   override connectedCallback() {
@@ -66,6 +73,12 @@ export class LoamApp extends LitElement {
   }
 
   #main() {
+    if (nav.page === "agents") return html`<loam-agents-page></loam-agents-page>`;
+    if (nav.page === "providers") {
+      return nav.provider
+        ? html`<loam-provider-info .provider=${nav.provider}></loam-provider-info>`
+        : html`<loam-providers-page></loam-providers-page>`;
+    }
     if (!nav.agent) return html`<div class="placeholder">從左邊選取一個 Agent 或 Session</div>`;
     if (!nav.session) return html`<loam-agent-info .agent=${nav.agent}></loam-agent-info>`;
     return html`<loam-chat id="conversation"></loam-chat>`;

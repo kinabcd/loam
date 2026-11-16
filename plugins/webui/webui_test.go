@@ -117,7 +117,7 @@ func newTestServer(t *testing.T) (*server, *gateway.Agent) {
 	}
 	ga := g.Agents()[0]
 	ga.Model = &fakeModel{reply: "ok"}
-	return &server{gw: g, hub: newHub()}, ga
+	return &server{gw: g, hub: newHub(), notifyAgents: func() {}}, ga
 }
 
 // seedPages saves n pages for sessionID, each with one user message, and
@@ -1130,5 +1130,146 @@ func TestHandleDeleteSession(t *testing.T) {
 	}
 	if code := del("/api/agents/nope/sessions/sess-1"); code != http.StatusNotFound {
 		t.Fatalf("unknown agent: status %d, want 404", code)
+	}
+}
+
+func TestHandleCreateAndDeleteAgent(t *testing.T) {
+	s, _ := newTestServer(t)
+	do := func(method, path, body string) *httptest.ResponseRecorder {
+		res := httptest.NewRecorder()
+		s.handler().ServeHTTP(res, httptest.NewRequest(method, path, strings.NewReader(body)))
+		return res
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+
+	res := do(http.MethodPost, "/api/agents", "")
+	if res.Code != http.StatusCreated {
+		t.Fatalf("create: got %d: %s", res.Code, res.Body.String())
+	}
+	var created agentInfo
+	if err := json.Unmarshal(res.Body.Bytes(), &created); err != nil {
+		t.Fatal(err)
+	}
+	if created.ID == "" || created.Name != newAgentName || created.Config.Model != "p/m" ||
+		created.Workspace != filepath.Join(home, ".loam", "workspace", created.ID) {
+		t.Fatalf("created: %+v", created)
+	}
+
+	// the name changes without the key changing
+	res = do(http.MethodPut, "/api/agents/"+created.ID+"/config", `{"name":" Helper ","model":"p/m","workspace":"`+created.Workspace+`"}`)
+	if res.Code != http.StatusOK {
+		t.Fatalf("rename: got %d: %s", res.Code, res.Body.String())
+	}
+	var renamed agentInfo
+	if err := json.Unmarshal(res.Body.Bytes(), &renamed); err != nil {
+		t.Fatal(err)
+	}
+	if renamed.ID != created.ID || renamed.Name != "Helper" || renamed.Config.Name != "Helper" {
+		t.Fatalf("renamed: %+v", renamed)
+	}
+
+	res = do(http.MethodGet, "/api/agents", "")
+	var list struct {
+		Agents []agentSummary `json:"agents"`
+	}
+	if err := json.Unmarshal(res.Body.Bytes(), &list); err != nil {
+		t.Fatal(err)
+	}
+	if len(list.Agents) != 2 || list.Agents[0].ID != created.ID || list.Agents[0].Name != "Helper" || list.Agents[0].Model != "p/m" {
+		t.Fatalf("list: %+v", list)
+	}
+	if view := s.agentsView(); len(view) != 2 || view[0].ID != created.ID || view[0].Name != "Helper" {
+		t.Fatalf("agents view: %+v", view)
+	}
+
+	if res := do(http.MethodDelete, "/api/agents/"+created.ID, ""); res.Code != http.StatusNoContent {
+		t.Fatalf("delete: got %d: %s", res.Code, res.Body.String())
+	}
+	if res := do(http.MethodDelete, "/api/agents/"+created.ID, ""); res.Code != http.StatusNotFound {
+		t.Fatalf("delete again: got %d, want 404", res.Code)
+	}
+	if len(s.gw.Agents()) != 1 {
+		t.Fatalf("agents: %d, want 1", len(s.gw.Agents()))
+	}
+}
+
+func TestHandleProviders(t *testing.T) {
+	s, _ := newTestServer(t)
+	do := func(method, path, body string) *httptest.ResponseRecorder {
+		res := httptest.NewRecorder()
+		s.handler().ServeHTTP(res, httptest.NewRequest(method, path, strings.NewReader(body)))
+		return res
+	}
+
+	res := do(http.MethodPut, "/api/providers/q", `{"type":"anthropic","api_key":"secret","models":[{"name":"big","id":"claude-big","context_window":5000,"temperature":0.5}]}`)
+	if res.Code != http.StatusOK {
+		t.Fatalf("add: got %d: %s", res.Code, res.Body.String())
+	}
+	if strings.Contains(res.Body.String(), "secret") {
+		t.Fatalf("response leaks the API key: %s", res.Body.String())
+	}
+	// no api_key in the body keeps the saved one
+	if res := do(http.MethodPut, "/api/providers/q", `{"type":"anthropic","models":[{"name":"big","id":"claude-big2"}]}`); res.Code != http.StatusOK {
+		t.Fatalf("update: got %d: %s", res.Code, res.Body.String())
+	}
+	q := s.gw.Providers()["q"]
+	if q.APIKey != "secret" || q.Models["big"].ID != "claude-big2" || q.Models["big"].Temperature != nil {
+		t.Fatalf("saved provider: %+v", q)
+	}
+
+	if res := do(http.MethodPost, "/api/providers", `{"name":" fresh "}`); res.Code != http.StatusCreated {
+		t.Fatalf("create: got %d: %s", res.Code, res.Body.String())
+	}
+	if fresh, ok := s.gw.Providers()["fresh"]; !ok || fresh.Type != providerTypes[0] || len(fresh.Models) != 0 {
+		t.Fatalf("created provider: %+v", fresh)
+	}
+	if res := do(http.MethodPost, "/api/providers", `{"name":"fresh"}`); res.Code != http.StatusConflict {
+		t.Fatalf("create existing: got %d, want 409", res.Code)
+	}
+	if res := do(http.MethodPost, "/api/providers", `{"name":"a/b"}`); res.Code != http.StatusBadRequest {
+		t.Fatalf("create with a bad name: got %d, want 400", res.Code)
+	}
+	if res := do(http.MethodDelete, "/api/providers/fresh", ""); res.Code != http.StatusNoContent {
+		t.Fatalf("delete created: got %d", res.Code)
+	}
+
+	res = do(http.MethodGet, "/api/providers", "")
+	var list struct {
+		Providers []providerView `json:"providers"`
+		Types     []string       `json:"types"`
+	}
+	if err := json.Unmarshal(res.Body.Bytes(), &list); err != nil {
+		t.Fatal(err)
+	}
+	if len(list.Providers) != 2 || list.Providers[1].Name != "q" || !list.Providers[1].HasAPIKey || len(list.Types) == 0 {
+		t.Fatalf("list: %+v", list)
+	}
+	if strings.Contains(res.Body.String(), "secret") {
+		t.Fatalf("list leaks the API key: %s", res.Body.String())
+	}
+
+	for name, body := range map[string]string{
+		"bad type":         `{"type":"nope"}`,
+		"duplicate model":  `{"type":"anthropic","models":[{"name":"a","id":"x"},{"name":"a","id":"y"}]}`,
+		"model without id": `{"type":"anthropic","models":[{"name":"a"}]}`,
+	} {
+		if res := do(http.MethodPut, "/api/providers/r", body); res.Code != http.StatusBadRequest {
+			t.Fatalf("%s: got %d, want 400", name, res.Code)
+		}
+	}
+	// the model the agent uses cannot go away
+	if res := do(http.MethodPut, "/api/providers/p", `{"type":"openai-compat","base_url":"http://127.0.0.1:0","models":[]}`); res.Code != http.StatusBadRequest {
+		t.Fatalf("dropping a model in use: got %d, want 400", res.Code)
+	}
+
+	if res := do(http.MethodDelete, "/api/providers/p", ""); res.Code != http.StatusConflict {
+		t.Fatalf("delete in use: got %d, want 409", res.Code)
+	}
+	if res := do(http.MethodDelete, "/api/providers/q", ""); res.Code != http.StatusNoContent {
+		t.Fatalf("delete: got %d: %s", res.Code, res.Body.String())
+	}
+	if res := do(http.MethodDelete, "/api/providers/q", ""); res.Code != http.StatusNotFound {
+		t.Fatalf("delete again: got %d, want 404", res.Code)
 	}
 }

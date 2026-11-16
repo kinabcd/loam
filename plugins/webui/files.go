@@ -29,10 +29,10 @@ type fileEntry struct {
 // workspaceRoot opens the agent's workspace as a root that rejects any path
 // escaping it, symlinks included. The caller closes it.
 func (s *server) workspaceRoot(w http.ResponseWriter, r *http.Request) (*gateway.Agent, *os.Root, string, bool) {
-	name := r.PathValue("name")
-	ga, ok := s.agentByName(name)
+	agentID := r.PathValue("agent")
+	ga, ok := s.agentByID(agentID)
 	if !ok {
-		writeError(w, http.StatusNotFound, "agent not found: "+name)
+		writeError(w, http.StatusNotFound, "agent not found: "+agentID)
 		return nil, nil, "", false
 	}
 	rel := strings.Trim(r.URL.Query().Get("path"), "/")

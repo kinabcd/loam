@@ -34,41 +34,51 @@ const maxHistoryLimit = 200
 type server struct {
 	gw  *gateway.Gateway
 	hub *hub
+	// tells browsers the agent list changed
+	notifyAgents func()
 }
 
 // newServer creates the server state for the web UI.
 func (p *Plugin) newServer(g *gateway.Gateway) *server {
 	return &server{
-		gw:  g,
-		hub: p.hub,
+		gw:           g,
+		hub:          p.hub,
+		notifyAgents: p.notifySessions,
 	}
 }
 
 // handler builds the HTTP handler for the web UI server.
 func (s *server) handler() http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /api/agents/{name}", s.handleAgent)
-	mux.HandleFunc("PUT /api/agents/{name}/config", s.handleSetAgentConfig)
-	mux.HandleFunc("GET /api/agents/{name}/sessions/{id}/history", s.handleHistory)
-	mux.HandleFunc("POST /api/agents/{name}/sessions", s.handleCreateSession)
-	mux.HandleFunc("POST /api/agents/{name}/sessions/{id}/messages", s.handleSendMessage)
-	mux.HandleFunc("POST /api/agents/{name}/sessions/{id}/cancel", s.handleCancelTurn)
-	mux.HandleFunc("POST /api/agents/{name}/sessions/{id}/insert", s.handleInsertInput)
-	mux.HandleFunc("PUT /api/agents/{name}/sessions/{id}/summary", s.handleSetSummary)
-	mux.HandleFunc("DELETE /api/agents/{name}/sessions/{id}", s.handleDeleteSession)
-	mux.HandleFunc("GET /api/agents/{name}/files", s.handleListFiles)
-	mux.HandleFunc("GET /api/agents/{name}/file", s.handleReadFile)
-	mux.HandleFunc("GET /api/agents/{name}/file/version", s.handleFileVersion)
-	mux.HandleFunc("PUT /api/agents/{name}/file", s.handleWriteFile)
+	mux.HandleFunc("GET /api/agents", s.handleAgents)
+	mux.HandleFunc("POST /api/agents", s.handleCreateAgent)
+	mux.HandleFunc("GET /api/agents/{agent}", s.handleAgent)
+	mux.HandleFunc("DELETE /api/agents/{agent}", s.handleDeleteAgent)
+	mux.HandleFunc("GET /api/providers", s.handleProviders)
+	mux.HandleFunc("POST /api/providers", s.handleCreateProvider)
+	mux.HandleFunc("PUT /api/providers/{name}", s.handleSetProvider)
+	mux.HandleFunc("DELETE /api/providers/{name}", s.handleDeleteProvider)
+	mux.HandleFunc("PUT /api/agents/{agent}/config", s.handleSetAgentConfig)
+	mux.HandleFunc("GET /api/agents/{agent}/sessions/{id}/history", s.handleHistory)
+	mux.HandleFunc("POST /api/agents/{agent}/sessions", s.handleCreateSession)
+	mux.HandleFunc("POST /api/agents/{agent}/sessions/{id}/messages", s.handleSendMessage)
+	mux.HandleFunc("POST /api/agents/{agent}/sessions/{id}/cancel", s.handleCancelTurn)
+	mux.HandleFunc("POST /api/agents/{agent}/sessions/{id}/insert", s.handleInsertInput)
+	mux.HandleFunc("PUT /api/agents/{agent}/sessions/{id}/summary", s.handleSetSummary)
+	mux.HandleFunc("DELETE /api/agents/{agent}/sessions/{id}", s.handleDeleteSession)
+	mux.HandleFunc("GET /api/agents/{agent}/files", s.handleListFiles)
+	mux.HandleFunc("GET /api/agents/{agent}/file", s.handleReadFile)
+	mux.HandleFunc("GET /api/agents/{agent}/file/version", s.handleFileVersion)
+	mux.HandleFunc("PUT /api/agents/{agent}/file", s.handleWriteFile)
 	mux.HandleFunc("GET /api/stream", s.handleStream)
 	mux.HandleFunc("POST /api/stream", s.handleStreamListen)
 	mux.Handle("GET /", http.FileServer(http.FS(webRoot)))
 	return mux
 }
 
-func (s *server) agentByName(name string) (*gateway.Agent, bool) {
+func (s *server) agentByID(id string) (*gateway.Agent, bool) {
 	for _, ga := range s.gw.Agents() {
-		if ga.Name == name {
+		if ga.ID == id {
 			return ga, true
 		}
 	}
@@ -98,17 +108,18 @@ type sessionView struct {
 
 // agentView is one agent with its sessions.
 type agentView struct {
+	ID       string        `json:"id"`
 	Name     string        `json:"name"`
 	Sessions []sessionView `json:"sessions"`
 }
 
-// agentsView lists every agent with its sessions.
+// agentsView lists every agent with its sessions, sorted by name.
 func (s *server) agentsView() []agentView {
 	out := make([]agentView, 0, len(s.gw.Agents()))
 	for _, ga := range s.gw.Agents() {
 		metas, err := ga.Store.List()
 		if err != nil {
-			slog.Warn("webui: failed to list sessions", "agent", ga.Name, "error", err)
+			slog.Warn("webui: failed to list sessions", "agent", ga.ID, "error", err)
 			metas = nil
 		}
 		sessions := make([]sessionView, 0, len(metas))
@@ -118,17 +129,21 @@ func (s *server) agentsView() []agentView {
 				UpdatedAt:    m.UpdatedAt,
 				Summary:      m.Summary,
 				MessageCount: m.MessageCount,
-				Working:      s.hub.hasTurn(sessionKey(ga.Name, m.ID)),
+				Working:      s.hub.hasTurn(sessionKey(ga.ID, m.ID)),
 			})
 		}
-		out = append(out, agentView{Name: ga.Name, Sessions: sessions})
+		out = append(out, agentView{ID: ga.ID, Name: ga.Name, Sessions: sessions})
 	}
+	slices.SortFunc(out, func(a, b agentView) int {
+		return cmp.Or(strings.Compare(a.Name, b.Name), strings.Compare(a.ID, b.ID))
+	})
 	return out
 }
 
 // agentConfigView is the editable part of an agent's config; zero values
 // mean the default.
 type agentConfigView struct {
+	Name      string `json:"name"`
 	Model     string `json:"model"`
 	MaxSteps  int    `json:"max_steps"`
 	Workspace string `json:"workspace"`
@@ -137,6 +152,7 @@ type agentConfigView struct {
 
 // agentInfo is one agent's running settings plus its saved config.
 type agentInfo struct {
+	ID            string                `json:"id"`
 	Name          string                `json:"name"`
 	Model         string                `json:"model"`
 	ContextWindow int                   `json:"context_window"`
@@ -151,8 +167,9 @@ type agentInfo struct {
 }
 
 func (s *server) agentInfo(ga *gateway.Agent) agentInfo {
-	ac, _ := s.gw.AgentConfig(ga.Name)
+	ac, _ := s.gw.AgentConfig(ga.ID)
 	return agentInfo{
+		ID:            ga.ID,
 		Name:          ga.Name,
 		Model:         ga.Model.ModelID(),
 		ContextWindow: cmp.Or(ga.ContextWindow, agent.DefaultContextWindow),
@@ -160,6 +177,7 @@ func (s *server) agentInfo(ga *gateway.Agent) agentInfo {
 		Workspace:     ga.Workspace,
 		LoamPath:      ga.LoamPath,
 		Config: agentConfigView{
+			Name:      ac.Name,
 			Model:     ac.Model,
 			MaxSteps:  ac.MaxSteps,
 			Workspace: ac.Workspace,
@@ -173,10 +191,10 @@ func (s *server) agentInfo(ga *gateway.Agent) agentInfo {
 
 // handleAgent returns one agent's info.
 func (s *server) handleAgent(w http.ResponseWriter, r *http.Request) {
-	name := r.PathValue("name")
-	ga, ok := s.agentByName(name)
+	agentID := r.PathValue("agent")
+	ga, ok := s.agentByID(agentID)
 	if !ok {
-		writeError(w, http.StatusNotFound, "agent not found: "+name)
+		writeError(w, http.StatusNotFound, "agent not found: "+agentID)
 		return
 	}
 	writeJSON(w, http.StatusOK, s.agentInfo(ga))
@@ -184,9 +202,9 @@ func (s *server) handleAgent(w http.ResponseWriter, r *http.Request) {
 
 // handleSetAgentConfig saves the agent's config and returns its updated info.
 func (s *server) handleSetAgentConfig(w http.ResponseWriter, r *http.Request) {
-	name := r.PathValue("name")
-	if _, ok := s.agentByName(name); !ok {
-		writeError(w, http.StatusNotFound, "agent not found: "+name)
+	agentID := r.PathValue("agent")
+	if _, ok := s.agentByID(agentID); !ok {
+		writeError(w, http.StatusNotFound, "agent not found: "+agentID)
 		return
 	}
 	var body agentConfigView
@@ -194,19 +212,21 @@ func (s *server) handleSetAgentConfig(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid body: "+err.Error())
 		return
 	}
-	ac, _ := s.gw.AgentConfig(name)
+	ac, _ := s.gw.AgentConfig(agentID)
+	ac.Name = strings.TrimSpace(body.Name)
 	ac.Model = body.Model
 	ac.MaxSteps = body.MaxSteps
 	ac.Workspace = body.Workspace
 	ac.LoamPath = body.LoamPath
-	if err := s.gw.UpdateAgentConfig(name, ac); err != nil {
+	if err := s.gw.UpdateAgentConfig(agentID, ac); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	s.notifyAgents()
 	// the agent was replaced by one built from the new config
-	ga, ok := s.agentByName(name)
+	ga, ok := s.agentByID(agentID)
 	if !ok {
-		writeError(w, http.StatusNotFound, "agent not found: "+name)
+		writeError(w, http.StatusNotFound, "agent not found: "+agentID)
 		return
 	}
 	writeJSON(w, http.StatusOK, s.agentInfo(ga))
@@ -243,11 +263,11 @@ type viewTool struct {
 // cursor pagination via the before parameter. The window is capped by step
 // count, so the returned step count may slightly exceed the limit.
 func (s *server) handleHistory(w http.ResponseWriter, r *http.Request) {
-	name := r.PathValue("name")
+	agentID := r.PathValue("agent")
 	sessionID := r.PathValue("id")
-	ga, ok := s.agentByName(name)
+	ga, ok := s.agentByID(agentID)
 	if !ok {
-		writeError(w, http.StatusNotFound, "agent not found: "+name)
+		writeError(w, http.StatusNotFound, "agent not found: "+agentID)
 		return
 	}
 
@@ -332,7 +352,7 @@ func (s *server) historyEvent(key string, ts *turnState) sseEvent {
 	pages := []historyPage{}
 	hasMore := false
 	agentName, sessionID, _ := strings.Cut(key, "/")
-	if ga, ok := s.agentByName(agentName); ok {
+	if ga, ok := s.agentByID(agentName); ok {
 		start, keep := "", -1
 		if ts != nil {
 			start, keep = ts.base.Page, ts.base.Count
@@ -464,9 +484,9 @@ func toolInputString(raw json.RawMessage) string {
 
 // handleCreateSession creates a new session for the agent.
 func (s *server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
-	name := r.PathValue("name")
-	if _, ok := s.agentByName(name); !ok {
-		writeError(w, http.StatusNotFound, "agent not found: "+name)
+	agentID := r.PathValue("agent")
+	if _, ok := s.agentByID(agentID); !ok {
+		writeError(w, http.StatusNotFound, "agent not found: "+agentID)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"id": session.NewSessionID()})
@@ -475,11 +495,11 @@ func (s *server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 // handleSetSummary replaces the session's summary; an empty summary lets the
 // next user message become the summary.
 func (s *server) handleSetSummary(w http.ResponseWriter, r *http.Request) {
-	name := r.PathValue("name")
+	agentID := r.PathValue("agent")
 	sessionID := r.PathValue("id")
-	ga, ok := s.agentByName(name)
+	ga, ok := s.agentByID(agentID)
 	if !ok {
-		writeError(w, http.StatusNotFound, "agent not found: "+name)
+		writeError(w, http.StatusNotFound, "agent not found: "+agentID)
 		return
 	}
 	if sessionID == "." || sessionID == ".." {
@@ -502,18 +522,18 @@ func (s *server) handleSetSummary(w http.ResponseWriter, r *http.Request) {
 
 // handleDeleteSession deletes a session that is not working.
 func (s *server) handleDeleteSession(w http.ResponseWriter, r *http.Request) {
-	name := r.PathValue("name")
+	agentID := r.PathValue("agent")
 	sessionID := r.PathValue("id")
-	ga, ok := s.agentByName(name)
+	ga, ok := s.agentByID(agentID)
 	if !ok {
-		writeError(w, http.StatusNotFound, "agent not found: "+name)
+		writeError(w, http.StatusNotFound, "agent not found: "+agentID)
 		return
 	}
 	if sessionID == "." || sessionID == ".." {
 		writeError(w, http.StatusBadRequest, "invalid session id")
 		return
 	}
-	if s.hub.hasTurn(sessionKey(ga.Name, sessionID)) {
+	if s.hub.hasTurn(sessionKey(ga.ID, sessionID)) {
 		writeError(w, http.StatusConflict, "session is working")
 		return
 	}
@@ -527,10 +547,10 @@ func (s *server) handleDeleteSession(w http.ResponseWriter, r *http.Request) {
 // handleCancelTurn interrupts the session's running turn; 409 when none is
 // running.
 func (s *server) handleCancelTurn(w http.ResponseWriter, r *http.Request) {
-	name := r.PathValue("name")
-	ga, ok := s.agentByName(name)
+	agentID := r.PathValue("agent")
+	ga, ok := s.agentByID(agentID)
 	if !ok {
-		writeError(w, http.StatusNotFound, "agent not found: "+name)
+		writeError(w, http.StatusNotFound, "agent not found: "+agentID)
 		return
 	}
 	if !ga.CancelTurn(r.PathValue("id")) {
@@ -543,10 +563,10 @@ func (s *server) handleCancelTurn(w http.ResponseWriter, r *http.Request) {
 // handleInsertInput sends a message into the session's running turn; 409
 // when none is running.
 func (s *server) handleInsertInput(w http.ResponseWriter, r *http.Request) {
-	name := r.PathValue("name")
-	ga, ok := s.agentByName(name)
+	agentID := r.PathValue("agent")
+	ga, ok := s.agentByID(agentID)
 	if !ok {
-		writeError(w, http.StatusNotFound, "agent not found: "+name)
+		writeError(w, http.StatusNotFound, "agent not found: "+agentID)
 		return
 	}
 	var body struct {
@@ -567,11 +587,11 @@ func (s *server) handleInsertInput(w http.ResponseWriter, r *http.Request) {
 // (empty-channel) path and returns immediately; the result streams back via
 // SSE.
 func (s *server) handleSendMessage(w http.ResponseWriter, r *http.Request) {
-	name := r.PathValue("name")
+	agentID := r.PathValue("agent")
 	sessionID := r.PathValue("id")
-	ga, ok := s.agentByName(name)
+	ga, ok := s.agentByID(agentID)
 	if !ok {
-		writeError(w, http.StatusNotFound, "agent not found: "+name)
+		writeError(w, http.StatusNotFound, "agent not found: "+agentID)
 		return
 	}
 	var body struct {

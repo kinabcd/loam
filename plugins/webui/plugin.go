@@ -130,13 +130,13 @@ func (p *Plugin) newStreamPlugin(ga *gateway.Agent) *agent.Plugin {
 		}
 		return id
 	}
-	key := func(ctx agent.Context) string { return sessionKey(ga.Name, sessionID(ctx)) }
+	key := func(ctx agent.Context) string { return sessionKey(ga.ID, sessionID(ctx)) }
 	return &agent.Plugin{
 		// Start recording the in-progress turn; browsers see it even when
 		// the turn was triggered from another channel, not the web UI.
 		HookBeforeChat: func(ctx agent.Context, req *agent.TurnRequest) {
 			id := sessionID(ctx)
-			p.hub.startTurn(sessionKey(ga.Name, id), req.ID, req.Text(), turnBaseOf(ga, id))
+			p.hub.startTurn(sessionKey(ga.ID, id), req.ID, req.Text(), turnBaseOf(ga, id))
 			p.notifySessions()
 		},
 		HookStepDelta: func(ctx agent.Context, step int, thinking string, text string) {

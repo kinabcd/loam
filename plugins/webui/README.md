@@ -2,9 +2,14 @@
 
 `plugins/webui` 是一個 `gateway.Plugin`，在 `:7381` 提供一個 Web UI：內嵌的前端（Lit＋TypeScript，見 `web/README.md`）＋ REST API ＋ SSE 通知。
 
-畫面分左右兩欄：左邊是 Agent 與 Session 的列表（一行 Agent 跟著多行屬於該 Agent 的 Session）；右邊依選取顯示 Agent 設定（按 agent 列的 ⚙ 進入；model 選單、max steps、workspace、LoamPath 可修改並儲存回 `gateway.json`，context window 顯示所選 model 的值；建立新 Session 按鈕）或該 Session 的對話紀錄（可發送新訊息、回合進行中可按 ⤵（或 Enter）插入訊息、按 ■ 中斷、stream 輸出、tool 執行紀錄以標籤顯示，點擊後在右側面板顯示輸入參數與輸出）。
+畫面分左右兩欄：左邊是 Agent 與 Session 的列表（一行 Agent 跟著多行屬於該 Agent 的 Session）；右邊依選取顯示 Agent 設定（按 agent 列的 ⚙ 進入；名稱、model 選單、max steps、workspace、LoamPath 可修改並儲存回 `gateway.json`，context window 顯示所選 model 的值）或該 Session 的對話紀錄（可發送新訊息、回合進行中可按 ⤵（或 Enter）插入訊息、按 ■ 中斷、stream 輸出、tool 執行紀錄以標籤顯示，點擊後在右側面板顯示輸入參數與輸出）。
 
-螢幕窄（700px 以下）時左邊的列表是蓋滿整頁的抽屜：進入 Agent 設定或選取 Session 後收起，以右邊左上角的 ☰ 叫回來。主要輸入是觸控螢幕的裝置上，Enter 是換行，訊息只能用按鈕發送或插入。
+左邊欄最下方有一排圖示按鈕（瀏覽檔案列表時不顯示），把右邊換成設定頁：
+
+- 🤖 Agents：agent 列表，可新增與刪除 agent，每個 agent 的 ⚙ 進入它的 Agent 設定。新增會以預設值建立一個 agent 並直接進入它的 Agent 設定。刪除只把 agent 從 `gateway.json` 移除並停止它，workspace 與 session 檔案留在磁碟上。
+- 🔌 Providers：provider 列表，可新增與刪除 provider，每個 provider 的 ⚙ 進入它的設定頁，在那裡修改 type、base URL、API key 與它的 models（名稱、model ID、context window、temperature、top P、max output tokens、thinking）。新增會先跳出對話框輸入名稱，建立後直接進入設定頁；名稱之後不能改。API key 不會送到瀏覽器，只顯示是否已設定；編輯時留空表示不變。仍有 agent 使用的 provider 或 model 不能刪除。
+
+螢幕窄（700px 以下）時左邊的列表是蓋滿整頁的抽屜：進入 Agent 設定、設定頁或選取 Session 後收起，以右邊左上角的 ☰ 叫回來。主要輸入是觸控螢幕的裝置上，Enter 是換行，訊息只能用按鈕發送或插入。
 
 對話紀錄由 webui 顯示 session plugin 記錄的 pages（`plugins/session`），而非直接顯示 session 內容——原始 session 會壓縮，對話會消失。
 
@@ -16,21 +21,30 @@
 
 ## 2. REST API
 
+路徑中的 `{agent}` 是 agent 的 ID（`gateway.json` 中 `agents` 的 key），不是顯示用的名稱；SSE 事件名 `session:{agent}/{id}` 也一樣。
+
 | Method | Path | 說明 |
 |---|---|---|
-| `GET` | `/api/agents/{name}` | 單一 agent 的資訊：執行中的設定、`config`（`gateway.json` 中的設定）、`models`（可選的 model）、預設值 |
-| `PUT` | `/api/agents/{name}/config` | 修改 agent 設定 `{model, max_steps, workspace, loam_path}`（數字 0、字串空表示預設）並寫回 `gateway.json`，回傳更新後的資訊；設定無效回 400；agent 會以新設定重建（見 `gateway/README.md`） |
-| `GET` | `/api/agents/{name}/sessions/{id}/history` | 對話紀錄，游標分頁（見下） |
-| `POST` | `/api/agents/{name}/sessions` | 建立新 session，回傳 `{id}` |
-| `PUT` | `/api/agents/{name}/sessions/{id}/summary` | 修改 session 摘要 `{summary}`，回 204；空字串表示讓下一輪的訊息成為新摘要 |
-| `DELETE` | `/api/agents/{name}/sessions/{id}` | 刪除 session（歷史、頁面、摘要）；回 204，該 session 正在工作時回 409 |
-| `POST` | `/api/agents/{name}/sessions/{id}/messages` | 發送訊息 `{content}`，走 gateway 內部訊息路徑（空 ChannelName、Target=session ID），立即回 202，結果經 SSE 流回 |
-| `POST` | `/api/agents/{name}/sessions/{id}/insert` | 把訊息 `{content}` 插入該 session 執行中的回合（`Agent.InsertInput`），回 202；沒有回合在執行時回 409 |
-| `POST` | `/api/agents/{name}/sessions/{id}/cancel` | 中斷該 session 執行中的回合（`Agent.CancelTurn`），回 204；沒有回合在執行時回 409 |
-| `GET` | `/api/agents/{name}/files?path=` | 列出 workspace 內的目錄（目錄在前，依名稱排序），`path` 為相對於 workspace 的路徑，空表示根目錄 |
-| `GET` | `/api/agents/{name}/file?path=` | 讀文字檔，回 `{content, version, abs}`；二進位檔回 415，超過 2MB 回 413 |
-| `GET` | `/api/agents/{name}/file/version?path=` | 只回檔案目前的 `{version}`（修改時間與大小），給前端偵測檔案是否被改動 |
-| `PUT` | `/api/agents/{name}/file?path=` | 覆寫既有的文字檔 `{content}`，回新的 `{version}`；檔案不存在回 404 |
+| `GET` | `/api/agents` | agent 列表 `{agents: [{id, name, model, workspace}]}`，依名稱排序 |
+| `POST` | `/api/agents` | 以預設值新增一個 agent（名稱 `New Agent`，其餘見 `gateway/README.md` 的 `Gateway.AddAgent`）並寫回 `gateway.json`，回 201 與該 agent 的資訊；沒有任何 model 可用時回 400 |
+| `DELETE` | `/api/agents/{agent}` | 把 agent 從 `gateway.json` 移除並停止它，回 204；磁碟上的檔案不動 |
+| `GET` | `/api/providers` | provider 列表 `{providers: [{name, type, base_url, has_api_key, models}], types}`，`types` 是可選的 provider type；不含 API key |
+| `POST` | `/api/providers` | 以預設值新增 provider `{name}`（type 為第一個可選的 type、沒有 model），回 201 與該 provider；名稱已存在回 409，名稱無效回 400 |
+| `PUT` | `/api/providers/{name}` | 新增或覆寫 provider `{type, base_url, api_key, models: [{name, id, context_window, temperature, top_p, max_output_tokens, thinking}]}` 並寫回 `gateway.json`，回傳該 provider；不帶 `api_key` 表示沿用已存的 key，數值為 `null` 表示用預設；設定無效或拿掉仍被 agent 使用的 model 回 400 |
+| `DELETE` | `/api/providers/{name}` | 刪除 provider，回 204；仍有 agent 使用時回 409 |
+| `GET` | `/api/agents/{agent}` | 單一 agent 的資訊：執行中的設定、`config`（`gateway.json` 中的設定）、`models`（可選的 model）、預設值 |
+| `PUT` | `/api/agents/{agent}/config` | 修改 agent 設定 `{name, model, max_steps, workspace, loam_path}`（數字 0、字串空表示預設）並寫回 `gateway.json`，回傳更新後的資訊；設定無效回 400；agent 會以新設定重建（見 `gateway/README.md`） |
+| `GET` | `/api/agents/{agent}/sessions/{id}/history` | 對話紀錄，游標分頁（見下） |
+| `POST` | `/api/agents/{agent}/sessions` | 建立新 session，回傳 `{id}` |
+| `PUT` | `/api/agents/{agent}/sessions/{id}/summary` | 修改 session 摘要 `{summary}`，回 204；空字串表示讓下一輪的訊息成為新摘要 |
+| `DELETE` | `/api/agents/{agent}/sessions/{id}` | 刪除 session（歷史、頁面、摘要）；回 204，該 session 正在工作時回 409 |
+| `POST` | `/api/agents/{agent}/sessions/{id}/messages` | 發送訊息 `{content}`，走 gateway 內部訊息路徑（空 ChannelName、Target=session ID），立即回 202，結果經 SSE 流回 |
+| `POST` | `/api/agents/{agent}/sessions/{id}/insert` | 把訊息 `{content}` 插入該 session 執行中的回合（`Agent.InsertInput`），回 202；沒有回合在執行時回 409 |
+| `POST` | `/api/agents/{agent}/sessions/{id}/cancel` | 中斷該 session 執行中的回合（`Agent.CancelTurn`），回 204；沒有回合在執行時回 409 |
+| `GET` | `/api/agents/{agent}/files?path=` | 列出 workspace 內的目錄（目錄在前，依名稱排序），`path` 為相對於 workspace 的路徑，空表示根目錄 |
+| `GET` | `/api/agents/{agent}/file?path=` | 讀文字檔，回 `{content, version, abs}`；二進位檔回 415，超過 2MB 回 413 |
+| `GET` | `/api/agents/{agent}/file/version?path=` | 只回檔案目前的 `{version}`（修改時間與大小），給前端偵測檔案是否被改動 |
+| `PUT` | `/api/agents/{agent}/file?path=` | 覆寫既有的文字檔 `{content}`，回新的 `{version}`；檔案不存在回 404 |
 
 檔案 API 只能存取該 agent 的 workspace：`..` 與指向 workspace 外的 symlink 都會被拒絕（以 `os.Root` 實作）。
 
@@ -50,7 +64,7 @@
 | 事件 | payload | 說明 |
 |---|---|---|
 | `id` | 連線 ID（字串） | 連線建立時第一個事件，前端用它訂閱 session |
-| `sessions` | `[{name, sessions: [{id, updated_at, summary, message_count, working}]}]` | 全域：所有 agent 及其 session 列表（側欄的唯一資料來源）。連線建立後立刻送一次；之後 session 開始／結束回合或已存資料變動（回合存檔、摘要更新、刪除）時再送，50ms 內的多次變動合併為一次 |
+| `sessions` | `[{id, name, sessions: [{id, updated_at, summary, message_count, working}]}]` | 全域：所有 agent 及其 session 列表（側欄的唯一資料來源）。連線建立後立刻送一次；之後 session 開始／結束回合、已存資料變動（回合存檔、摘要更新、刪除）或新增／刪除／改名 agent 時再送，50ms 內的多次變動合併為一次 |
 | `session:{agent}/{id}` | `{type, ...}` | 該 session 的所有事件共用這一個事件名，以 `type` 區分子項目（下表）。訂閱後 server 先送 `turn`、再送 `history` |
 
 `session:{agent}/{id}` 的子項目：

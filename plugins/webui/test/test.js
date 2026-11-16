@@ -532,7 +532,7 @@ async function scenario13(page) {
   try {
     await page.goto(WEBUI_PROXY + '/');
     await page.waitForSelector('.agent-row');
-    await page.locator('.agent-row .files-btn').first().click();
+    await page.locator('.agent-row').first().click();
     await page.waitForSelector('.file-row');
     const hh = await page.evaluate(() => ({ a: $q('.agent-list').getBoundingClientRect().height, f: $q('.file-pane').getBoundingClientRect().height }));
     await check('s13: sessions and files each take half of the sidebar', Math.abs(hh.a - hh.f) <= 2 && hh.f > 100, JSON.stringify(hh));
@@ -694,7 +694,7 @@ async function scenario14(page) {
     await page.evaluate(() => { localStorage.setItem('editorWrap', '1'); localStorage.setItem('editorLines', '1'); });
     await page.reload();
     await page.waitForSelector('.agent-row');
-    await page.locator('.agent-row .files-btn').first().click();
+    await page.locator('.agent-row').first().click();
     await page.waitForSelector('.file-row');
     await page.locator('.file-row', { hasText: 'fx-big' }).locator('.file-name').click();
     await page.locator('.file-row', { hasText: 'big.txt' }).click();

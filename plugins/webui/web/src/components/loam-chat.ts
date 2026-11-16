@@ -7,7 +7,7 @@ import { unsafeHTML } from "lit/directives/unsafe-html.js";
 import { api, ApiError, type SessionEvent, type Turn, type ViewMessage } from "../api.ts";
 import { renderMarkdown } from "../markdown.ts";
 import { stream } from "../sse.ts";
-import { attach, conn, drawer, nav, sessionFiles, StoreController, tools } from "../store.ts";
+import { agentNames, attach, conn, drawer, nav, sessionFiles, StoreController, tools } from "../store.ts";
 import { baseStyles, btnStyles, drawerBtnStyles, monoFont } from "../styles.ts";
 
 // rendered markdown by message, so that a streamed delta only renders the
@@ -406,7 +406,7 @@ export class LoamChat extends LitElement {
 
   constructor() {
     super();
-    new StoreController(this, [attach, conn, tools, sessionFiles]);
+    new StoreController(this, [agentNames, attach, conn, tools, sessionFiles]);
   }
 
   override connectedCallback() {
@@ -788,7 +788,7 @@ export class LoamChat extends LitElement {
       <div id="conv-header">
         <button class="drawer-btn" title="Agent 列表" @click=${() => drawer.set(true)}>☰</button>
         <span class="dot ${conn.live ? "live" : ""}"></span>
-        <span>${nav.agent}</span>
+        <span>${agentNames.of(nav.agent)}</span>
         <span>/</span>
         <span class="session-id">${nav.session}</span>
         <span class="spacer"></span>

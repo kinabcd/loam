@@ -32,13 +32,28 @@ export class LoamSidebar extends LitElement {
         flex: none;
         padding: 12px 14px;
         border-bottom: 1px solid var(--border);
-        display: flex;
+        display: grid;
+        grid-template-columns: 1fr auto 1fr;
         align-items: center;
         gap: 8px;
         font-weight: 600;
       }
-      header .spacer {
-        flex: 1;
+      header .brand {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        min-height: 28px;
+      }
+      header .app-icon {
+        width: 20px;
+        height: 20px;
+        flex: none;
+      }
+      header .side {
+        display: flex;
+      }
+      header .side.right {
+        justify-content: flex-end;
       }
       /* narrow screens: the sidebar is a drawer covering the whole page */
       @media (max-width: 700px) {
@@ -89,11 +104,10 @@ export class LoamSidebar extends LitElement {
         background: var(--bg3);
         box-shadow: inset 2px 0 0 var(--accent);
       }
-      .agent-row .count {
-        color: var(--muted);
-        font-weight: 400;
-        font-size: 12px;
+      .agent-row .actions {
         margin-left: auto;
+        display: flex;
+        gap: 2px;
       }
       .agent-row button {
         background: none;
@@ -101,8 +115,9 @@ export class LoamSidebar extends LitElement {
         color: var(--muted);
         cursor: pointer;
         padding: 0;
-        width: 22px;
-        height: 22px;
+        width: 28px;
+        height: 28px;
+        font-size: 17px;
         display: flex;
         align-items: center;
         justify-content: center;
@@ -163,37 +178,41 @@ export class LoamSidebar extends LitElement {
         padding: 1px 4px;
         width: 100%;
       }
+      .meta-row {
+        display: flex;
+        align-items: center;
+        gap: 2px;
+        min-height: 22px;
+      }
       .edit-btn,
       .delete-btn {
-        position: absolute;
-        top: 6px;
-        display: none;
+        visibility: hidden;
+        flex: none;
         background: none;
         border: none;
         color: var(--muted);
         cursor: pointer;
+        padding: 0;
+        width: 22px;
+        height: 22px;
       }
-      .edit-btn {
-        right: 30px;
-      }
-      .delete-btn {
-        right: 8px;
+      .edit-btn:hover,
+      .delete-btn:hover {
+        color: var(--text);
       }
       .session-row:hover .edit-btn,
       .session-row:hover .delete-btn {
-        display: block;
+        visibility: visible;
       }
       /* touch screens have no hover: the buttons stay on show */
       @media (hover: none) {
-        .session-row {
-          padding-right: 60px;
-        }
         .edit-btn,
         .delete-btn {
-          display: block;
+          visibility: visible;
         }
       }
       .meta {
+        flex: 1;
         font-size: 11px;
         color: var(--muted);
       }
@@ -281,33 +300,37 @@ export class LoamSidebar extends LitElement {
               }}
               @blur=${() => this.#saveSummary(agent, s.id)}
             />`
-          : html`
-              <span class="summary">${s.summary || s.id}</span>
-              <button
-                class="edit-btn"
-                title="編輯摘要"
-                @click=${(e: Event) => {
-                  e.stopPropagation();
-                  this.#editSummary(s);
-                }}
-              >
-                ✎
-              </button>
-              ${s.working
-                ? nothing
-                : html`<button
-                    class="delete-btn"
-                    title="刪除 session"
-                    @click=${(e: Event) => {
-                      e.stopPropagation();
-                      this.#deleteSession(agent, s);
-                    }}
-                  >
-                    🗑
-                  </button>`}
-            `}
+          : html`<span class="summary">${s.summary || s.id}</span>`}
         ${s.working ? html`<span class="working-dot" title="工作中"></span>` : nothing}
-        <span class="meta">${fmtTime(s.updated_at) + " · " + s.message_count + " msgs"}</span>
+        <div class="meta-row">
+          <span class="meta">${fmtTime(s.updated_at)}</span>
+          ${editing
+            ? nothing
+            : html`
+                <button
+                  class="edit-btn"
+                  title="編輯摘要"
+                  @click=${(e: Event) => {
+                    e.stopPropagation();
+                    this.#editSummary(s);
+                  }}
+                >
+                  ✎
+                </button>
+                ${s.working
+                  ? nothing
+                  : html`<button
+                      class="delete-btn"
+                      title="刪除 session"
+                      @click=${(e: Event) => {
+                        e.stopPropagation();
+                        this.#deleteSession(agent, s);
+                      }}
+                    >
+                      🗑
+                    </button>`}
+              `}
+        </div>
       </div>
     `;
   }
@@ -321,14 +344,15 @@ export class LoamSidebar extends LitElement {
       <div>
         <div
           class="agent-row ${nav.agent === a.name && !nav.session ? "selected" : ""}"
-          @click=${() => nav.selectAgent(a.name)}
+          @click=${() => browse.set(a.name)}
         >
           <span>🤖</span>
           <span>${a.name}</span>
           ${a.sessions.some((s) => s.working) ? html`<span class="working-dot" title="工作中"></span>` : nothing}
-          <span class="count">${a.sessions.length}</span>
-          <button class="files-btn" title="檔案列表" @click=${stop(() => browse.set(a.name))}>📁</button>
-          <button class="new-btn" title="建立新 Session" @click=${stop(() => nav.newSession(a.name))}>＋</button>
+          <div class="actions">
+            <button class="settings-btn" title="Agent 設定" @click=${stop(() => nav.selectAgent(a.name))}>⚙</button>
+            <button class="new-btn" title="建立新 Session" @click=${stop(() => nav.newSession(a.name))}>＋</button>
+          </div>
         </div>
         ${a.sessions.map((s) => this.#session(a.name, s))}
       </div>
@@ -338,14 +362,20 @@ export class LoamSidebar extends LitElement {
   override render() {
     return html`
       <header>
-        ${browse.agent
-          ? html`<button title="返回 Agent 列表" @click=${() => browse.set(null)}>←</button>`
-          : nothing}
-        <span>Agents</span>
-        <span class="spacer"></span>
-        ${nav.agent
-          ? html`<button class="drawer-btn" title="關閉列表" @click=${() => drawer.set(false)}>✕</button>`
-          : nothing}
+        <div class="side">
+          ${browse.agent
+            ? html`<button title="返回 Agent 列表" @click=${() => browse.set(null)}>←</button>`
+            : nothing}
+        </div>
+        <div class="brand">
+          <img class="app-icon" src="/icon.svg" alt="" />
+          <span>LoAM</span>
+        </div>
+        <div class="side right">
+          ${nav.agent
+            ? html`<button class="drawer-btn" title="關閉列表" @click=${() => drawer.set(false)}>✕</button>`
+            : nothing}
+        </div>
       </header>
       <div class="agent-list">
         ${this.#visibleAgents.map((a) => this.#agent(a))}

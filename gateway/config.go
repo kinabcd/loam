@@ -3,6 +3,7 @@ package gateway
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -27,6 +28,7 @@ type ChannelConfig struct {
 }
 
 type GatewayAgentConfig struct {
+	Name      string   `json:"name,omitempty"` // shown to users; the agent's key when empty
 	Channels  []string `json:"channels"`
 	Model     string   `json:"model"`
 	Workspace string   `json:"workspace"`
@@ -64,7 +66,7 @@ func (c *GatewayConfig) Validate() error {
 	}
 	for name, ag := range c.Agents {
 		if name == "" || strings.Contains(name, "/") {
-			return fmt.Errorf("gateway: agent name %q must be non-empty and not contain '/'", name)
+			return fmt.Errorf("gateway: agent key %q must be non-empty and not contain '/'", name)
 		}
 		if ag.Workspace == "" {
 			return fmt.Errorf("gateway: agent %q: workspace cannot be empty", name)
@@ -84,9 +86,115 @@ func (c *GatewayConfig) Validate() error {
 	return nil
 }
 
-// writeAgentConfig replaces agent name's entry in the config file at path
-// with ac, keeping the file's other content and unknown fields.
-func writeAgentConfig(path, name string, ac GatewayAgentConfig) error {
+// validateProvider checks provider name's own settings: its name, that its
+// type can build a model, and its models' names and values.
+func validateProvider(name string, pc oneshot.ProviderConfig) error {
+	if name == "" || strings.Contains(name, "/") {
+		return fmt.Errorf("gateway: provider name %q must be non-empty and not contain '/'", name)
+	}
+	if _, err := oneshot.BuildModel(pc, "validate"); err != nil {
+		return fmt.Errorf("gateway: provider %q: %w", name, err)
+	}
+	for mName, m := range pc.Models {
+		if mName == "" {
+			return fmt.Errorf("gateway: provider %q: model name cannot be empty", name)
+		}
+		if m.ID == "" {
+			return fmt.Errorf("gateway: provider %q: model %q: id cannot be empty", name, mName)
+		}
+		if m.ContextWindow < 0 {
+			return fmt.Errorf("gateway: provider %q: model %q: context_window cannot be negative", name, mName)
+		}
+	}
+	return nil
+}
+
+// configEntry is one named entry of a config file section, kept as raw
+// fields so that the ones this package does not know survive a rewrite.
+type configEntry map[string]json.RawMessage
+
+func parseEntry(raw json.RawMessage) (configEntry, error) {
+	entry := configEntry{}
+	if len(raw) == 0 {
+		return entry, nil
+	}
+	if err := json.Unmarshal(raw, &entry); err != nil {
+		return nil, err
+	}
+	if entry == nil {
+		entry = configEntry{}
+	}
+	return entry, nil
+}
+
+// set stores v under key, or removes key when omit is set.
+func (e configEntry) set(key string, v any, omit bool) error {
+	if omit {
+		delete(e, key)
+		return nil
+	}
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	e[key] = b
+	return nil
+}
+
+func (e configEntry) setAgent(ac GatewayAgentConfig) error {
+	return errors.Join(
+		e.set("name", ac.Name, ac.Name == ""),
+		e.set("channels", ac.Channels, ac.Channels == nil),
+		e.set("model", ac.Model, false),
+		e.set("workspace", ac.Workspace, false),
+		e.set("loam_path", ac.LoamPath, ac.LoamPath == ""),
+		e.set("max_steps", ac.MaxSteps, ac.MaxSteps == 0),
+	)
+}
+
+func (e configEntry) setModel(m oneshot.ModelConfig) error {
+	return errors.Join(
+		e.set("id", m.ID, false),
+		e.set("temperature", m.Temperature, m.Temperature == nil),
+		e.set("top_p", m.TopP, m.TopP == nil),
+		e.set("max_output_tokens", m.MaxOutputTokens, m.MaxOutputTokens == nil),
+		e.set("thinking", m.Thinking, m.Thinking == nil),
+		e.set("context_window", m.ContextWindow, m.ContextWindow == 0),
+	)
+}
+
+// setProvider replaces the provider's fields and its set of models.
+func (e configEntry) setProvider(pc oneshot.ProviderConfig) error {
+	old, err := parseEntry(e["models"])
+	if err != nil {
+		return err
+	}
+	models := configEntry{}
+	for name, m := range pc.Models {
+		entry, err := parseEntry(old[name])
+		if err != nil {
+			return err
+		}
+		if err := entry.setModel(m); err != nil {
+			return err
+		}
+		if err := models.set(name, entry, false); err != nil {
+			return err
+		}
+	}
+	return errors.Join(
+		e.set("type", pc.Type, false),
+		e.set("base_url", pc.BaseURL, pc.BaseURL == ""),
+		e.set("api_key", pc.APIKey, pc.APIKey == ""),
+		e.set("models", models, false),
+	)
+}
+
+// writeConfigEntry rewrites one entry of a section ("agents", "providers") in
+// the config file at path, keeping the file's other content and unknown
+// fields.
+//   - edit: changes the entry in place; nil removes the entry
+func writeConfigEntry(path, section, name string, edit func(configEntry) error) error {
 	if path == "" {
 		return fmt.Errorf("gateway: config was not loaded from a file")
 	}
@@ -98,61 +206,29 @@ func writeAgentConfig(path, name string, ac GatewayAgentConfig) error {
 	if err != nil {
 		return fmt.Errorf("gateway: reading config %s: %w", path, err)
 	}
-	var root map[string]json.RawMessage
-	if err := json.Unmarshal(data, &root); err != nil {
+	root, err := parseEntry(data)
+	if err != nil {
 		return fmt.Errorf("gateway: parsing config %s: %w", path, err)
 	}
-	var agents map[string]json.RawMessage
-	if raw, ok := root["agents"]; ok {
-		if err := json.Unmarshal(raw, &agents); err != nil {
-			return fmt.Errorf("gateway: parsing config %s: %w", path, err)
-		}
+	entries, err := parseEntry(root[section])
+	if err != nil {
+		return fmt.Errorf("gateway: parsing config %s: %w", path, err)
 	}
-	if agents == nil {
-		agents = make(map[string]json.RawMessage)
-	}
-	var entry map[string]json.RawMessage
-	if raw, ok := agents[name]; ok {
-		if err := json.Unmarshal(raw, &entry); err != nil {
-			return fmt.Errorf("gateway: parsing config %s: %w", path, err)
-		}
-	}
-	if entry == nil {
-		entry = make(map[string]json.RawMessage)
-	}
-
-	set := func(key string, v any, omit bool) error {
-		if omit {
-			delete(entry, key)
-			return nil
-		}
-		b, err := json.Marshal(v)
+	if edit == nil {
+		delete(entries, name)
+	} else {
+		entry, err := parseEntry(entries[name])
 		if err != nil {
-			return err
+			return fmt.Errorf("gateway: parsing config %s: %w", path, err)
 		}
-		entry[key] = b
-		return nil
-	}
-	for _, f := range []struct {
-		key  string
-		v    any
-		omit bool
-	}{
-		{"channels", ac.Channels, ac.Channels == nil},
-		{"model", ac.Model, false},
-		{"workspace", ac.Workspace, false},
-		{"loam_path", ac.LoamPath, ac.LoamPath == ""},
-		{"max_steps", ac.MaxSteps, ac.MaxSteps == 0},
-	} {
-		if err := set(f.key, f.v, f.omit); err != nil {
+		if err := edit(entry); err != nil {
+			return fmt.Errorf("gateway: encoding config: %w", err)
+		}
+		if err := entries.set(name, entry, false); err != nil {
 			return fmt.Errorf("gateway: encoding config: %w", err)
 		}
 	}
-
-	if agents[name], err = json.Marshal(entry); err != nil {
-		return fmt.Errorf("gateway: encoding config: %w", err)
-	}
-	if root["agents"], err = json.Marshal(agents); err != nil {
+	if err := root.set(section, entries, false); err != nil {
 		return fmt.Errorf("gateway: encoding config: %w", err)
 	}
 	var buf bytes.Buffer

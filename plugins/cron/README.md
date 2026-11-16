@@ -6,7 +6,7 @@
 - `HookAgentStop`：等該 agent 的 `Scheduler` 結束（agent 因設定修改被替換時，新舊 Scheduler 不會同時 tick）。
 - `HookSessionAgentBuilt`：把 `cron_add`／`cron_delete`／`cron_list` 三個工具與 `/cron` 指令（`agent.Plugin.Commands`）注入到每次新建的 agent 裡。
 
-每個 agent 的 cron 工作獨立存放於 `<loam_path>/cron.json`，互不干擾。`CronStore` 依 agent 名稱與 loam path 快取，agent 被替換時若 loam path 沒變就沿用同一個，讓舊 agent 還在跑的回合與新 agent 不會各自寫同一個檔案。
+每個 agent 的 cron 工作獨立存放於 `<loam_path>/cron.json`，互不干擾。`CronStore` 依 agent ID 與 loam path 快取，agent 被替換時若 loam path 沒變就沿用同一個，讓舊 agent 還在跑的回合與新 agent 不會各自寫同一個檔案。
 
 ## 1. `cron.json` 格式
 

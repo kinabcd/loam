@@ -42,13 +42,13 @@ func NewPlugin() *gateway.Plugin {
 func (p *Plugin) storeFor(ga *gateway.Agent) *CronStore {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	key := ga.Name + "\x00" + ga.LoamPath
+	key := ga.ID + "\x00" + ga.LoamPath
 	cs, ok := p.stores[key]
 	if !ok {
 		var err error
 		cs, err = NewCronStore(ga.LoamPath)
 		if err != nil {
-			slog.Error("cron: failed to load cron store", "agent", ga.Name, "error", err)
+			slog.Error("cron: failed to load cron store", "agent", ga.ID, "error", err)
 			return nil
 		}
 		p.stores[key] = cs

@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -26,7 +27,8 @@ import (
 // resolved model, the channels it's bound to, and its own Store and
 // SessionRouter.
 type Agent struct {
-	Name          string
+	ID            string // the agent's key in gateway.json
+	Name          string // shown to users
 	Channels      []string
 	Workspace     string
 	LoamPath      string
@@ -71,14 +73,14 @@ func newAgentShared() *agentShared {
 	}
 }
 
-func NewGatewayAgent(name string, ac GatewayAgentConfig, providers map[string]oneshot.ProviderConfig, plugins Plugins, channelsByName map[string]Channel) (*Agent, error) {
-	return newGatewayAgent(name, ac, providers, plugins, channelsByName, nil)
+func NewGatewayAgent(id string, ac GatewayAgentConfig, providers map[string]oneshot.ProviderConfig, plugins Plugins, channelsByName map[string]Channel) (*Agent, error) {
+	return newGatewayAgent(id, ac, providers, plugins, channelsByName, nil)
 }
 
 // newGatewayAgent builds an agent that replaces prev (nil for none). It
 // shares prev's agentShared, and its Store and SessionRouter when the
 // loam path is unchanged, so that both can run during the switch.
-func newGatewayAgent(name string, ac GatewayAgentConfig, providers map[string]oneshot.ProviderConfig, plugins Plugins, channelsByName map[string]Channel, prev *Agent) (*Agent, error) {
+func newGatewayAgent(id string, ac GatewayAgentConfig, providers map[string]oneshot.ProviderConfig, plugins Plugins, channelsByName map[string]Channel, prev *Agent) (*Agent, error) {
 	providerCfg := oneshot.Config{Providers: providers}
 	p, m, err := providerCfg.Resolve(ac.Model)
 	if err != nil {
@@ -110,7 +112,8 @@ func newGatewayAgent(name string, ac GatewayAgentConfig, providers map[string]on
 	}
 
 	ga := &Agent{
-		Name:           name,
+		ID:             id,
+		Name:           cmp.Or(ac.Name, id),
 		Channels:       ac.Channels,
 		Workspace:      ac.Workspace,
 		LoamPath:       loamPath,
@@ -294,7 +297,7 @@ func (a *Agent) Dispatch(ctx context.Context, msg InboundMessage) {
 		var err error
 		sessionID, err = a.Sessions.EnsureSession(msg.ChannelName, msg.Target)
 		if err != nil {
-			slog.Warn("gateway: failed to load session", "agent", a.Name, "error", err)
+			slog.Warn("gateway: failed to load session", "agent", a.ID, "error", err)
 			return
 		}
 	}
@@ -304,7 +307,7 @@ func (a *Agent) Dispatch(ctx context.Context, msg InboundMessage) {
 	for {
 		ag, err := a.newAgent(sessionID)
 		if err != nil {
-			slog.Warn("gateway: failed to build agent", "agent", a.Name, "error", err)
+			slog.Warn("gateway: failed to build agent", "agent", a.ID, "error", err)
 			a.endTurn(sessionID, turn, true)
 			return
 		}

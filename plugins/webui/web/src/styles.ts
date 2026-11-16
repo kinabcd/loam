@@ -43,7 +43,13 @@ export const iconBtnStyles = css`
     border: 1px solid var(--border);
     color: var(--muted);
     border-radius: 6px;
-    padding: 2px 8px;
+    flex: none;
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
     cursor: pointer;
     font: inherit;
   }
@@ -54,6 +60,31 @@ export const iconBtnStyles = css`
   header button:disabled {
     opacity: 0.4;
     cursor: default;
+  }
+`;
+
+// the buttons that open and close the sidebar; only on narrow screens, where
+// the sidebar is a drawer
+export const drawerBtnStyles = css`
+  .drawer-btn {
+    display: none;
+    flex: none;
+    background: none;
+    border: 1px solid var(--border);
+    color: var(--muted);
+    border-radius: 6px;
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    font: inherit;
+  }
+  @media (max-width: 700px) {
+    .drawer-btn {
+      display: inline-flex;
+    }
   }
 `;
 

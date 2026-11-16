@@ -61,11 +61,20 @@ class NavStore extends Store {
     this.agent = name;
     this.session = null;
     this.changed();
+    drawer.set(false);
   }
 
   selectSession(agent: string, id: string) {
     this.agent = agent;
     this.session = id;
+    this.changed();
+    drawer.set(false);
+  }
+
+  // goes back to an earlier selection
+  restore(agent: string | null, session: string | null) {
+    this.agent = agent;
+    this.session = session;
     this.changed();
   }
 
@@ -77,6 +86,16 @@ class NavStore extends Store {
   async newSession(agent: string) {
     const { id } = await api.createSession(agent);
     this.selectSession(agent, id);
+  }
+}
+
+// whether the sidebar covers the page on narrow screens, where it is a drawer
+class DrawerStore extends Store {
+  open = true;
+
+  set(open: boolean) {
+    this.open = open;
+    this.changed();
   }
 }
 
@@ -99,6 +118,119 @@ class OpenFileStore extends Store {
     this.agent = agent;
     this.path = path;
     this.changed();
+  }
+}
+
+export interface FileRef {
+  agent: string;
+  path: string;
+}
+
+// what a selection has in the editor and minimized (newest first)
+interface SessionFiles {
+  open: FileRef | null;
+  minimized: FileRef[];
+}
+
+const SESSION_FILES_KEY = "sessionFiles";
+const BUBBLES_KEY = "fileBubbles";
+const MINIMIZED_MAX = 4;
+
+function sameFile(a: FileRef, b: FileRef): boolean {
+  return a.agent === b.agent && a.path === b.path;
+}
+
+function fileRef(v: any): FileRef | null {
+  return typeof v?.agent === "string" && typeof v?.path === "string" ? { agent: v.agent, path: v.path } : null;
+}
+
+function storedSessionFiles(): Map<string, SessionFiles> {
+  const out = new Map<string, SessionFiles>();
+  try {
+    const all = JSON.parse(localStorage.getItem(SESSION_FILES_KEY) || "{}");
+    for (const [key, v] of Object.entries<any>(all)) {
+      const minimized = (Array.isArray(v?.minimized) ? v.minimized : [])
+        .map(fileRef)
+        .filter((f: FileRef | null) => f !== null)
+        .slice(0, MINIMIZED_MAX);
+      out.set(key, { open: fileRef(v?.open), minimized });
+    }
+  } catch {}
+  return out;
+}
+
+// The files of each selection (by nav key): the one its editor has open and
+// the ones minimized into bubbles. The editor writes them.
+class SessionFilesStore extends Store {
+  #all = storedSessionFiles();
+  // whether the bubbles are on show
+  shown = storedBubbles();
+
+  // the minimized files of the current selection
+  get minimized(): FileRef[] {
+    return this.#all.get(nav.key)?.minimized ?? [];
+  }
+
+  openOf(key: string): FileRef | null {
+    return this.#all.get(key)?.open ?? null;
+  }
+
+  setOpen(key: string, file: FileRef | null) {
+    this.#update(key, (f) => ({ ...f, open: file }));
+  }
+
+  minimize(key: string, file: FileRef) {
+    this.#update(key, (f) => ({
+      ...f,
+      minimized: [file, ...f.minimized.filter((m) => !sameFile(m, file))].slice(0, MINIMIZED_MAX),
+    }));
+  }
+
+  // takes file out of the minimized ones
+  drop(key: string, file: FileRef) {
+    this.#update(key, (f) => ({ ...f, minimized: f.minimized.filter((m) => !sameFile(m, file)) }));
+  }
+
+  toggleShown() {
+    this.shown = !this.shown;
+    try {
+      localStorage.setItem(BUBBLES_KEY, this.shown ? "1" : "0");
+    } catch {}
+    this.changed();
+  }
+
+  // forgets the sessions that are gone
+  // - sessionKeys: the nav keys of the sessions that exist
+  prune(sessionKeys: Set<string>) {
+    let pruned = false;
+    for (const key of this.#all.keys()) {
+      if (key.endsWith("/null") || sessionKeys.has(key)) continue;
+      this.#all.delete(key);
+      pruned = true;
+    }
+    if (pruned) this.#saved();
+  }
+
+  #update(key: string, fn: (f: SessionFiles) => SessionFiles) {
+    const next = fn(this.#all.get(key) ?? { open: null, minimized: [] });
+    if (next.open || next.minimized.length) this.#all.set(key, next);
+    else this.#all.delete(key);
+    this.#saved();
+  }
+
+  #saved() {
+    try {
+      localStorage.setItem(SESSION_FILES_KEY, JSON.stringify(Object.fromEntries(this.#all)));
+    } catch {}
+    this.changed();
+  }
+}
+
+function storedBubbles(): boolean {
+  try {
+    return localStorage.getItem(BUBBLES_KEY) !== "0";
+  } catch {
+    return true;
   }
 }
 
@@ -311,8 +443,10 @@ class ToolsStore extends Store {
 
 export const conn = new ConnStore();
 export const nav = new NavStore();
+export const drawer = new DrawerStore();
 export const browse = new BrowseStore();
 export const openFile = new OpenFileStore();
+export const sessionFiles = new SessionFilesStore();
 export const attach = new AttachStore();
 export const panel = new PanelStore();
 export const tools = new ToolsStore();

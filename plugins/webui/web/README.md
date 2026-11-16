@@ -39,17 +39,18 @@ src/
   main.ts      // 定義元件、連上 SSE
   api.ts       // REST API 的型別與呼叫
   sse.ts       // SseClient：單一多工 SSE 連線，斷線自動重連；整個頁面共用一個實例
-  store.ts     // 區塊間共用的狀態（nav、browse、openFile、attach、conn、panel、tools）與請求事件
+  store.ts     // 區塊間共用的狀態（nav、drawer、browse、openFile、sessionFiles、attach、conn、panel、tools）與請求事件
   markdown.ts  // Markdown 轉 HTML（marked + DOMPurify）
   styles.ts    // 多個元件共用的樣式
   vendor.d.ts  // DOMPurify 的型別宣告
   components/
     loam-app.ts           // 版面：側邊欄、主區域、右側面板
-    loam-sidebar.ts       // 左側的 agent / session 列表
+    loam-sidebar.ts       // 左側的 agent / session 列表；窄螢幕時是蓋住整頁的抽屜
     loam-file-browser.ts  // 左側的 workspace 檔案列表
     loam-agent-info.ts    // agent 設定
     loam-chat.ts          // 對話區：history、進行中的 turn、輸入框、捲動
     loam-editor.ts        // 右側的文字編輯器
+    loam-file-bubbles.ts  // 主區域右上角的泡泡：目前 session 縮小的檔案
     loam-tool-panel.ts    // 右側的 tool 詳細面板
     loam-panel-resizer.ts // 拖曳右側面板左緣調整寬度
 ```

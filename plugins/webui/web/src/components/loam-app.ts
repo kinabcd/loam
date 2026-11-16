@@ -2,11 +2,14 @@
 // and the right-hand panel.
 import { css, html, LitElement } from "lit";
 import { customElement } from "lit/decorators.js";
-import { nav, panel, StoreController, tools } from "../store.ts";
+import type { AgentView } from "../api.ts";
+import { stream } from "../sse.ts";
+import { nav, panel, sessionFiles, StoreController, tools } from "../store.ts";
 import "./loam-sidebar.ts";
 import "./loam-agent-info.ts";
 import "./loam-chat.ts";
 import "./loam-editor.ts";
+import "./loam-file-bubbles.ts";
 import "./loam-tool-panel.ts";
 
 @customElement("loam-app")
@@ -15,9 +18,11 @@ export class LoamApp extends LitElement {
     :host {
       display: flex;
       height: 100vh;
+      height: 100dvh;
       overflow: hidden;
     }
     main {
+      position: relative;
       flex: 1;
       display: flex;
       flex-direction: column;
@@ -39,14 +44,20 @@ export class LoamApp extends LitElement {
     if (e.key === "Escape") tools.close();
   };
 
+  #onSessions = (agents: AgentView[]) => {
+    sessionFiles.prune(new Set(agents.flatMap((a) => a.sessions.map((s) => a.name + "/" + s.id))));
+  };
+
   override connectedCallback() {
     super.connectedCallback();
     window.addEventListener("keydown", this.#onKeydown);
+    stream.addEventListener("sessions", this.#onSessions);
   }
 
   override disconnectedCallback() {
     super.disconnectedCallback();
     window.removeEventListener("keydown", this.#onKeydown);
+    stream.removeEventListener("sessions", this.#onSessions);
   }
 
   override updated() {
@@ -63,7 +74,10 @@ export class LoamApp extends LitElement {
   override render() {
     return html`
       <loam-sidebar id="sidebar"></loam-sidebar>
-      <main id="main">${this.#main()}</main>
+      <main id="main">
+        ${this.#main()}
+        <loam-file-bubbles></loam-file-bubbles>
+      </main>
       <loam-editor id="editor-panel"></loam-editor>
       <loam-tool-panel id="tool-panel"></loam-tool-panel>
     `;

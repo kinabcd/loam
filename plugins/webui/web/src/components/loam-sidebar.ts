@@ -4,8 +4,8 @@ import { css, html, LitElement, nothing, type PropertyValues } from "lit";
 import { customElement, state } from "lit/decorators.js";
 import { api, type AgentView, type SessionView } from "../api.ts";
 import { stream } from "../sse.ts";
-import { browse, nav, StoreController } from "../store.ts";
-import { baseStyles, iconBtnStyles } from "../styles.ts";
+import { browse, drawer, nav, StoreController } from "../store.ts";
+import { baseStyles, drawerBtnStyles, iconBtnStyles } from "../styles.ts";
 import "./loam-file-browser.ts";
 
 function fmtTime(iso: string): string {
@@ -17,6 +17,7 @@ export class LoamSidebar extends LitElement {
   static override styles = [
     baseStyles,
     iconBtnStyles,
+    drawerBtnStyles,
     css`
       :host {
         width: 300px;
@@ -35,6 +36,27 @@ export class LoamSidebar extends LitElement {
         align-items: center;
         gap: 8px;
         font-weight: 600;
+      }
+      header .spacer {
+        flex: 1;
+      }
+      /* narrow screens: the sidebar is a drawer covering the whole page */
+      @media (max-width: 700px) {
+        :host {
+          position: fixed;
+          inset: 0;
+          width: 100%;
+          min-width: 0;
+          z-index: 5;
+          border-right: none;
+        }
+        :host(:not([open])) {
+          display: none;
+        }
+        /* iOS zooms the page on focusing smaller text */
+        .summary-edit {
+          font-size: 16px;
+        }
       }
       /* with the file browser open, sessions and files each take half */
       .agent-list {
@@ -161,6 +183,16 @@ export class LoamSidebar extends LitElement {
       .session-row:hover .delete-btn {
         display: block;
       }
+      /* touch screens have no hover: the buttons stay on show */
+      @media (hover: none) {
+        .session-row {
+          padding-right: 60px;
+        }
+        .edit-btn,
+        .delete-btn {
+          display: block;
+        }
+      }
       .meta {
         font-size: 11px;
         color: var(--muted);
@@ -178,7 +210,7 @@ export class LoamSidebar extends LitElement {
 
   constructor() {
     super();
-    new StoreController(this, [nav, browse]);
+    new StoreController(this, [nav, browse, drawer]);
   }
 
   // the server pushes the whole list on connect and after every change
@@ -222,6 +254,10 @@ export class LoamSidebar extends LitElement {
       return;
     }
     if (nav.session === s.id) nav.clearSession();
+  }
+
+  override willUpdate() {
+    this.toggleAttribute("open", drawer.open);
   }
 
   override updated(changed: PropertyValues<this>) {
@@ -306,6 +342,10 @@ export class LoamSidebar extends LitElement {
           ? html`<button title="返回 Agent 列表" @click=${() => browse.set(null)}>←</button>`
           : nothing}
         <span>Agents</span>
+        <span class="spacer"></span>
+        ${nav.agent
+          ? html`<button class="drawer-btn" title="關閉列表" @click=${() => drawer.set(false)}>✕</button>`
+          : nothing}
       </header>
       <div class="agent-list">
         ${this.#visibleAgents.map((a) => this.#agent(a))}

@@ -1,14 +1,14 @@
 // The conversation area: the selected session's history, its running turn,
 // the composer and the scrolling that follows them.
-import { css, html, LitElement, type PropertyValues } from "lit";
+import { css, html, LitElement, nothing, type PropertyValues } from "lit";
 import { customElement, query, state } from "lit/decorators.js";
 import { live } from "lit/directives/live.js";
 import { unsafeHTML } from "lit/directives/unsafe-html.js";
 import { api, ApiError, type SessionEvent, type Turn, type ViewMessage } from "../api.ts";
 import { renderMarkdown } from "../markdown.ts";
 import { stream } from "../sse.ts";
-import { attach, conn, nav, StoreController, tools } from "../store.ts";
-import { baseStyles, btnStyles, monoFont } from "../styles.ts";
+import { attach, conn, drawer, nav, sessionFiles, StoreController, tools } from "../store.ts";
+import { baseStyles, btnStyles, drawerBtnStyles, monoFont } from "../styles.ts";
 
 // rendered markdown by message, so that a streamed delta only renders the
 // message it belongs to
@@ -24,11 +24,15 @@ function markdownOf(m: ViewMessage): string {
   return r.html;
 }
 
+// devices whose main input is a touch screen
+const TOUCH = matchMedia("(hover: none) and (pointer: coarse)");
+
 @customElement("loam-chat")
 export class LoamChat extends LitElement {
   static override styles = [
     baseStyles,
     btnStyles,
+    drawerBtnStyles,
     css`
       :host {
         flex: 1;
@@ -53,6 +57,34 @@ export class LoamChat extends LitElement {
       }
       .dot.live {
         background: #3fb950;
+      }
+      .dot {
+        flex: none;
+      }
+      .session-id {
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      #conv-header .spacer {
+        flex: 1;
+      }
+      .bubbles-btn {
+        flex: none;
+        height: 24px;
+        background: none;
+        border: 1px solid var(--border);
+        color: var(--muted);
+        border-radius: 6px;
+        padding: 0 8px;
+        cursor: pointer;
+        font: inherit;
+        white-space: nowrap;
+      }
+      .bubbles-btn.on {
+        color: var(--accent);
+        border-color: var(--accent);
       }
       #messages {
         flex: 1;
@@ -93,7 +125,9 @@ export class LoamChat extends LitElement {
       .bubble {
         padding: 8px 12px;
         border-radius: 10px;
+        max-width: 100%;
         word-break: break-word;
+        overflow-wrap: anywhere;
       }
       .msg.user .bubble {
         background: var(--user);
@@ -161,13 +195,19 @@ export class LoamChat extends LitElement {
       .bubble a {
         color: var(--accent);
       }
+      /* a wide table scrolls inside the bubble */
       .bubble table {
+        display: block;
+        max-width: 100%;
+        overflow-x: auto;
         border-collapse: collapse;
       }
       .bubble th,
       .bubble td {
         border: 1px solid var(--border);
         padding: 3px 8px;
+        word-break: normal;
+        overflow-wrap: normal;
       }
       .bubble hr {
         border: none;
@@ -289,6 +329,21 @@ export class LoamChat extends LitElement {
       #composer .btn {
         margin-top: 0;
       }
+      /* narrow screens: iOS zooms the page on focusing smaller text */
+      @media (max-width: 700px) {
+        #messages {
+          padding: 12px;
+        }
+        .msg {
+          max-width: 92%;
+        }
+        #composer {
+          padding: 10px 12px;
+        }
+        #composer textarea {
+          font-size: 16px;
+        }
+      }
       #composer .btn.stop {
         background: var(--error);
       }
@@ -351,7 +406,7 @@ export class LoamChat extends LitElement {
 
   constructor() {
     super();
-    new StoreController(this, [attach, conn, tools]);
+    new StoreController(this, [attach, conn, tools, sessionFiles]);
   }
 
   override connectedCallback() {
@@ -682,6 +737,8 @@ export class LoamChat extends LitElement {
   }
 
   #onKeydown(e: KeyboardEvent) {
+    // on touch screens Enter is a line break; the buttons send
+    if (TOUCH.matches) return;
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
       if (this.sending) this.#insert();
@@ -711,13 +768,31 @@ export class LoamChat extends LitElement {
     `;
   }
 
+  // shows or hides the minimized files' bubbles
+  #bubblesBtn() {
+    const count = sessionFiles.minimized.length;
+    if (!count) return nothing;
+    return html`
+      <button
+        class="bubbles-btn ${sessionFiles.shown ? "on" : ""}"
+        title=${sessionFiles.shown ? "隱藏縮小的檔案" : "顯示縮小的檔案"}
+        @click=${() => sessionFiles.toggleShown()}
+      >
+        📄 ${count}
+      </button>
+    `;
+  }
+
   override render() {
     return html`
       <div id="conv-header">
+        <button class="drawer-btn" title="Agent 列表" @click=${() => drawer.set(true)}>☰</button>
         <span class="dot ${conn.live ? "live" : ""}"></span>
         <span>${nav.agent}</span>
         <span>/</span>
-        <span>${nav.session}</span>
+        <span class="session-id">${nav.session}</span>
+        <span class="spacer"></span>
+        ${this.#bubblesBtn()}
       </div>
       <div id="messages" @scroll=${this.#onScroll}>
         <button class="load-older" ?hidden=${!this.#hasMore} @click=${() => this.#loadOlder(false)}>
@@ -737,7 +812,11 @@ export class LoamChat extends LitElement {
       <div id="composer">
         <textarea
           rows="1"
-          placeholder=${this.sending ? "輸入訊息，Enter 插入進行中的回合（Shift+Enter 換行）" : "輸入訊息，Enter 發送（Shift+Enter 換行）"}
+          placeholder=${TOUCH.matches
+            ? "輸入訊息"
+            : this.sending
+              ? "輸入訊息，Enter 插入進行中的回合（Shift+Enter 換行）"
+              : "輸入訊息，Enter 發送（Shift+Enter 換行）"}
           .value=${live(this.input)}
           @input=${(e: Event) => (this.input = (e.target as HTMLTextAreaElement).value)}
           @keydown=${this.#onKeydown}

@@ -2,8 +2,8 @@
 import { css, html, LitElement, type PropertyValues } from "lit";
 import { customElement, property, state } from "lit/decorators.js";
 import { api, type AgentConfig, type AgentInfo } from "../api.ts";
-import { nav } from "../store.ts";
-import { baseStyles, btnStyles } from "../styles.ts";
+import { drawer, nav } from "../store.ts";
+import { baseStyles, btnStyles, drawerBtnStyles } from "../styles.ts";
 
 // the config being edited; an empty max_steps means the default
 interface Form {
@@ -36,13 +36,18 @@ export class LoamAgentInfo extends LitElement {
   static override styles = [
     baseStyles,
     btnStyles,
+    drawerBtnStyles,
     css`
       :host {
         display: block;
         padding: 24px 28px;
+        overflow-y: auto;
       }
       h2 {
         margin: 0 0 16px;
+      }
+      .drawer-btn {
+        margin-bottom: 12px;
       }
       table {
         border-collapse: collapse;
@@ -78,6 +83,29 @@ export class LoamAgentInfo extends LitElement {
       .new-session {
         margin-top: 24px;
         display: block;
+      }
+      /* narrow screens: each label sits above its field */
+      @media (max-width: 700px) {
+        :host {
+          padding: 16px;
+        }
+        table,
+        tbody,
+        tr,
+        td {
+          display: block;
+        }
+        td {
+          padding: 0 0 4px;
+        }
+        tr {
+          margin-bottom: 10px;
+        }
+        input,
+        select {
+          width: 100%;
+          font-size: 16px;
+        }
       }
     `,
   ];
@@ -161,6 +189,7 @@ export class LoamAgentInfo extends LitElement {
     const input = (key: keyof Form) => (e: Event) => this.#set(key, (e.target as HTMLInputElement).value);
     const loamDefault = f.workspace ? f.workspace.replace(/\/+$/, "") + "/.loam" : "";
     return html`
+      <button class="drawer-btn" title="Agent 列表" @click=${() => drawer.set(true)}>☰</button>
       <h2>🤖 <span>${this.agent}</span></h2>
       <form class="agent-config" @submit=${this.#save}>
         <table>

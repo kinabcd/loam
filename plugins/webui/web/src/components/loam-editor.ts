@@ -5,7 +5,7 @@ import { css, html, LitElement, type PropertyValues } from "lit";
 import { customElement, query, state } from "lit/decorators.js";
 import { live } from "lit/directives/live.js";
 import { api, ApiError, type FileContent } from "../api.ts";
-import { attach, on, openFile, panel, StoreController } from "../store.ts";
+import { attach, type FileRef, nav, on, openFile, panel, sessionFiles, StoreController } from "../store.ts";
 import { baseStyles, iconBtnStyles, monoFont, sidePanelStyles } from "../styles.ts";
 import "./loam-panel-resizer.ts";
 
@@ -171,6 +171,8 @@ export class LoamEditor extends LitElement {
   #anchor: number | null = null; // the last clicked line, where a shift-click range starts
   #measureTimer: number | undefined;
   #panelWidth = panel.width;
+  // the selection the open file belongs to
+  #owner = { key: nav.key, agent: nav.agent, session: nav.session };
   #cleanup: (() => void)[] = [];
 
   constructor() {
@@ -187,8 +189,13 @@ export class LoamEditor extends LitElement {
     this.#cleanup = [
       on("file:open", ({ agent, path }) => this.#open(agent, path)),
       panel.subscribe(() => {
-        if (panel.kind !== "editor" && this.path) this.#teardown();
+        if (panel.kind === "editor" || !this.path) return;
+        // another panel took the space
+        this.#shelve();
+        sessionFiles.setOpen(this.#owner.key, null);
+        this.#teardown();
       }),
+      nav.subscribe(() => this.#onNavigate()),
     ];
     window.addEventListener("resize", this.#onResize);
   }
@@ -213,33 +220,99 @@ export class LoamEditor extends LitElement {
   async #open(agent: string, path: string) {
     if (path === this.path && agent === this.agent) return;
     if (this.path && this.#dirty && !confirm(DISCARD_PROMPT)) return;
+    const key = nav.key;
+    const file = { agent, path };
     let f: FileContent;
     try {
       f = await api.readFile(agent, path);
     } catch (e) {
       const status = e instanceof ApiError ? e.status : 0;
-      if (status === 415) alert("不是文字檔，無法開啟");
+      if (status === 404) sessionFiles.drop(key, file);
+      if (status === 404) alert("檔案已不存在");
+      else if (status === 415) alert("不是文字檔，無法開啟");
       else if (status === 413) alert("檔案太大，無法開啟");
       else alert("開啟失敗：" + (e as Error).message);
       return;
     }
-    if (!panel.request("editor")) return;
+    if (nav.key !== key || !panel.request("editor")) return;
+    // the file this one replaces stays within reach, taking the place the
+    // opened one leaves among the minimized
+    sessionFiles.drop(key, file);
+    this.#shelve();
+    sessionFiles.setOpen(key, file);
+    this.#show(file, f);
+  }
+
+  #show(file: FileRef, f: FileContent) {
     this.#stopPoll();
-    this.agent = agent;
-    this.path = path;
+    this.agent = file.agent;
+    this.path = file.path;
     this.abs = f.abs;
     attach.clear();
     this.#anchor = null;
     this.content = this.base = this.latest = f.content;
     this.#version = f.version;
-    openFile.set(agent, path);
+    openFile.set(file.agent, file.path);
     this.#poll = setInterval(() => this.#check(), POLL_MS);
+  }
+
+  // each selection has its own open file: the editor follows the selection
+  async #onNavigate() {
+    const key = nav.key;
+    const from = this.#owner;
+    if (key === from.key) return;
+    const current = this.agent && this.path ? { agent: this.agent, path: this.path } : null;
+    let file = sessionFiles.openOf(key);
+    // a file opened outside any session comes along into the session
+    const carried = !file && !from.session && !!nav.session && !!current;
+    if (carried) file = current;
+    const kept = !!file && !!current && file.agent === current.agent && file.path === current.path;
+    if (current && !kept && this.#dirty && !confirm(DISCARD_PROMPT)) {
+      nav.restore(from.agent, from.session);
+      return;
+    }
+    this.#owner = { key, agent: nav.agent, session: nav.session };
+    if (carried && file) {
+      sessionFiles.setOpen(from.key, null);
+      sessionFiles.drop(key, file);
+      sessionFiles.setOpen(key, file);
+    }
+    if (kept) return;
+    let f: FileContent | null = null;
+    if (file) {
+      try {
+        f = await api.readFile(file.agent, file.path);
+      } catch (e) {
+        if (e instanceof ApiError && e.status === 404) sessionFiles.setOpen(key, null);
+      }
+      if (nav.key !== key) return;
+    }
+    if (file && f && panel.request("editor")) {
+      this.#show(file, f);
+    } else if (this.path) {
+      this.#teardown();
+      panel.release("editor");
+    }
   }
 
   #close() {
     if (this.path && this.#dirty && !confirm(DISCARD_PROMPT)) return;
+    sessionFiles.setOpen(this.#owner.key, null);
     this.#teardown();
     panel.release("editor");
+  }
+
+  // closes the editor, leaving the file as a bubble to come back to
+  #minimize() {
+    if (this.path && this.#dirty && !confirm(DISCARD_PROMPT)) return;
+    this.#shelve();
+    sessionFiles.setOpen(this.#owner.key, null);
+    this.#teardown();
+    panel.release("editor");
+  }
+
+  #shelve() {
+    if (this.agent && this.path) sessionFiles.minimize(this.#owner.key, { agent: this.agent, path: this.path });
   }
 
   // forget the open file
@@ -474,6 +547,7 @@ export class LoamEditor extends LitElement {
             #
           </button>
           <button title="存檔 (Ctrl+S)" ?disabled=${this.saving || inSync} @click=${() => this.#save()}>💾</button>
+          <button class="minimize" title="縮小" @click=${() => this.#minimize()}>—</button>
           <button class="close" title="關閉" @click=${() => this.#close()}>✕</button>
         </header>
         <div class="editor-body">

@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/kinabcd/loam/agent"
-	"github.com/zendev-sh/goai/provider"
 )
 
 // SessionPlugin owns <loamPath>/sessions/<id>.json end to end - the only
@@ -131,7 +130,7 @@ func (sp *SessionPlugin) recordTurn(req *agent.TurnRequest, result *agent.TurnRe
 		return
 	}
 	var turn agent.Messages
-	if req.RequestMessage.Role == provider.RoleUser {
+	if req.RequestMessage.Role == agent.RoleUser {
 		turn = append(turn, req.RequestMessage)
 	}
 	turn = append(turn, result.ResponseMessages...)
@@ -214,9 +213,9 @@ func (sp *SessionPlugin) compact(ctx agent.Context, messages agent.Messages) (ag
 	}
 
 	tail := agent.Messages(nil)
-	if n := len(messages); n > 0 && messages[n-1].Role == provider.RoleTool {
+	if n := len(messages); n > 0 && messages[n-1].Role == agent.RoleTool {
 		for i := n - 1; i >= 0; i-- {
-			if messages[i].Role == provider.RoleAssistant {
+			if messages[i].Role == agent.RoleAssistant {
 				tail = messages[i:]
 				break
 			}

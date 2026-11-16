@@ -280,7 +280,7 @@ func TestCancelTurn(t *testing.T) {
 		t.Fatal(err)
 	}
 	last := sess.Messages[len(sess.Messages)-1]
-	if last.Role != provider.RoleAssistant || last.Content[0].Text != agent.InterruptedReply {
+	if last.Role != agent.RoleAssistant || last.Content[0].Text != agent.InterruptedReply {
 		t.Fatalf("last saved message = %+v, want the interrupted reply", last)
 	}
 }

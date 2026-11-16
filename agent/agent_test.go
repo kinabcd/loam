@@ -230,10 +230,10 @@ func TestProcessCommandRewritesHistory(t *testing.T) {
 	if len(final) != 2 {
 		t.Fatalf("final history has %d messages, want 2: %+v", len(final), final)
 	}
-	if final[0].Role != provider.RoleUser || final[0].Content[0].Text != "/compact" {
+	if final[0].Role != RoleUser || final[0].Content[0].Text != "/compact" {
 		t.Fatalf("first message = %+v, want user '/compact'", final[0])
 	}
-	if final[1].Role != provider.RoleAssistant || final[1].Content[0].Text != "compacted" {
+	if final[1].Role != RoleAssistant || final[1].Content[0].Text != "compacted" {
 		t.Fatalf("second message = %+v, want assistant 'compacted'", final[1])
 	}
 }
@@ -492,12 +492,12 @@ func TestProcessModelErrorKeepsCompletedSteps(t *testing.T) {
 		t.Fatalf("steps = %+v, want the tool step then the error step", result.Steps)
 	}
 	// assistant tool call, tool result, error reply
-	if len(recorded) != 3 || recorded[1].Role != provider.RoleTool ||
+	if len(recorded) != 3 || recorded[1].Role != RoleTool ||
 		!strings.Contains(recorded[2].Content[0].Text, "no script for call 2") {
 		t.Fatalf("recorded = %+v", recorded)
 	}
 	last := result.FinalMessages[len(result.FinalMessages)-1]
-	if last.Role != provider.RoleAssistant || len(result.FinalMessages) != 4 {
+	if last.Role != RoleAssistant || len(result.FinalMessages) != 4 {
 		t.Fatalf("FinalMessages = %+v", result.FinalMessages)
 	}
 }
@@ -571,7 +571,7 @@ func TestProcessInsertedInput(t *testing.T) {
 	}
 	// recorded: assistant tool call, tool result, inserted user, final answer
 	rm := result.ResponseMessages
-	if len(rm) != 4 || rm[2].Role != provider.RoleUser || rm[3].Content[0].Text != "done" {
+	if len(rm) != 4 || rm[2].Role != RoleUser || rm[3].Content[0].Text != "done" {
 		t.Fatalf("ResponseMessages = %+v", rm)
 	}
 }

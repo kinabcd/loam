@@ -7,8 +7,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"github.com/zendev-sh/goai/provider"
 )
 
 func writeTestImage(t *testing.T, path string) {
@@ -112,7 +110,7 @@ func TestAttachmentToPartImage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if part.Type != provider.PartImage {
+	if part.Type != PartImage {
 		t.Fatalf("expected PartImage, got %v", part.Type)
 	}
 	if !strings.HasPrefix(part.URL, "data:image/png;base64,") {
@@ -133,7 +131,7 @@ func TestAttachmentToPartAudio(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if part.Type != provider.PartFile || part.MediaType != "audio/mpeg" || part.Filename != "a.mp3" {
+	if part.Type != PartFile || part.MediaType != "audio/mpeg" || part.Filename != "a.mp3" {
 		t.Fatalf("unexpected part: %+v", part)
 	}
 	if !strings.HasPrefix(part.URL, "data:audio/mpeg;base64,") {

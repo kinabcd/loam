@@ -6,8 +6,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/zendev-sh/goai/provider"
-
 	"github.com/kinabcd/loam/agent"
 	"github.com/kinabcd/loam/gateway"
 )
@@ -182,8 +180,8 @@ func runCronCommand(t *testing.T, p *Plugin, cs *CronStore, ctx context.Context,
 		t.Fatalf("Commands() = %+v, want a single 'cron' command", cmds)
 	}
 	msgs := agent.Messages{{
-		Role:    provider.RoleUser,
-		Content: []provider.Part{{Type: provider.PartText, Text: input}},
+		Role:    agent.RoleUser,
+		Content: []agent.Part{{Type: agent.PartText, Text: input}},
 	}}
 	req := &agent.TurnRequest{RequestMessage: msgs[0], InitMessages: msgs}
 	return cmds[0].Run(agent.NewContext(ctx), req)

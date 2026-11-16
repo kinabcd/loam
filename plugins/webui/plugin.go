@@ -14,7 +14,6 @@ import (
 
 	"github.com/kinabcd/loam/agent"
 	"github.com/kinabcd/loam/gateway"
-	"github.com/zendev-sh/goai/provider"
 )
 
 // defaultPort is the port the web UI listens on.
@@ -107,13 +106,9 @@ func (p *Plugin) hookGatewayStart(ctx context.Context, g *gateway.Gateway) {
 }
 
 // hookSessionAgentBuilt injects the streaming plugin so this session's
-// agent events are published to the hub, and records the agent's tool
-// emojis for history rendering.
+// agent events are published to the hub.
 func (p *Plugin) hookSessionAgentBuilt(ga *gateway.Agent, ag *agent.Agent) {
 	ag.Plugins = append(ag.Plugins, p.newStreamPlugin(ga))
-	if s := p.server(); s != nil {
-		s.recordEmojis(ga, ag)
-	}
 }
 
 // newStreamPlugin builds the per-session agent.Plugin that forwards the
@@ -151,14 +146,10 @@ func (p *Plugin) newStreamPlugin(ga *gateway.Agent) *agent.Plugin {
 			p.hub.appendTurnText(key(ctx), step, text)
 		},
 		HookBeforeToolCall: func(ctx agent.Context, step int, tool agent.Tool, toolCall agent.ToolCall) {
-			emoji := tool.Emoji
-			if emoji == "" {
-				emoji = "🔧"
-			}
 			p.hub.addTurnTool(key(ctx), step, viewTool{
 				ID:    toolCall.ID,
 				Name:  toolCall.Name,
-				Emoji: emoji,
+				Emoji: tool.Emoji,
 				Input: toolInputString(toolCall.Input),
 			})
 		},
@@ -174,7 +165,7 @@ func (p *Plugin) newStreamPlugin(ga *gateway.Agent) *agent.Plugin {
 			p.hub.markAnswered(key(ctx))
 		},
 		HookAfterChat: func(ctx agent.Context, req *agent.TurnRequest, result *agent.TurnResult) {
-			p.hub.finishTurn(key(ctx), p.renderTurn(ga.Name, req, result))
+			p.hub.finishTurn(key(ctx), p.renderTurn(req, result))
 			p.notifySessions()
 		},
 	}
@@ -197,17 +188,16 @@ func turnBaseOf(ga *gateway.Agent, sessionID string) turnBase {
 // renderTurn renders the messages the session store persists for the turn
 // (the user message plus the model's round trips), in the same view shape
 // as the history API. It is empty when the web server is not running.
-func (p *Plugin) renderTurn(agentName string, req *agent.TurnRequest, result *agent.TurnResult) []viewMessage {
-	s := p.server()
-	if s == nil {
+func (p *Plugin) renderTurn(req *agent.TurnRequest, result *agent.TurnResult) []viewMessage {
+	if p.server() == nil {
 		return []viewMessage{}
 	}
 	var turn agent.Messages
-	if req.RequestMessage.Role == provider.RoleUser {
+	if req.RequestMessage.Role == agent.RoleUser {
 		turn = append(turn, req.RequestMessage)
 	}
 	if result != nil {
 		turn = append(turn, result.ResponseMessages...)
 	}
-	return renderMessages(turn, s.emojisFor(agentName))
+	return renderMessages(turn)
 }

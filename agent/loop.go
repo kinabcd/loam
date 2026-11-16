@@ -81,12 +81,12 @@ func runToolLoop(
 	}
 
 	params := base
-	params.Messages = req.InitMessages
 	params.System = req.SystemPrompt
 	params.Tools = goai.ToolDefinitions(toolsToGoAITools(req.Tools))
 
 	// Clone so the loop's appends never mutate the caller's slice.
-	msgs := append(Messages(nil), params.Messages...)
+	msgs := append(Messages(nil), req.InitMessages...)
+	params.Messages = msgs.toProvider()
 	// delta accumulates the assistant/tool round-trips produced by the loop;
 	// it is independent of msgs so an onBeforeStep that replaces the history
 	// (compaction) cannot corrupt the ResponseMessages delta.
@@ -97,7 +97,7 @@ func runToolLoop(
 		totalUsage      provider.Usage
 		lastFinish      provider.FinishReason
 		lastResponse    provider.ResponseMetadata
-		lastReasoning   []provider.Part
+		lastReasoning   []Part
 		lastStepHadTool bool
 	)
 
@@ -116,7 +116,7 @@ func runToolLoop(
 		}
 		if hooks.onBeforeStep != nil {
 			msgs = hooks.onBeforeStep(ctx, step, msgs)
-			params.Messages = msgs
+			params.Messages = msgs.toProvider()
 		}
 
 		sr, err := model.DoStream(ctx, params)
@@ -126,6 +126,15 @@ func runToolLoop(
 		ds := drainStep(sr.Stream, hooks.onStepDelta, step)
 		if ds.err != nil {
 			return partial(), ds.err
+		}
+
+		for i := range ds.toolCalls {
+			ds.toolCalls[i].Emoji = toolMap[ds.toolCalls[i].Name].Emoji
+		}
+		for i := range ds.content {
+			if ds.content[i].Type == PartToolCall {
+				ds.content[i].ToolEmoji = toolMap[ds.content[i].ToolName].Emoji
+			}
 		}
 
 		// Guard: provider closed the stream without any meaningful chunks.
@@ -170,7 +179,7 @@ func runToolLoop(
 			msgs = appendAssistantRoundTrip(msgs, ds.text, ds.reasoning, ds.toolCalls, nil, ds.content)
 			if hooks.onAfterStep != nil {
 				msgs = hooks.onAfterStep(ctx, step, msgs, contextTokens(ds.usage))
-				params.Messages = msgs
+				params.Messages = msgs.toProvider()
 			}
 			break
 		}
@@ -183,11 +192,11 @@ func runToolLoop(
 		msgs = appendAssistantRoundTrip(msgs, ds.text, ds.reasoning, ds.toolCalls, toolMsgs, ds.content)
 		msgs = insertInput(msgs, step, hooks)
 		delta = append(delta, msgs[before:]...)
-		params.Messages = msgs
+		params.Messages = msgs.toProvider()
 		params.ToolChoice = ""
 		if hooks.onAfterStep != nil {
 			msgs = hooks.onAfterStep(ctx, step, msgs, contextTokens(ds.usage))
-			params.Messages = msgs
+			params.Messages = msgs.toProvider()
 		}
 	}
 
@@ -262,7 +271,7 @@ func drainStep(source <-chan provider.StreamChunk, onStepDelta func(step int, th
 			mergeChunkMetadata(&dr, chunk.Metadata)
 		case provider.ChunkFinish:
 			reasoning.flush()
-			dr.content = chunk.Content
+			dr.content = partsFromProvider(chunk.Content)
 			dr.finishReason = chunk.FinishReason
 			dr.usage = chunk.Usage
 			dr.response = chunk.Response
@@ -300,9 +309,9 @@ func mergeChunkMetadata(dr *drainResult, metadata map[string]any) {
 }
 
 type drainResult struct {
-	content          []provider.Part
+	content          []Part
 	text             string
-	reasoning        []provider.Part
+	reasoning        []Part
 	reasoningText    string
 	toolCalls        []ToolCall
 	usage            provider.Usage
@@ -319,13 +328,13 @@ type drainResult struct {
 // providers; that complexity is not needed here).
 type reasoningAccumulator struct {
 	text    strings.Builder
-	parts   []provider.Part
-	current *provider.Part
+	parts   []Part
+	current *Part
 }
 
 func (a *reasoningAccumulator) add(chunk provider.StreamChunk) {
 	if a.current == nil {
-		a.current = &provider.Part{Type: provider.PartReasoning, ProviderOptions: map[string]any{}}
+		a.current = &Part{Type: PartReasoning, ProviderOptions: map[string]any{}}
 	}
 	a.text.WriteString(chunk.Text)
 	a.current.Text = a.text.String()
@@ -347,14 +356,14 @@ func (a *reasoningAccumulator) flush() {
 	a.text.Reset()
 }
 
-func (a *reasoningAccumulator) finish() []provider.Part {
+func (a *reasoningAccumulator) finish() []Part {
 	a.flush()
 	parts := a.parts
 	a.parts = nil
 	return parts
 }
 
-func reasoningText(parts []provider.Part) string {
+func reasoningText(parts []Part) string {
 	var b strings.Builder
 	for _, p := range parts {
 		b.WriteString(p.Text)
@@ -505,36 +514,37 @@ func truncateRunes(s string, n int) string {
 func appendAssistantRoundTrip(
 	msgs Messages,
 	text string,
-	reasoning []provider.Part,
+	reasoning []Part,
 	toolCalls []ToolCall,
 	toolMsgs Messages,
-	content []provider.Part,
+	content []Part,
 ) Messages {
 	if content != nil {
-		msgs = append(msgs, provider.Message{Role: provider.RoleAssistant, Content: cloneParts(content)})
+		msgs = append(msgs, Message{Role: RoleAssistant, Content: cloneParts(content)})
 		return append(msgs, toolMsgs...)
 	}
-	var parts []provider.Part
+	var parts []Part
 	for _, r := range reasoning {
-		parts = append(parts, provider.Part{
+		parts = append(parts, Part{
 			Type:            r.Type,
 			Text:            r.Text,
 			ProviderOptions: cloneMeta(r.ProviderOptions),
 		})
 	}
 	if text != "" {
-		parts = append(parts, provider.Part{Type: provider.PartText, Text: text})
+		parts = append(parts, Part{Type: PartText, Text: text})
 	}
 	for _, tc := range toolCalls {
-		parts = append(parts, provider.Part{
-			Type:            provider.PartToolCall,
+		parts = append(parts, Part{
+			Type:            PartToolCall,
 			ToolCallID:      tc.ID,
 			ToolName:        tc.Name,
+			ToolEmoji:       tc.Emoji,
 			ToolInput:       append(json.RawMessage(nil), tc.Input...),
 			ProviderOptions: cloneMeta(tc.Metadata),
 		})
 	}
-	msgs = append(msgs, provider.Message{Role: provider.RoleAssistant, Content: parts})
+	msgs = append(msgs, Message{Role: RoleAssistant, Content: parts})
 	return append(msgs, toolMsgs...)
 }
 
@@ -543,11 +553,11 @@ func appendAssistantRoundTrip(
 func mergeToolMessages(msgs Messages) Messages {
 	out := make(Messages, 0, len(msgs))
 	for _, m := range msgs {
-		if m.Role == provider.RoleTool && len(out) > 0 && out[len(out)-1].Role == provider.RoleTool {
+		if m.Role == RoleTool && len(out) > 0 && out[len(out)-1].Role == RoleTool {
 			out[len(out)-1].Content = append(out[len(out)-1].Content, m.Content...)
 			continue
 		}
-		out = append(out, provider.Message{Role: m.Role, Content: append([]provider.Part(nil), m.Content...)})
+		out = append(out, Message{Role: m.Role, Content: append([]Part(nil), m.Content...)})
 	}
 	return out
 }
@@ -555,26 +565,27 @@ func mergeToolMessages(msgs Messages) Messages {
 // buildResponseMessages returns the assistant/tool messages produced by the
 // loop. When the last step had tool calls the round-trip delta already
 // contains everything; otherwise the final assistant message is appended.
-func buildResponseMessages(roundTripDelta Messages, lastStepHadTool bool, lastText string, lastToolCalls []ToolCall, lastReasoning []provider.Part) Messages {
+func buildResponseMessages(roundTripDelta Messages, lastStepHadTool bool, lastText string, lastToolCalls []ToolCall, lastReasoning []Part) Messages {
 	if lastStepHadTool {
 		return roundTripDelta
 	}
-	var parts []provider.Part
+	var parts []Part
 	for _, r := range lastReasoning {
-		parts = append(parts, provider.Part{
+		parts = append(parts, Part{
 			Type:            r.Type,
 			Text:            r.Text,
 			ProviderOptions: cloneMeta(r.ProviderOptions),
 		})
 	}
 	if lastText != "" {
-		parts = append(parts, provider.Part{Type: provider.PartText, Text: lastText})
+		parts = append(parts, Part{Type: PartText, Text: lastText})
 	}
 	for _, tc := range lastToolCalls {
-		parts = append(parts, provider.Part{
-			Type:            provider.PartToolCall,
+		parts = append(parts, Part{
+			Type:            PartToolCall,
 			ToolCallID:      tc.ID,
 			ToolName:        tc.Name,
+			ToolEmoji:       tc.Emoji,
 			ToolInput:       append(json.RawMessage(nil), tc.Input...),
 			ProviderOptions: cloneMeta(tc.Metadata),
 		})
@@ -582,7 +593,7 @@ func buildResponseMessages(roundTripDelta Messages, lastStepHadTool bool, lastTe
 	if len(parts) == 0 {
 		return roundTripDelta
 	}
-	return append(roundTripDelta, provider.Message{Role: provider.RoleAssistant, Content: parts})
+	return append(roundTripDelta, Message{Role: RoleAssistant, Content: parts})
 }
 
 // assembleTurnResult builds the final *TurnResult from accumulated steps.
@@ -592,7 +603,7 @@ func assembleTurnResult(
 	lastFinish provider.FinishReason,
 	lastResponse provider.ResponseMetadata,
 	roundTripDelta Messages,
-	lastReasoning []provider.Part,
+	lastReasoning []Part,
 	stepsExhausted bool,
 ) *TurnResult {
 	if len(steps) == 0 {
@@ -633,8 +644,8 @@ func isProviderExecuted(tc ToolCall) bool {
 	return false
 }
 
-func cloneParts(parts []provider.Part) []provider.Part {
-	out := make([]provider.Part, len(parts))
+func cloneParts(parts []Part) []Part {
+	out := make([]Part, len(parts))
 	for i, p := range parts {
 		out[i] = p
 		out[i].ProviderOptions = cloneMeta(p.ProviderOptions)

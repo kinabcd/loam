@@ -16,6 +16,8 @@ type ToolCall struct {
 	ID string
 	// Name of the tool to invoke.
 	Name string
+	// Emoji is the display icon of the tool; empty when it has none.
+	Emoji string
 	// Input is the JSON-encoded arguments.
 	Input json.RawMessage
 	// InputString is a human-readable rendering of Input, filled by the

@@ -758,7 +758,7 @@ export class LoamChat extends LitElement {
                 class="tool-tag ${t.is_error ? "error" : ""} ${tools.selectedId === t.id ? "selected" : ""}"
                 @click=${() => tools.select(t.id)}
               >
-                <span>${t.emoji}</span>
+                <span>${t.emoji || "🔧"}</span>
                 <span>${t.name}</span>
               </span>
             `,

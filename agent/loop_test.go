@@ -28,7 +28,7 @@ type scriptedStreamModel struct {
 	mu           sync.Mutex
 	calls        int
 	scripts      []streamScript
-	seenMessages []Messages
+	seenMessages [][]provider.Message
 }
 
 func (m *scriptedStreamModel) ModelID() string { return "fake-scripted" }
@@ -41,7 +41,7 @@ func (m *scriptedStreamModel) DoStream(ctx context.Context, params provider.Gene
 	m.mu.Lock()
 	n := m.calls
 	m.calls++
-	m.seenMessages = append(m.seenMessages, append(Messages(nil), params.Messages...))
+	m.seenMessages = append(m.seenMessages, append([]provider.Message(nil), params.Messages...))
 	m.mu.Unlock()
 	if n >= len(m.scripts) {
 		return nil, fmt.Errorf("scriptedStreamModel: no script for call %d", n+1)
@@ -79,15 +79,13 @@ func echoTool() Tool {
 }
 
 func baseParams() provider.GenerateParams {
-	return provider.GenerateParams{
-		Messages: []provider.Message{
-			{Role: provider.RoleUser, Content: []provider.Part{{Type: provider.PartText, Text: "say hi"}}},
-		},
-	}
+	return provider.GenerateParams{}
 }
 
 func baseReq(tools ...Tool) *TurnRequest {
-	return &TurnRequest{InitMessages: baseParams().Messages, Tools: tools}
+	return &TurnRequest{InitMessages: Messages{
+		{Role: RoleUser, Content: []Part{{Type: PartText, Text: "say hi"}}},
+	}, Tools: tools}
 }
 
 // TestRunToolLoopMultiStep verifies the core loop: step 1 requests a tool
@@ -111,7 +109,7 @@ func TestRunToolLoopMultiStep(t *testing.T) {
 	if len(result.FinalMessages) != 4 {
 		t.Fatalf("len(FinalMessages) = %d, want 4: %+v", len(result.FinalMessages), result.FinalMessages)
 	}
-	if result.FinalMessages[3].Role != provider.RoleAssistant || result.FinalMessages[3].Content[0].Text != "done" {
+	if result.FinalMessages[3].Role != RoleAssistant || result.FinalMessages[3].Content[0].Text != "done" {
 		t.Fatalf("FinalMessages must end with the final assistant message, got %+v", result.FinalMessages[3])
 	}
 	if result.Text() != "done" {
@@ -140,25 +138,25 @@ func TestRunToolLoopMultiStep(t *testing.T) {
 	if len(rm) != 3 {
 		t.Fatalf("len(ResponseMessages) = %d, want 3: %+v", len(rm), rm)
 	}
-	if rm[0].Role != provider.RoleAssistant {
+	if rm[0].Role != RoleAssistant {
 		t.Fatalf("ResponseMessages[0].Role = %q, want assistant", rm[0].Role)
 	}
 	foundToolCall := false
 	for _, p := range rm[0].Content {
-		if p.Type == provider.PartToolCall && p.ToolName == "echo" && p.ToolCallID == "call_1" {
+		if p.Type == PartToolCall && p.ToolName == "echo" && p.ToolCallID == "call_1" {
 			foundToolCall = true
 		}
 	}
 	if !foundToolCall {
 		t.Fatalf("ResponseMessages[0] missing tool-call part: %+v", rm[0].Content)
 	}
-	if rm[1].Role != provider.RoleTool {
+	if rm[1].Role != RoleTool {
 		t.Fatalf("ResponseMessages[1].Role = %q, want tool", rm[1].Role)
 	}
-	if len(rm[1].Content) != 1 || rm[1].Content[0].Type != provider.PartToolResult || rm[1].Content[0].ToolOutput != "hi" {
+	if len(rm[1].Content) != 1 || rm[1].Content[0].Type != PartToolResult || rm[1].Content[0].ToolOutput != "hi" {
 		t.Fatalf("ResponseMessages[1] = %+v, want one tool-result part with output %q", rm[1].Content, "hi")
 	}
-	if rm[2].Role != provider.RoleAssistant || rm[2].Content[0].Text != "done" {
+	if rm[2].Role != RoleAssistant || rm[2].Content[0].Text != "done" {
 		t.Fatalf("ResponseMessages[2] = %+v, want final assistant message", rm[2])
 	}
 }
@@ -228,7 +226,7 @@ func TestRunToolLoopErrorTruncation(t *testing.T) {
 
 	// The tool message fed back to the model carries the same truncated text.
 	rm := result.ResponseMessages
-	if len(rm) != 3 || rm[1].Role != provider.RoleTool {
+	if len(rm) != 3 || rm[1].Role != RoleTool {
 		t.Fatalf("ResponseMessages = %+v, want assistant + tool + final assistant", rm)
 	}
 	if rm[1].Content[0].ToolOutput != want {
@@ -280,15 +278,15 @@ func TestRunToolLoopReasoningExcludedFromText(t *testing.T) {
 	}
 
 	rm := result.ResponseMessages
-	if len(rm) != 1 || rm[0].Role != provider.RoleAssistant {
+	if len(rm) != 1 || rm[0].Role != RoleAssistant {
 		t.Fatalf("ResponseMessages = %+v, want one assistant message", rm)
 	}
 	var hasReasoning, hasText bool
 	for _, p := range rm[0].Content {
-		if p.Type == provider.PartReasoning && p.Text == "thinking hard" {
+		if p.Type == PartReasoning && p.Text == "thinking hard" {
 			hasReasoning = true
 		}
-		if p.Type == provider.PartText && p.Text == "final answer" {
+		if p.Type == PartText && p.Text == "final answer" {
 			hasText = true
 		}
 	}
@@ -308,14 +306,14 @@ func TestRunToolLoopOnBeforeStepReplacesHistory(t *testing.T) {
 
 	// Capture the messages the model actually receives on each call.
 	model.mu.Lock()
-	model.seenMessages = make([]Messages, 0, 2)
+	model.seenMessages = make([][]provider.Message, 0, 2)
 	model.mu.Unlock()
 
 	hooks := loopHooks{
 		onBeforeStep: func(ctx Context, step int, messages Messages) Messages {
 			// Compact: drop everything and keep only a summary.
 			return Messages{
-				{Role: provider.RoleUser, Content: []provider.Part{{Type: provider.PartText, Text: "[compacted] user asked to say hi"}}},
+				{Role: RoleUser, Content: []Part{{Type: PartText, Text: "[compacted] user asked to say hi"}}},
 			}
 		},
 	}
@@ -342,7 +340,7 @@ func TestRunToolLoopOnBeforeStepReplacesHistory(t *testing.T) {
 	// The ResponseMessages delta must still contain the full round trip
 	// (assistant tool-call + tool result), independent of the compaction.
 	rm := result.ResponseMessages
-	if len(rm) != 3 || rm[0].Role != provider.RoleAssistant || rm[1].Role != provider.RoleTool || rm[2].Role != provider.RoleAssistant {
+	if len(rm) != 3 || rm[0].Role != RoleAssistant || rm[1].Role != RoleTool || rm[2].Role != RoleAssistant {
 		t.Fatalf("ResponseMessages = %+v, want assistant + tool + final assistant", rm)
 	}
 }
@@ -358,12 +356,12 @@ func TestRunToolLoopOnAfterStepFiresEveryStep(t *testing.T) {
 	}}
 
 	model.mu.Lock()
-	model.seenMessages = make([]Messages, 0, 2)
+	model.seenMessages = make([][]provider.Message, 0, 2)
 	model.mu.Unlock()
 
 	var mu sync.Mutex
 	var firedSteps []int
-	var finalStepRoles []provider.Role
+	var finalStepRoles []Role
 	hooks := loopHooks{
 		onAfterStep: func(ctx Context, step int, messages Messages, contextTokens int) Messages {
 			mu.Lock()
@@ -377,7 +375,7 @@ func TestRunToolLoopOnAfterStepFiresEveryStep(t *testing.T) {
 			// Compact on the tool step: the next step must see this instead.
 			if step == 1 {
 				return Messages{
-					{Role: provider.RoleUser, Content: []provider.Part{{Type: provider.PartText, Text: "[compacted]"}}},
+					{Role: RoleUser, Content: []Part{{Type: PartText, Text: "[compacted]"}}},
 				}
 			}
 			return messages
@@ -397,7 +395,7 @@ func TestRunToolLoopOnAfterStepFiresEveryStep(t *testing.T) {
 		t.Fatalf("onAfterStep fired for steps %v, want [1 2]", firedSteps)
 	}
 	// On the final step the hook must see the final assistant message.
-	if len(finalStepRoles) != 2 || finalStepRoles[0] != provider.RoleUser || finalStepRoles[1] != provider.RoleAssistant {
+	if len(finalStepRoles) != 2 || finalStepRoles[0] != RoleUser || finalStepRoles[1] != RoleAssistant {
 		t.Fatalf("final step saw roles %v, want [user assistant]", finalStepRoles)
 	}
 	mu.Unlock()
@@ -415,7 +413,7 @@ func TestRunToolLoopOnAfterStepFiresEveryStep(t *testing.T) {
 
 	// ResponseMessages is independent of onAfterStep's replacement.
 	rm := result.ResponseMessages
-	if len(rm) != 3 || rm[0].Role != provider.RoleAssistant || rm[1].Role != provider.RoleTool || rm[2].Role != provider.RoleAssistant {
+	if len(rm) != 3 || rm[0].Role != RoleAssistant || rm[1].Role != RoleTool || rm[2].Role != RoleAssistant {
 		t.Fatalf("ResponseMessages = %+v, want assistant + tool + final assistant", rm)
 	}
 }
@@ -589,5 +587,25 @@ func TestRunToolLoopInvalidToolInput(t *testing.T) {
 	}
 	if _, err := json.Marshal(result.ResponseMessages); err != nil {
 		t.Fatalf("ResponseMessages does not serialize: %v", err)
+	}
+}
+
+func TestRunToolLoopRecordsToolEmoji(t *testing.T) {
+	model := &scriptedStreamModel{scripts: []streamScript{
+		{toolCalls: []ToolCall{{ID: "call_1", Name: "echo", Input: json.RawMessage(`{"text":"hi"}`)}}, finish: provider.FinishToolCalls},
+		{text: "done", finish: provider.FinishStop},
+	}}
+	tool := echoTool()
+	tool.Emoji = "📣"
+
+	result, err := runToolLoop(&agentContext{Context: context.Background()}, model, baseParams(), baseReq(tool), 10, loopHooks{})
+	if err != nil {
+		t.Fatalf("runToolLoop: %v", err)
+	}
+	if got := result.Steps[0].ToolCalls[0].Emoji; got != "📣" {
+		t.Fatalf("step tool call emoji = %q, want 📣", got)
+	}
+	if got := result.ResponseMessages[0].Content[0].ToolEmoji; got != "📣" {
+		t.Fatalf("recorded part emoji = %q, want 📣", got)
 	}
 }

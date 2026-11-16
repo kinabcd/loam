@@ -17,13 +17,13 @@ import (
 type recordingModel struct {
 	reply string
 	mu    sync.Mutex
-	calls []agent.Messages
+	calls [][]provider.Message
 }
 
 func (m *recordingModel) record(params provider.GenerateParams) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.calls = append(m.calls, agent.Messages(params.Messages))
+	m.calls = append(m.calls, params.Messages)
 }
 
 func (m *recordingModel) ModelID() string { return "fake-record" }
@@ -164,7 +164,7 @@ func TestAfterStep_HighContextUsageCompacts(t *testing.T) {
 	if len(out) != 2 {
 		t.Fatalf("expected compacted history of 2 messages, got %d: %+v", len(out), out)
 	}
-	if out[0].Role != provider.RoleUser || !strings.Contains(out[0].Content[0].Text, "the summary") {
+	if out[0].Role != agent.RoleUser || !strings.Contains(out[0].Content[0].Text, "the summary") {
 		t.Fatalf("expected compacted user message to contain the summary, got %+v", out[0])
 	}
 	if len(sp.session.Messages) != 2 {
@@ -212,7 +212,7 @@ func TestAfterStep_HighContextUsageKeepsToolRoundTail(t *testing.T) {
 	if len(out) != 3 {
 		t.Fatalf("expected summary + 2 kept messages, got %d: %+v", len(out), out)
 	}
-	if out[0].Role != provider.RoleUser || !strings.Contains(out[0].Content[0].Text, "the summary") {
+	if out[0].Role != agent.RoleUser || !strings.Contains(out[0].Content[0].Text, "the summary") {
 		t.Fatalf("expected first message to be the compacted summary, got %+v", out[0])
 	}
 	if !reflect.DeepEqual(out[1], in[2]) || !reflect.DeepEqual(out[2], in[3]) {
@@ -282,7 +282,7 @@ func TestAfterChatReceivesCompactedHistory(t *testing.T) {
 	if len(sess.Messages) != 2 {
 		t.Fatalf("expected persisted compacted history of 2 messages, got %d: %+v", len(sess.Messages), sess.Messages)
 	}
-	if sess.Messages[0].Role != provider.RoleUser || !strings.Contains(sess.Messages[0].Content[0].Text, "the summary") {
+	if sess.Messages[0].Role != agent.RoleUser || !strings.Contains(sess.Messages[0].Content[0].Text, "the summary") {
 		t.Fatalf("expected persisted history to start with the compacted summary, got %+v", sess.Messages[0])
 	}
 	if len(model.forks) != 1 {
@@ -363,7 +363,7 @@ func TestCompactCommand(t *testing.T) {
 	// The "/compact" user message is re-appended so the confirmation reply
 	// doesn't sit right after the filler assistant message.
 	for i := 1; i < len(sess.Messages); i++ {
-		if sess.Messages[i].Role == provider.RoleAssistant && sess.Messages[i-1].Role == provider.RoleAssistant {
+		if sess.Messages[i].Role == agent.RoleAssistant && sess.Messages[i-1].Role == agent.RoleAssistant {
 			t.Fatalf("expected no two adjacent assistant messages, got %+v", sess.Messages)
 		}
 	}

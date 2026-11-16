@@ -7,17 +7,15 @@ import (
 	"strings"
 
 	"github.com/kinabcd/loam/internal/media"
-
-	"github.com/zendev-sh/goai/provider"
 )
 
-// Attachment is a multi-modal input turned into a provider.Part when the
+// Attachment is a multi-modal input turned into a Part when the
 // round's user message is built. Exactly one of Path or DataURI is set.
 type Attachment struct {
 	Path      string
 	DataURI   string // pre-built "data:<mediatype>;base64,..."; takes priority over Path when set
 	MediaType string // e.g. "image/jpeg", "audio/mpeg"; derived from the file extension
-	Kind      string // "image" or "file", maps to provider.PartImage / provider.PartFile
+	Kind      string // "image" or "file", maps to PartImage / PartFile
 }
 
 const (
@@ -61,29 +59,29 @@ func ParseAttachment(path string) (Attachment, error) {
 	return att, nil
 }
 
-// toPart builds the attachment's corresponding multi-modal provider.Part,
+// toPart builds the attachment's corresponding multi-modal Part,
 // reading the attachment's file contents unless
 // DataURI was already provided.
-func (a Attachment) toPart() (provider.Part, error) {
+func (a Attachment) toPart() (Part, error) {
 	dataURI := a.DataURI
 	if dataURI == "" {
 		var err error
 		dataURI, err = media.LocalFileAsBase64(a.Path)
 		if err != nil {
-			return provider.Part{}, fmt.Errorf("cannot read attachment %s: %w", a.Path, err)
+			return Part{}, fmt.Errorf("cannot read attachment %s: %w", a.Path, err)
 		}
 	}
 
 	switch a.Kind {
 	case attachmentKindImage:
-		return provider.Part{Type: provider.PartImage, URL: dataURI}, nil
+		return Part{Type: PartImage, URL: dataURI}, nil
 	default:
 		var filename string
 		if a.Path != "" {
 			filename = filepath.Base(a.Path)
 		}
-		return provider.Part{
-			Type:      provider.PartFile,
+		return Part{
+			Type:      PartFile,
 			MediaType: a.MediaType,
 			Filename:  filename,
 			URL:       dataURI,

@@ -6,8 +6,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/zendev-sh/goai/provider"
-
 	"github.com/kinabcd/loam/agent"
 	"github.com/kinabcd/loam/gateway"
 	"github.com/kinabcd/loam/plugins/session"
@@ -91,8 +89,8 @@ func TestSessionCommandViaCommands(t *testing.T) {
 	}
 	ctx := gateway.WithChannelContext(context.Background(), "test", "u")
 	msgs := agent.Messages{{
-		Role:    provider.RoleUser,
-		Content: []provider.Part{{Type: provider.PartText, Text: "/session"}},
+		Role:    agent.RoleUser,
+		Content: []agent.Part{{Type: agent.PartText, Text: "/session"}},
 	}}
 	req := &agent.TurnRequest{RequestMessage: msgs[0], InitMessages: msgs}
 	out := cmds[0].Run(agent.NewContext(ctx), req)

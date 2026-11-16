@@ -7,18 +7,148 @@ import (
 	"github.com/zendev-sh/goai/provider"
 )
 
-// Messages is a conversation's message history. It carries the AppendUser
-// helper so that Process (agent.go) can build a turn's messages without
-// holding a full *Session.
-type Messages []provider.Message
+type Role string
+
+const (
+	RoleSystem    Role = "system"
+	RoleUser      Role = "user"
+	RoleAssistant Role = "assistant"
+	RoleTool      Role = "tool"
+)
+
+type PartType string
+
+const (
+	PartText       PartType = "text"
+	PartReasoning  PartType = "reasoning"
+	PartImage      PartType = "image"
+	PartToolCall   PartType = "tool-call"
+	PartToolResult PartType = "tool-result"
+	PartFile       PartType = "file"
+)
+
+type Message struct {
+	Role    Role   `json:"role"`
+	Content []Part `json:"content,omitempty"`
+}
+
+// Part is a single content element within a message. Type determines which
+// of the other fields are set.
+type Part struct {
+	Type PartType `json:"type"`
+
+	// Text is the content of a PartText or PartReasoning.
+	Text string `json:"text,omitempty"`
+
+	// URL is the data URI of a PartImage or PartFile.
+	URL       string `json:"url,omitempty"`
+	MediaType string `json:"media_type,omitempty"`
+	Filename  string `json:"filename,omitempty"`
+
+	// ToolCallID and ToolName identify the call of a PartToolCall and the
+	// call a PartToolResult answers.
+	ToolCallID string `json:"tool_call_id,omitempty"`
+	ToolName   string `json:"tool_name,omitempty"`
+	// ToolEmoji is the display icon of a PartToolCall's tool; empty when
+	// the tool has none or the history predates the field.
+	ToolEmoji  string          `json:"tool_emoji,omitempty"`
+	ToolInput  json.RawMessage `json:"tool_input,omitempty"`
+	ToolOutput string          `json:"tool_output,omitempty"`
+
+	// ProviderOptions carries provider-specific data that must be sent back
+	// unchanged (e.g. a reasoning signature).
+	ProviderOptions map[string]any `json:"provider_options,omitempty"`
+}
+
+// UnmarshalJSON also accepts the field names used by histories saved before
+// Part had its own JSON names.
+func (p *Part) UnmarshalJSON(data []byte) error {
+	type plain Part
+	v := struct {
+		*plain
+		MediaType       *string          `json:"MediaType"`
+		ToolCallID      *string          `json:"ToolCallID"`
+		ToolName        *string          `json:"ToolName"`
+		ToolInput       *json.RawMessage `json:"ToolInput"`
+		ToolOutput      *string          `json:"ToolOutput"`
+		ProviderOptions *map[string]any  `json:"ProviderOptions"`
+	}{
+		plain:           (*plain)(p),
+		MediaType:       &p.MediaType,
+		ToolCallID:      &p.ToolCallID,
+		ToolName:        &p.ToolName,
+		ToolInput:       &p.ToolInput,
+		ToolOutput:      &p.ToolOutput,
+		ProviderOptions: &p.ProviderOptions,
+	}
+	if err := json.Unmarshal(data, &v); err != nil {
+		return err
+	}
+	if string(p.ToolInput) == "null" {
+		p.ToolInput = nil
+	}
+	return nil
+}
+
+func (p Part) toProvider() provider.Part {
+	return provider.Part{
+		Type:            provider.PartType(p.Type),
+		Text:            p.Text,
+		URL:             p.URL,
+		MediaType:       p.MediaType,
+		Filename:        p.Filename,
+		ToolCallID:      p.ToolCallID,
+		ToolName:        p.ToolName,
+		ToolInput:       p.ToolInput,
+		ToolOutput:      p.ToolOutput,
+		ProviderOptions: p.ProviderOptions,
+	}
+}
+
+func partsFromProvider(parts []provider.Part) []Part {
+	if parts == nil {
+		return nil
+	}
+	out := make([]Part, len(parts))
+	for i, p := range parts {
+		out[i] = Part{
+			Type:            PartType(p.Type),
+			Text:            p.Text,
+			URL:             p.URL,
+			MediaType:       p.MediaType,
+			Filename:        p.Filename,
+			ToolCallID:      p.ToolCallID,
+			ToolName:        p.ToolName,
+			ToolInput:       p.ToolInput,
+			ToolOutput:      p.ToolOutput,
+			ProviderOptions: p.ProviderOptions,
+		}
+	}
+	return out
+}
+
+// Messages is a conversation's message history.
+type Messages []Message
+
+func (m Messages) toProvider() []provider.Message {
+	out := make([]provider.Message, len(m))
+	for i, msg := range m {
+		parts := make([]provider.Part, len(msg.Content))
+		for j, p := range msg.Content {
+			parts[j] = p.toProvider()
+		}
+		out[i] = provider.Message{Role: provider.Role(msg.Role), Content: parts}
+	}
+	return out
+}
 
 // AppendUser builds a user message from text and attachments and appends it
 // to the history. text may be empty when the round only carries
 // attachments.
 func (m *Messages) AppendUser(text string, attachments ...Attachment) error {
-	var parts []provider.Part
+	var parts []Part
 	if text != "" {
-		parts = append(parts, provider.Part{Type: provider.PartText, Text: text})
+		parts = append(parts, Part{Type: PartText, Text: text})
 	}
 	for _, a := range attachments {
 		part, err := a.toPart()
@@ -27,7 +157,7 @@ func (m *Messages) AppendUser(text string, attachments ...Attachment) error {
 		}
 		parts = append(parts, part)
 	}
-	*m = append(*m, provider.Message{Role: provider.RoleUser, Content: parts})
+	*m = append(*m, Message{Role: RoleUser, Content: parts})
 	return nil
 }
 
@@ -44,32 +174,33 @@ func (m *Messages) AppendAssistantWithReason(text string, reason string, toolCal
 }
 
 func (m *Messages) appendAssistant(reason, text string, toolCalls []ToolCall) {
-	var parts []provider.Part
+	var parts []Part
 	if reason != "" {
-		parts = append(parts, provider.Part{Type: provider.PartReasoning, Text: reason})
+		parts = append(parts, Part{Type: PartReasoning, Text: reason})
 	}
 	if text != "" {
-		parts = append(parts, provider.Part{Type: provider.PartText, Text: text})
+		parts = append(parts, Part{Type: PartText, Text: text})
 	}
 	for _, tc := range toolCalls {
-		parts = append(parts, provider.Part{
-			Type:            provider.PartToolCall,
+		parts = append(parts, Part{
+			Type:            PartToolCall,
 			ToolCallID:      tc.ID,
 			ToolName:        tc.Name,
+			ToolEmoji:       tc.Emoji,
 			ToolInput:       append(json.RawMessage(nil), tc.Input...),
 			ProviderOptions: cloneMeta(tc.Metadata),
 		})
 	}
-	*m = append(*m, provider.Message{Role: provider.RoleAssistant, Content: parts})
+	*m = append(*m, Message{Role: RoleAssistant, Content: parts})
 }
 
 // AppendTool appends one tool-result message per ToolResult.
 func (m *Messages) AppendTool(results ...ToolResult) {
 	for _, r := range results {
-		*m = append(*m, provider.Message{
-			Role: provider.RoleTool,
-			Content: []provider.Part{{
-				Type:       provider.PartToolResult,
+		*m = append(*m, Message{
+			Role: RoleTool,
+			Content: []Part{{
+				Type:       PartToolResult,
 				ToolCallID: r.ToolCallID,
 				ToolName:   r.ToolName,
 				ToolOutput: r.Output,
@@ -82,12 +213,12 @@ func (m *Messages) AppendTool(results ...ToolResult) {
 // the history has none.
 func (m Messages) LastUserText() string {
 	for i := len(m) - 1; i >= 0; i-- {
-		if m[i].Role != provider.RoleUser {
+		if m[i].Role != RoleUser {
 			continue
 		}
 		var b strings.Builder
 		for _, p := range m[i].Content {
-			if p.Type == provider.PartText {
+			if p.Type == PartText {
 				b.WriteString(p.Text)
 			}
 		}
@@ -102,7 +233,7 @@ func (m Messages) LastText() string {
 	if n := len(m); n > 0 {
 		var b strings.Builder
 		for _, p := range m[n-1].Content {
-			if p.Type == provider.PartText {
+			if p.Type == PartText {
 				b.WriteString(p.Text)
 			}
 		}

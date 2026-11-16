@@ -324,17 +324,13 @@ func (a *Agent) replyTo(ctx context.Context, ag *agent.Agent, ch Channel, target
 	replyPlugin := &agent.Plugin{}
 	steps := []agent.StepResult{}
 	var unfinishedStepText strings.Builder
-	toolEmoji := map[string]string{}
-	for _, t := range ag.Plugins.Tools() {
-		toolEmoji[t.Name] = t.Emoji
-	}
 	renderSteps := func(steps []agent.StepResult) OutboundMessage {
 		var content []StepMessage
 		for _, s := range steps {
 			toolCallsMap := map[string]*ToolCall{}
 			toolCalls := make([]ToolCall, len(s.ToolCalls))
 			for i, t := range s.ToolCalls {
-				toolCalls[i] = ToolCall{Name: t.Name, Emoji: toolEmoji[t.Name], Input: t.InputString, ID: t.ID}
+				toolCalls[i] = ToolCall{Name: t.Name, Emoji: t.Emoji, Input: t.InputString, ID: t.ID}
 				toolCallsMap[t.ID] = &toolCalls[i]
 			}
 			for _, t := range s.ToolResults {

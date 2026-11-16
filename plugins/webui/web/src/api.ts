@@ -16,7 +16,7 @@ export interface AgentView {
 export interface ViewTool {
   id: string;
   name: string;
-  emoji: string;
+  emoji?: string;
   input?: string;
   output?: string;
   is_error: boolean;

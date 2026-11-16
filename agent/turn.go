@@ -13,7 +13,7 @@ type TurnRequest struct {
 	ID string
 
 	// RequestMessage is the user message that started this turn.
-	RequestMessage provider.Message
+	RequestMessage Message
 
 	// InitMessages is the initial history including RequestMessage. BeforeChat
 	// hooks may rewrite it; it is immutable once the tool loop starts. The
@@ -31,7 +31,7 @@ type TurnRequest struct {
 func (r *TurnRequest) Text() string {
 	var b strings.Builder
 	for _, p := range r.RequestMessage.Content {
-		if p.Type == provider.PartText {
+		if p.Type == PartText {
 			b.WriteString(p.Text)
 		}
 	}

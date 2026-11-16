@@ -7,8 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/zendev-sh/goai/provider"
-
 	"github.com/kinabcd/loam/agent"
 )
 
@@ -114,8 +112,8 @@ func TestExecCommand(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			msgs := agent.Messages{{
-				Role:    provider.RoleUser,
-				Content: []provider.Part{{Type: provider.PartText, Text: tt.input}},
+				Role:    agent.RoleUser,
+				Content: []agent.Part{{Type: agent.PartText, Text: tt.input}},
 			}}
 			req := &agent.TurnRequest{RequestMessage: msgs[0], InitMessages: msgs}
 			resp := cmd.Run(ctx, req)

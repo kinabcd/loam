@@ -117,7 +117,7 @@ func newTestServer(t *testing.T) (*server, *gateway.Agent) {
 	}
 	ga := g.Agents()[0]
 	ga.Model = &fakeModel{reply: "ok"}
-	return &server{gw: g, hub: newHub(), emojis: make(map[string]map[string]string)}, ga
+	return &server{gw: g, hub: newHub()}, ga
 }
 
 // seedPages saves n pages for sessionID, each with one user message, and
@@ -133,7 +133,7 @@ func seedPages(t *testing.T, ga *gateway.Agent, sessionID string, n int) []strin
 			ID:         id,
 			PrevPageID: "",
 			Messages: agent.Messages{
-				{Role: provider.RoleUser, Content: []provider.Part{{Type: provider.PartText, Text: fmt.Sprintf("msg %d", i)}}},
+				{Role: agent.RoleUser, Content: []agent.Part{{Type: agent.PartText, Text: fmt.Sprintf("msg %d", i)}}},
 			},
 		}
 		if i > 0 {
@@ -659,9 +659,9 @@ func TestHandleHistoryPagination(t *testing.T) {
 		SessionID: "sess-2",
 		ID:        "page-1",
 		Messages: agent.Messages{
-			{Role: provider.RoleUser, Content: []provider.Part{{Type: provider.PartText, Text: "a"}}},
-			{Role: provider.RoleUser, Content: []provider.Part{{Type: provider.PartText, Text: "b"}}},
-			{Role: provider.RoleUser, Content: []provider.Part{{Type: provider.PartText, Text: "c"}}},
+			{Role: agent.RoleUser, Content: []agent.Part{{Type: agent.PartText, Text: "a"}}},
+			{Role: agent.RoleUser, Content: []agent.Part{{Type: agent.PartText, Text: "b"}}},
+			{Role: agent.RoleUser, Content: []agent.Part{{Type: agent.PartText, Text: "c"}}},
 		},
 	}
 	if err := ga.Store.SavePage(p); err != nil {
@@ -704,19 +704,18 @@ func TestHandleHistoryPagination(t *testing.T) {
 
 func TestHandleHistoryRendersToolCalls(t *testing.T) {
 	s, ga := newTestServer(t)
-	s.emojis["test-agent"] = map[string]string{"exec": "⚡️"}
 	p := &session.Page{
 		SessionID: "sess-1",
 		ID:        "page-1",
 		Messages: agent.Messages{
-			{Role: provider.RoleUser, Content: []provider.Part{{Type: provider.PartText, Text: "run it"}}},
-			{Role: provider.RoleAssistant, Content: []provider.Part{
-				{Type: provider.PartToolCall, ToolCallID: "tc1", ToolName: "exec", ToolInput: json.RawMessage(`{"cmd":"ls"}`)},
+			{Role: agent.RoleUser, Content: []agent.Part{{Type: agent.PartText, Text: "run it"}}},
+			{Role: agent.RoleAssistant, Content: []agent.Part{
+				{Type: agent.PartToolCall, ToolCallID: "tc1", ToolName: "exec", ToolEmoji: "⚡️", ToolInput: json.RawMessage(`{"cmd":"ls"}`)},
 			}},
-			{Role: provider.RoleTool, Content: []provider.Part{
-				{Type: provider.PartToolResult, ToolCallID: "tc1", ToolOutput: "file.txt"},
+			{Role: agent.RoleTool, Content: []agent.Part{
+				{Type: agent.PartToolResult, ToolCallID: "tc1", ToolOutput: "file.txt"},
 			}},
-			{Role: provider.RoleAssistant, Content: []provider.Part{{Type: provider.PartText, Text: "done"}}},
+			{Role: agent.RoleAssistant, Content: []agent.Part{{Type: agent.PartText, Text: "done"}}},
 		},
 	}
 	if err := ga.Store.SavePage(p); err != nil {
@@ -935,7 +934,7 @@ func TestStreamPluginPublishesTurn(t *testing.T) {
 	sp := p.newStreamPlugin(ga)
 	ch := subscribeTest(p.hub, sessionEventPrefix+sessionKey(ga.Name, id)) // also receives sessions
 	ctx := agent.NewContext(gateway.WithChannelContext(context.Background(), "", id))
-	user := provider.Message{Role: provider.RoleUser, Content: []provider.Part{{Type: provider.PartText, Text: "hi"}}}
+	user := agent.Message{Role: agent.RoleUser, Content: []agent.Part{{Type: agent.PartText, Text: "hi"}}}
 	req := &agent.TurnRequest{ID: "turn-1", RequestMessage: user}
 
 	sp.HookBeforeChat(ctx, req)
@@ -953,7 +952,7 @@ func TestStreamPluginPublishesTurn(t *testing.T) {
 		t.Fatalf("delta = %+v", d)
 	}
 
-	reply := provider.Message{Role: provider.RoleAssistant, Content: []provider.Part{{Type: provider.PartText, Text: "hello"}}}
+	reply := agent.Message{Role: agent.RoleAssistant, Content: []agent.Part{{Type: agent.PartText, Text: "hello"}}}
 	result := &agent.TurnResult{ID: "turn-1", ResponseMessages: agent.Messages{reply}}
 	sp.HookAfterChat(ctx, req, result)
 	done := eventData(t, recvEvent(t, ch, "turn-done"))
@@ -961,7 +960,7 @@ func TestStreamPluginPublishesTurn(t *testing.T) {
 		t.Fatalf("done turn = %v, want turn-1", done["turn"])
 	}
 	// done carries exactly what the history API renders for the persisted turn
-	want := renderMessages(agent.Messages{user, reply}, s.emojisFor(ga.Name))
+	want := renderMessages(agent.Messages{user, reply})
 	if !reflect.DeepEqual(done["messages"], want) {
 		t.Fatalf("done messages = %+v, want %+v", done["messages"], want)
 	}
@@ -983,18 +982,17 @@ func sessionWorking(agents []agentView, id string) bool {
 }
 
 func TestRenderMessagesFoldsToolResults(t *testing.T) {
-	emojis := map[string]string{"exec": "⚡️"}
 	msgs := agent.Messages{
-		{Role: provider.RoleUser, Content: []provider.Part{{Type: provider.PartText, Text: "run it"}}},
-		{Role: provider.RoleAssistant, Content: []provider.Part{
-			{Type: provider.PartToolCall, ToolCallID: "tc1", ToolName: "exec", ToolInput: json.RawMessage(`{"cmd":"ls"}`)},
+		{Role: agent.RoleUser, Content: []agent.Part{{Type: agent.PartText, Text: "run it"}}},
+		{Role: agent.RoleAssistant, Content: []agent.Part{
+			{Type: agent.PartToolCall, ToolCallID: "tc1", ToolName: "exec", ToolEmoji: "⚡️", ToolInput: json.RawMessage(`{"cmd":"ls"}`)},
 		}},
-		{Role: provider.RoleTool, Content: []provider.Part{
-			{Type: provider.PartToolResult, ToolCallID: "tc1", ToolOutput: "error: boom"},
+		{Role: agent.RoleTool, Content: []agent.Part{
+			{Type: agent.PartToolResult, ToolCallID: "tc1", ToolOutput: "error: boom"},
 		}},
-		{Role: provider.RoleAssistant, Content: []provider.Part{{Type: provider.PartText, Text: "sorry"}}},
+		{Role: agent.RoleAssistant, Content: []agent.Part{{Type: agent.PartText, Text: "sorry"}}},
 	}
-	out := renderMessages(msgs, emojis)
+	out := renderMessages(msgs)
 	if len(out) != 3 {
 		t.Fatalf("got %d messages, want 3", len(out))
 	}
@@ -1037,7 +1035,7 @@ func TestStreamPluginSessionID(t *testing.T) {
 
 	p := &Plugin{hub: newHub()}
 	sp := p.newStreamPlugin(ga)
-	req := &agent.TurnRequest{RequestMessage: provider.Message{Role: provider.RoleUser, Content: []provider.Part{{Type: provider.PartText, Text: "hi"}}}}
+	req := &agent.TurnRequest{RequestMessage: agent.Message{Role: agent.RoleUser, Content: []agent.Part{{Type: agent.PartText, Text: "hi"}}}}
 
 	// Internal message: Target is the session ID.
 	ctx := agent.NewContext(gateway.WithChannelContext(context.Background(), "", id))

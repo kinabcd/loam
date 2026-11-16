@@ -153,8 +153,30 @@ type Command struct {
 ## `Messages`
 
 ```go
-type Messages []provider.Message // 對話歷史（含 tool_use/tool_result）
+type Messages []Message // 對話歷史（含 tool_use/tool_result）
+
+type Message struct {
+    Role    Role   // system／user／assistant／tool
+    Content []Part
+}
+
+type Part struct {
+    Type            PartType // text／reasoning／image／tool-call／tool-result／file
+    Text            string
+    URL             string
+    MediaType       string
+    Filename        string
+    ToolCallID      string
+    ToolName        string
+    ToolEmoji       string // tool 的顯示圖示，只在 tool-call 上
+    ToolInput       json.RawMessage
+    ToolOutput      string
+    ProviderOptions map[string]any
+}
 ```
+
+`Part` 除了 `Type` 以外的欄位都是可選的，存成 JSON 時沒有值的欄位不會寫出，例如文字訊息只有 `{"type":"text","text":"..."}`。
+
 
 - `AppendUser(text, attachments...)`：把使用者輸入與附件組成一則訊息併入歷史。
 - `LastUserText()`：回傳最近一則使用者訊息的文字；沒有時回傳空字串。
@@ -165,7 +187,7 @@ type Messages []provider.Message // 對話歷史（含 tool_use/tool_result）
 ```go
 type TurnRequest struct {
     ID             string
-    RequestMessage provider.Message
+    RequestMessage Message
     InitMessages   Messages
     SystemPrompt   string
     Tools          []Tool
@@ -209,7 +231,7 @@ type TurnResult struct {
 
 ```go
 type StepResult struct {
-    Content          []provider.Part
+    Content          []Part
     Number           int
     Text             string
     Reasoning        string
@@ -231,6 +253,7 @@ tool loop 中單一 generation step 的結果。
 type ToolCall struct {
     ID       string
     Name     string
+    Emoji    string // tool 的顯示圖示
     Input    json.RawMessage
     Metadata map[string]any
 }

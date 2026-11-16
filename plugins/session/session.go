@@ -6,7 +6,6 @@ import (
 	"uuid"
 
 	"github.com/kinabcd/loam/agent"
-	"github.com/zendev-sh/goai/provider"
 )
 
 type Session struct {
@@ -29,11 +28,11 @@ func NewSessionID() string {
 // session has no summary.
 func (s *Session) firstUserText(maxLen int) string {
 	for _, m := range s.Messages {
-		if m.Role != provider.RoleUser {
+		if m.Role != agent.RoleUser {
 			continue
 		}
 		for _, p := range m.Content {
-			if p.Type == provider.PartText && p.Text != "" {
+			if p.Type == agent.PartText && p.Text != "" {
 				return oneLine(p.Text, maxLen)
 			}
 		}

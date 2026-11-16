@@ -277,13 +277,13 @@ func (a *Agent) finishReply(ctx Context, req *TurnRequest, prior *TurnResult, re
 func attachImageToolResults(msgs Messages) Messages {
 	var out Messages
 	for _, msg := range msgs {
-		if msg.Role != provider.RoleTool {
+		if msg.Role != RoleTool {
 			out = append(out, msg)
 			continue
 		}
 		var promoted Messages
 		for i, part := range msg.Content {
-			if part.Type != provider.PartToolResult {
+			if part.Type != PartToolResult {
 				continue
 			}
 			att, ok := MediaToAttachment(part.ToolOutput)

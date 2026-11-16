@@ -7,7 +7,7 @@ import (
 // StepResult is the result of a single generation step in the tool loop.
 type StepResult struct {
 	// Content preserves ordered provider output for replay when supplied.
-	Content []provider.Part
+	Content []Part
 
 	// Number is the 1-based step index.
 	Number int

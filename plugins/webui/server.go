@@ -15,13 +15,11 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/kinabcd/loam/agent"
 	"github.com/kinabcd/loam/gateway"
 	"github.com/kinabcd/loam/plugins/session"
-	"github.com/zendev-sh/goai/provider"
 )
 
 // defaultHistoryLimit is how many steps one history request returns when
@@ -36,17 +34,13 @@ const maxHistoryLimit = 200
 type server struct {
 	gw  *gateway.Gateway
 	hub *hub
-
-	emojisMu sync.Mutex
-	emojis   map[string]map[string]string // agent name -> tool name -> emoji
 }
 
 // newServer creates the server state for the web UI.
 func (p *Plugin) newServer(g *gateway.Gateway) *server {
 	return &server{
-		gw:     g,
-		hub:    p.hub,
-		emojis: make(map[string]map[string]string),
+		gw:  g,
+		hub: p.hub,
 	}
 }
 
@@ -70,23 +64,6 @@ func (s *server) handler() http.Handler {
 	mux.HandleFunc("POST /api/stream", s.handleStreamListen)
 	mux.Handle("GET /", http.FileServer(http.FS(webRoot)))
 	return mux
-}
-
-// recordEmojis stores the agent's tool emojis for history rendering.
-func (s *server) recordEmojis(ga *gateway.Agent, ag *agent.Agent) {
-	m := make(map[string]string)
-	for _, t := range ag.Plugins.Tools() {
-		m[t.Name] = t.Emoji
-	}
-	s.emojisMu.Lock()
-	s.emojis[ga.Name] = m
-	s.emojisMu.Unlock()
-}
-
-func (s *server) emojisFor(agentName string) map[string]string {
-	s.emojisMu.Lock()
-	defer s.emojisMu.Unlock()
-	return s.emojis[agentName]
 }
 
 func (s *server) agentByName(name string) (*gateway.Agent, bool) {
@@ -256,7 +233,7 @@ type viewMessage struct {
 type viewTool struct {
 	ID      string `json:"id"`
 	Name    string `json:"name"`
-	Emoji   string `json:"emoji"`
+	Emoji   string `json:"emoji,omitempty"`
 	Input   string `json:"input,omitempty"`
 	Output  string `json:"output,omitempty"`
 	IsError bool   `json:"is_error"`
@@ -324,7 +301,6 @@ func (s *server) handleHistory(w http.ResponseWriter, r *http.Request) {
 // until limit steps are collected. A non-negative keep cuts the first page
 // (start) down to its first keep raw messages.
 func (s *server) historyWindow(ga *gateway.Agent, sessionID, start string, keep, limit int) ([]historyPage, bool, error) {
-	emojis := s.emojisFor(ga.Name)
 	out := make([]historyPage, 0)
 	steps := 0
 	id := start
@@ -336,7 +312,7 @@ func (s *server) historyWindow(ga *gateway.Agent, sessionID, start string, keep,
 		if keep >= 0 && id == start && keep < len(p.Messages) {
 			p.Messages = p.Messages[:keep]
 		}
-		msgs := renderMessages(p.Messages, emojis)
+		msgs := renderMessages(p.Messages)
 		steps += len(msgs)
 		out = append(out, historyPage{
 			ID:        p.ID,
@@ -390,36 +366,32 @@ func (s *server) sendHistory(c *hubConn, key string) {
 	}
 }
 
-// renderMessages converts raw provider messages into the view shape. User
+// renderMessages converts the message history into the view shape. User
 // messages become text blocks; assistant messages split into text plus tool
 // calls; tool-result messages are folded into their matching tool call.
-func renderMessages(messages agent.Messages, emojis map[string]string) []viewMessage {
+func renderMessages(messages agent.Messages) []viewMessage {
 	out := make([]viewMessage, 0, len(messages))
 	// toolIndex maps a tool call ID to the (message, tool) position in out
 	// so a later tool-result message can fill in the output.
 	toolIndex := map[string][2]int{}
 	for _, m := range messages {
 		switch m.Role {
-		case provider.RoleUser:
+		case agent.RoleUser:
 			out = append(out, viewMessage{Role: "user", Text: partText(m.Content)})
-		case provider.RoleAssistant:
+		case agent.RoleAssistant:
 			var texts []string
 			var tools []viewTool
 			for _, part := range m.Content {
 				switch part.Type {
-				case provider.PartText:
+				case agent.PartText:
 					if part.Text != "" {
 						texts = append(texts, part.Text)
 					}
-				case provider.PartToolCall:
-					emoji := emojis[part.ToolName]
-					if emoji == "" {
-						emoji = "🔧"
-					}
+				case agent.PartToolCall:
 					tools = append(tools, viewTool{
 						ID:    part.ToolCallID,
 						Name:  part.ToolName,
-						Emoji: emoji,
+						Emoji: part.ToolEmoji,
 						Input: toolInputString(part.ToolInput),
 					})
 					toolIndex[part.ToolCallID] = [2]int{len(out), len(tools) - 1}
@@ -433,9 +405,9 @@ func renderMessages(messages agent.Messages, emojis map[string]string) []viewMes
 				Text:      strings.Join(texts, "\n"),
 				ToolCalls: tools,
 			})
-		case provider.RoleTool:
+		case agent.RoleTool:
 			for _, part := range m.Content {
-				if part.Type != provider.PartToolResult {
+				if part.Type != agent.PartToolResult {
 					continue
 				}
 				pos, ok := toolIndex[part.ToolCallID]
@@ -454,10 +426,10 @@ func renderMessages(messages agent.Messages, emojis map[string]string) []viewMes
 }
 
 // partText joins the text parts of a message.
-func partText(parts []provider.Part) string {
+func partText(parts []agent.Part) string {
 	var b strings.Builder
 	for _, p := range parts {
-		if p.Type == provider.PartText {
+		if p.Type == agent.PartText {
 			b.WriteString(p.Text)
 		}
 	}

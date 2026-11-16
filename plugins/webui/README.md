@@ -11,7 +11,7 @@
 ## 1. 掛進 gateway 的 hook
 
 - `HookGatewayStart`：啟動 HTTP server（`net.Listen` 在 `:7381`），ctx 結束時 `Shutdown`。
-- `HookSessionAgentBuilt`：把一個 stream agent plugin 注入該 session 的 agent，讓它的執行事件透過 SSE 推給前端；同時記錄該 agent 的 tool emoji 供 history 渲染。
+- `HookSessionAgentBuilt`：把一個 stream agent plugin 注入該 session 的 agent，讓它的執行事件透過 SSE 推給前端。
 - `HookSessionUpdate`：session 的已存資料變動（回合存檔、摘要更新、刪除）時，推送最新的 session 列表（`sessions` 事件）。
 
 ## 2. REST API
@@ -73,10 +73,10 @@
 
 ## 4. 對話紀錄渲染
 
-`renderMessages` 把 provider messages 轉成前端顯示的形狀：
+`renderMessages` 把對話歷史轉成前端顯示的形狀：
 
 - user message → 文字 block。
-- assistant message → 文字 ＋ tool calls（每個 tool call 是一個標籤：emoji ＋ name，點擊展開 input／output）。
+- assistant message → 文字 ＋ tool calls（每個 tool call 是一個標籤：emoji ＋ name，點擊展開 input／output）。emoji 取自 tool-call part 的 `ToolEmoji`，為空時由前端顯示預設圖示。
 - tool-result message → 折併進對應的 tool call（以 tool call ID 對照）；output 以 `error: ` 開頭時標記為錯誤。
 - 壓縮摘要不寫入 pages，因此也不會顯示。
 

@@ -92,7 +92,7 @@ export class LoamToolPanel extends LitElement {
       <div class="inner">
         <header>
           <span class="title tool-title">
-            <span>${tool.emoji}</span>
+            <span>${tool.emoji || "🔧"}</span>
             <span>${tool.name}</span>
           </span>
           <span class="tool-status ${info.state}">${info.status}</span>

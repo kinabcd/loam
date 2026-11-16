@@ -6,7 +6,7 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/zendev-sh/goai/provider"
+	"github.com/kinabcd/loam/agent"
 )
 
 func TestStoreLoadSaveRoundTrip(t *testing.T) {
@@ -31,7 +31,7 @@ func TestStoreLoadSaveRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	if len(loaded.Messages) != 1 || loaded.Messages[0].Role != provider.RoleUser {
+	if len(loaded.Messages) != 1 || loaded.Messages[0].Role != agent.RoleUser {
 		t.Fatalf("expected one user message, got %+v", loaded.Messages)
 	}
 

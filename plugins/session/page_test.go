@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/kinabcd/loam/agent"
-	"github.com/zendev-sh/goai/provider"
 )
 
 func TestStorePageRoundTrip(t *testing.T) {
@@ -152,11 +151,11 @@ func TestSessionPluginRecordsTurnsOnPage(t *testing.T) {
 	if len(pages) != 1 {
 		t.Fatalf("expected 1 page, got %d", len(pages))
 	}
-	roles := make([]provider.Role, 0, len(pages[0].Messages))
+	roles := make([]agent.Role, 0, len(pages[0].Messages))
 	for _, m := range pages[0].Messages {
 		roles = append(roles, m.Role)
 	}
-	want := []provider.Role{provider.RoleUser, provider.RoleAssistant, provider.RoleUser, provider.RoleAssistant}
+	want := []agent.Role{agent.RoleUser, agent.RoleAssistant, agent.RoleUser, agent.RoleAssistant}
 	if len(roles) != len(want) {
 		t.Fatalf("expected roles %v, got %v", want, roles)
 	}
@@ -221,7 +220,7 @@ func TestSessionPluginCompactionStartsNewPage(t *testing.T) {
 	if len(pages[1].Messages) != 2 {
 		t.Fatalf("expected 2 messages on the new page, got %d", len(pages[1].Messages))
 	}
-	if pages[1].Messages[0].Role != provider.RoleUser || pages[1].Messages[1].Role != provider.RoleAssistant {
+	if pages[1].Messages[0].Role != agent.RoleUser || pages[1].Messages[1].Role != agent.RoleAssistant {
 		t.Fatalf("unexpected roles on the new page: %+v", pages[1].Messages)
 	}
 }

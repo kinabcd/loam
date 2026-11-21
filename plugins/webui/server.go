@@ -246,6 +246,7 @@ type viewMessage struct {
 	Role      string     `json:"role"`
 	Text      string     `json:"text,omitempty"`
 	ToolCalls []viewTool `json:"tool_calls,omitempty"`
+	Time      time.Time  `json:"time,omitzero"`
 }
 
 // viewTool is one tool execution: the tag (emoji + name) plus the expandable
@@ -397,7 +398,7 @@ func renderMessages(messages agent.Messages) []viewMessage {
 	for _, m := range messages {
 		switch m.Role {
 		case agent.RoleUser:
-			out = append(out, viewMessage{Role: "user", Text: partText(m.Content)})
+			out = append(out, viewMessage{Role: "user", Text: partText(m.Content), Time: m.Time})
 		case agent.RoleAssistant:
 			var texts []string
 			var tools []viewTool
@@ -424,6 +425,7 @@ func renderMessages(messages agent.Messages) []viewMessage {
 				Role:      "assistant",
 				Text:      strings.Join(texts, "\n"),
 				ToolCalls: tools,
+				Time:      m.Time,
 			})
 		case agent.RoleTool:
 			for _, part := range m.Content {

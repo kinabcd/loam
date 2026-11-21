@@ -27,6 +27,7 @@ export interface ViewMessage {
   role: string; // "user" or "assistant"
   text?: string;
   tool_calls?: ViewTool[];
+  time?: string; // RFC 3339; absent for messages saved before it was recorded
 }
 
 export interface HistoryPage {
@@ -139,8 +140,8 @@ export interface Turn {
 export type SessionEvent =
   | ({ type: "history" } & History)
   | { type: "turn"; turn: Turn | null }
-  | { type: "delta"; turn: string; index: number; role: string; text: string }
-  | { type: "tool-call"; turn: string; index: number; tool: ViewTool }
+  | { type: "delta"; turn: string; index: number; role: string; text: string; time: string }
+  | { type: "tool-call"; turn: string; index: number; tool: ViewTool; time: string }
   | { type: "tool-result"; turn: string; index: number; id: string; output: string; is_error: boolean }
   | { type: "answer"; turn: string }
   | { type: "turn-done"; turn: string; messages: ViewMessage[] };

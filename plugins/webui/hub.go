@@ -3,6 +3,7 @@ package webui
 import (
 	"strings"
 	"sync"
+	"time"
 )
 
 // sseEvent is one event pushed to subscribers. Key is the session ID the
@@ -49,7 +50,7 @@ func (ts *turnState) stepIndex(step int) int {
 	if i, ok := ts.steps[step]; ok {
 		return i
 	}
-	ts.Messages = append(ts.Messages, viewMessage{Role: "assistant"})
+	ts.Messages = append(ts.Messages, viewMessage{Role: "assistant", Time: time.Now()})
 	ts.steps[step] = len(ts.Messages) - 1
 	return len(ts.Messages) - 1
 }
@@ -136,7 +137,7 @@ func (h *hub) startTurn(sessionID, turnID, user string, base turnBase) {
 	defer h.mu.Unlock()
 	ts := &turnState{
 		ID:       turnID,
-		Messages: []viewMessage{{Role: "user", Text: user}},
+		Messages: []viewMessage{{Role: "user", Text: user, Time: time.Now()}},
 		base:     base,
 		steps:    make(map[int]int),
 	}
@@ -156,7 +157,7 @@ func (h *hub) appendTurnText(sessionID string, step int, text string) {
 	i := ts.stepIndex(step)
 	ts.Messages[i].Text += text
 	h.publishLocked(sessionID, sessionEvent("delta", map[string]any{
-		"turn": ts.ID, "index": i, "role": "assistant", "text": text,
+		"turn": ts.ID, "index": i, "role": "assistant", "text": text, "time": ts.Messages[i].Time,
 	}))
 }
 
@@ -168,9 +169,10 @@ func (h *hub) addTurnUser(sessionID, text string) {
 	if ts == nil {
 		return
 	}
-	ts.Messages = append(ts.Messages, viewMessage{Role: "user", Text: text})
+	now := time.Now()
+	ts.Messages = append(ts.Messages, viewMessage{Role: "user", Text: text, Time: now})
 	h.publishLocked(sessionID, sessionEvent("delta", map[string]any{
-		"turn": ts.ID, "index": len(ts.Messages) - 1, "role": "user", "text": text,
+		"turn": ts.ID, "index": len(ts.Messages) - 1, "role": "user", "text": text, "time": now,
 	}))
 }
 
@@ -185,7 +187,7 @@ func (h *hub) addTurnTool(sessionID string, step int, tool viewTool) {
 	i := ts.stepIndex(step)
 	ts.Messages[i].ToolCalls = append(ts.Messages[i].ToolCalls, tool)
 	h.publishLocked(sessionID, sessionEvent("tool-call", map[string]any{
-		"turn": ts.ID, "index": i, "tool": tool,
+		"turn": ts.ID, "index": i, "tool": tool, "time": ts.Messages[i].Time,
 	}))
 }
 

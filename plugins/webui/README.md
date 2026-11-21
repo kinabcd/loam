@@ -72,9 +72,9 @@
 | type | 欄位 | 說明 |
 |---|---|---|
 | `history` | `{pages, has_more}` | 最近的 pages（step 數上限同 history API），訂閱後 server 主動送一次。有回合進行中時是「該回合開始時」的歷史，不含進行中的回合；更早的 pages 以 history API 的 `before` 取得 |
-| `turn` | `{turn}` | 目前進行中的回合 `{id, messages, answered}`，沒有則為 `null`。`messages` 依序含該回合至今的所有訊息（user 與 assistant 可交錯，`{role, text, tool_calls}`），訂閱時與回合開始時送出 |
-| `delta` | `{turn, index, role, text}` | 第 `index` 則訊息的文字增量；`role` 為 `assistant`（streaming 輸出）或 `user`。`index` 等於目前訊息數時表示新訊息 |
-| `tool-call` | `{turn, index, tool}` | 第 `index` 則 assistant 訊息開始執行 tool，`tool` 為 `{id, name, emoji, input, output, is_error}` |
+| `turn` | `{turn}` | 目前進行中的回合 `{id, messages, answered}`，沒有則為 `null`。`messages` 依序含該回合至今的所有訊息（user 與 assistant 可交錯，`{role, text, tool_calls, time}`），訂閱時與回合開始時送出 |
+| `delta` | `{turn, index, role, text, time}` | 第 `index` 則訊息的文字增量；`role` 為 `assistant`（streaming 輸出）或 `user`。`index` 等於目前訊息數時表示新訊息，`time` 為該訊息的時間 |
+| `tool-call` | `{turn, index, tool, time}` | 第 `index` 則 assistant 訊息開始執行 tool，`tool` 為 `{id, name, emoji, input, output, is_error}`，`time` 同 `delta` |
 | `tool-result` | `{turn, index, id, output, is_error}` | tool 執行完成 |
 | `answer` | `{turn}` | 模型已回答完（前端停止輸入中指示） |
 | `turn-done` | `{turn, messages}` | 回合結束。`messages` 是該回合存檔的內容（user 訊息加上模型的所有往返），以與 history API 相同的 `renderMessages` 渲染；前端直接併入 history，不需重拉 |
@@ -93,6 +93,8 @@
 - assistant message → 文字 ＋ tool calls（每個 tool call 是一個標籤：emoji ＋ name，點擊展開 input／output）。emoji 取自 tool-call part 的 `ToolEmoji`，為空時由前端顯示預設圖示。
 - tool-result message → 折併進對應的 tool call（以 tool call ID 對照）；output 以 `error: ` 開頭時標記為錯誤。
 - 壓縮摘要不寫入 pages，因此也不會顯示。
+
+每則訊息帶有 `Message.Time`（`time`），前端顯示在訊息下方；連續同一方的訊息（例如連續的 tool 步驟）只在最後一則顯示。格式為當天只顯示時分，其他日期加上月日（跨年再加年份），滑鼠移上去顯示完整時間；沒有時間的舊訊息不顯示。進行中回合的時間由 hub 在訊息出現時記下，回合結束後換成存檔的時間。
 
 ### 4.1 tool 詳細面板
 

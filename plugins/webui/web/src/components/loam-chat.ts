@@ -24,6 +24,23 @@ function markdownOf(m: ViewMessage): string {
   return r.html;
 }
 
+// a message's time, with the date only when it is not today
+function shortTime(iso: string): string {
+  const d = new Date(iso);
+  const now = new Date();
+  const hm = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
+  if (d.toDateString() === now.toDateString()) return hm;
+  const date =
+    d.getFullYear() === now.getFullYear()
+      ? `${d.getMonth() + 1}/${d.getDate()}`
+      : `${d.getFullYear()}/${d.getMonth() + 1}/${d.getDate()}`;
+  return `${date} ${hm}`;
+}
+
+function fullTime(iso: string): string {
+  return new Date(iso).toLocaleString([], { hour12: false });
+}
+
 // devices whose main input is a touch screen
 const TOUCH = matchMedia("(hover: none) and (pointer: coarse)");
 
@@ -128,6 +145,11 @@ export class LoamChat extends LitElement {
         max-width: 100%;
         word-break: break-word;
         overflow-wrap: anywhere;
+      }
+      .msg-time {
+        color: var(--muted);
+        font-size: 11px;
+        margin-top: -2px;
       }
       .msg.user .bubble {
         background: var(--user);
@@ -675,7 +697,7 @@ export class LoamChat extends LitElement {
         break;
       // streamed text of an assistant message, or a user message
       case "delta": {
-        const m = this.#turnMessage(p.turn, p.index, p.role);
+        const m = this.#turnMessage(p.turn, p.index, p.role, p.time);
         if (!m) break;
         m.text = (m.text || "") + p.text;
         if (p.role === "user") {
@@ -687,7 +709,7 @@ export class LoamChat extends LitElement {
         break;
       }
       case "tool-call": {
-        const m = this.#turnMessage(p.turn, p.index, "assistant");
+        const m = this.#turnMessage(p.turn, p.index, "assistant", p.time);
         if (!m) break;
         m.tool_calls!.push({ ...p.tool });
         this.#changed();
@@ -729,10 +751,10 @@ export class LoamChat extends LitElement {
 
   // the in-progress turn's message at index, created when it is the next
   // one; null when the event belongs to another turn
-  #turnMessage(turn: string, index: number, role: string): ViewMessage | null {
+  #turnMessage(turn: string, index: number, role: string, time?: string): ViewMessage | null {
     if (!this.#turn || this.#turn.id !== turn) return null;
     const ms = this.#turn.messages;
-    if (index === ms.length) ms.push({ role: role || "assistant", text: "", tool_calls: [] });
+    if (index === ms.length) ms.push({ role: role || "assistant", text: "", tool_calls: [], time });
     return ms[index] || null;
   }
 
@@ -746,7 +768,9 @@ export class LoamChat extends LitElement {
     }
   }
 
-  #message(m: ViewMessage) {
+  // showTime is false inside a run of same-role messages, so a chain of tool
+  // steps shows its time only once
+  #message(m: ViewMessage, showTime: boolean) {
     const calls = m.tool_calls || [];
     return html`
       <div class="msg ${m.role}">
@@ -764,6 +788,7 @@ export class LoamChat extends LitElement {
             `,
           )}
         </div>
+        ${showTime && m.time ? html`<time class="msg-time" title=${fullTime(m.time)}>${shortTime(m.time)}</time>` : nothing}
       </div>
     `;
   }
@@ -798,7 +823,7 @@ export class LoamChat extends LitElement {
         <button class="load-older" ?hidden=${!this.#hasMore} @click=${() => this.#loadOlder(false)}>
           載入更早的訊息
         </button>
-        ${this.#steps.map((m) => this.#message(m))}
+        ${this.#steps.map((m, i, all) => this.#message(m, all[i + 1]?.role !== m.role))}
         ${this.pending.map((text) => html`<div class="msg user pending" title="等待插入"><div class="bubble">${text}</div></div>`)}
       </div>
       <div class="typing">

@@ -140,10 +140,12 @@ func (p *Plugin) newStreamPlugin(ga *gateway.Agent) *agent.Plugin {
 			p.notifySessions()
 		},
 		HookStepDelta: func(ctx agent.Context, step int, thinking string, text string) {
-			if text == "" {
-				return
+			if thinking != "" {
+				p.hub.appendTurnThinking(key(ctx), step, thinking)
 			}
-			p.hub.appendTurnText(key(ctx), step, text)
+			if text != "" {
+				p.hub.appendTurnText(key(ctx), step, text)
+			}
 		},
 		HookBeforeToolCall: func(ctx agent.Context, step int, tool agent.Tool, toolCall agent.ToolCall) {
 			p.hub.addTurnTool(key(ctx), step, viewTool{

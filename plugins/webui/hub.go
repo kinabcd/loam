@@ -161,6 +161,21 @@ func (h *hub) appendTurnText(sessionID string, step int, text string) {
 	}))
 }
 
+// appendTurnThinking adds streamed thinking to the turn's step.
+func (h *hub) appendTurnThinking(sessionID string, step int, thinking string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	ts := h.turns[sessionID]
+	if ts == nil {
+		return
+	}
+	i := ts.stepIndex(step)
+	ts.Messages[i].Thinking += thinking
+	h.publishLocked(sessionID, sessionEvent("delta", map[string]any{
+		"turn": ts.ID, "index": i, "role": "assistant", "thinking": thinking, "time": ts.Messages[i].Time,
+	}))
+}
+
 // addTurnUser adds a user message inserted into the turn.
 func (h *hub) addTurnUser(sessionID, text string) {
 	h.mu.Lock()

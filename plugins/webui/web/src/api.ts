@@ -26,6 +26,7 @@ export interface ViewTool {
 export interface ViewMessage {
   role: string; // "user" or "assistant"
   text?: string;
+  thinking?: string;
   tool_calls?: ViewTool[];
   time?: string; // RFC 3339; absent for messages saved before it was recorded
 }
@@ -140,7 +141,8 @@ export interface Turn {
 export type SessionEvent =
   | ({ type: "history" } & History)
   | { type: "turn"; turn: Turn | null }
-  | { type: "delta"; turn: string; index: number; role: string; text: string; time: string }
+  // carries either text or thinking
+  | { type: "delta"; turn: string; index: number; role: string; text?: string; thinking?: string; time: string }
   | { type: "tool-call"; turn: string; index: number; tool: ViewTool; time: string }
   | { type: "tool-result"; turn: string; index: number; id: string; output: string; is_error: boolean }
   | { type: "answer"; turn: string }

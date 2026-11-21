@@ -4,7 +4,7 @@ import { css, html, LitElement } from "lit";
 import { customElement } from "lit/decorators.js";
 import type { AgentView } from "../api.ts";
 import { stream } from "../sse.ts";
-import { agentNames, nav, panel, sessionFiles, StoreController, tools } from "../store.ts";
+import { agentNames, nav, panel, sessionFiles, StoreController, thinking, tools } from "../store.ts";
 import "./loam-sidebar.ts";
 import "./loam-agent-info.ts";
 import "./loam-agents-page.ts";
@@ -14,6 +14,7 @@ import "./loam-chat.ts";
 import "./loam-editor.ts";
 import "./loam-file-bubbles.ts";
 import "./loam-tool-panel.ts";
+import "./loam-thinking-panel.ts";
 
 @customElement("loam-app")
 export class LoamApp extends LitElement {
@@ -44,7 +45,10 @@ export class LoamApp extends LitElement {
   }
 
   #onKeydown = (e: KeyboardEvent) => {
-    if (e.key === "Escape") tools.close();
+    if (e.key === "Escape") {
+      tools.close();
+      thinking.close();
+    }
   };
 
   #onSessions = (agents: AgentView[]) => {
@@ -93,6 +97,7 @@ export class LoamApp extends LitElement {
       </main>
       <loam-editor id="editor-panel"></loam-editor>
       <loam-tool-panel id="tool-panel"></loam-tool-panel>
+      <loam-thinking-panel id="thinking-panel"></loam-thinking-panel>
     `;
   }
 }

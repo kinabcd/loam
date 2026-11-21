@@ -1005,6 +1005,20 @@ func TestRenderMessagesFoldsToolResults(t *testing.T) {
 	}
 }
 
+func TestRenderMessagesKeepsThinking(t *testing.T) {
+	msgs := agent.Messages{
+		{Role: agent.RoleAssistant, Content: []agent.Part{
+			{Type: agent.PartReasoning, Text: "let me look"},
+			{Type: agent.PartToolCall, ToolCallID: "tc1", ToolName: "exec"},
+		}},
+		{Role: agent.RoleAssistant, Content: []agent.Part{{Type: agent.PartReasoning, Text: "only thought"}}},
+	}
+	out := renderMessages(msgs)
+	if len(out) != 2 || out[0].Thinking != "let me look" || out[1].Thinking != "only thought" {
+		t.Fatalf("expected each message's thinking, got %+v", out)
+	}
+}
+
 func TestToolInputString(t *testing.T) {
 	cases := []struct {
 		name string

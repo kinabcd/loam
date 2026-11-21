@@ -241,10 +241,11 @@ type historyPage struct {
 }
 
 // viewMessage is a rendered message: text plus, for assistant messages, the
-// tool calls made in that message.
+// model's thinking and the tool calls made in that message.
 type viewMessage struct {
 	Role      string     `json:"role"`
 	Text      string     `json:"text,omitempty"`
+	Thinking  string     `json:"thinking,omitempty"`
 	ToolCalls []viewTool `json:"tool_calls,omitempty"`
 	Time      time.Time  `json:"time,omitzero"`
 }
@@ -400,13 +401,17 @@ func renderMessages(messages agent.Messages) []viewMessage {
 		case agent.RoleUser:
 			out = append(out, viewMessage{Role: "user", Text: partText(m.Content), Time: m.Time})
 		case agent.RoleAssistant:
-			var texts []string
+			var texts, thinking []string
 			var tools []viewTool
 			for _, part := range m.Content {
 				switch part.Type {
 				case agent.PartText:
 					if part.Text != "" {
 						texts = append(texts, part.Text)
+					}
+				case agent.PartReasoning:
+					if part.Text != "" {
+						thinking = append(thinking, part.Text)
 					}
 				case agent.PartToolCall:
 					tools = append(tools, viewTool{
@@ -418,12 +423,13 @@ func renderMessages(messages agent.Messages) []viewMessage {
 					toolIndex[part.ToolCallID] = [2]int{len(out), len(tools) - 1}
 				}
 			}
-			if len(texts) == 0 && len(tools) == 0 {
+			if len(texts) == 0 && len(thinking) == 0 && len(tools) == 0 {
 				continue
 			}
 			out = append(out, viewMessage{
 				Role:      "assistant",
 				Text:      strings.Join(texts, "\n"),
+				Thinking:  strings.Join(thinking, "\n"),
 				ToolCalls: tools,
 				Time:      m.Time,
 			})

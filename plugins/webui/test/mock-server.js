@@ -19,6 +19,9 @@ const TOOL_MODE = process.env.TOOL_MODE === '1';
 // CHUNK_LINES > 0 makes each of the REPLY_WORDS chunks a block of that many
 // markdown list lines, so a single delta adds a lot of height
 const CHUNK_LINES = parseInt(process.env.CHUNK_LINES || '0', 10);
+// THINKING_WORDS > 0 streams that many reasoning_content chunks (one per
+// DELAY_MS) before the reply
+const THINKING_WORDS = parseInt(process.env.THINKING_WORDS || '0', 10);
 const BASE_REPLY = 'This is a deterministic mock reply for the webui test.';
 const CHUNKS = CHUNK_LINES > 0
   ? Array.from({ length: REPLY_WORDS || 1 }, (_, i) =>
@@ -79,13 +82,23 @@ const server = http.createServer((req, res) => {
           return;
         }
         const after = msgs.slice(lastTool + 1).filter((m) => m.role === 'user');
-        const text = (m) => typeof m.content === 'string' ? m.content : (m.content || []).map((p) => p.text || '').join('');
+        // without the time line the agent puts before each user message
+        const text = (m) => (typeof m.content === 'string' ? m.content : (m.content || []).map((p) => p.text || '').join('')).replace(/^\[[^\]]*\]\n/, '');
         reply = after.length ? 'inserted after tool: ' + after.map(text).join(' | ') : 'nothing inserted';
       }
       const words = CHUNKS || reply.split(' ');
       let i = 0;
+      let thought = 0;
       const tick = () => {
-        if (i < words.length) {
+        if (thought < THINKING_WORDS) {
+          send({
+            id: 'cmpl-1',
+            object: 'chat.completion.chunk',
+            choices: [{ index: 0, delta: { reasoning_content: (thought ? ' ' : '') + 'thought' + thought }, finish_reason: null }],
+          });
+          thought++;
+          setTimeout(tick, DELAY_MS);
+        } else if (i < words.length) {
           send({
             id: 'cmpl-1',
             object: 'chat.completion.chunk',

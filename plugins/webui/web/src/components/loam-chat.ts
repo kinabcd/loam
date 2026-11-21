@@ -4,10 +4,10 @@ import { css, html, LitElement, nothing, type PropertyValues } from "lit";
 import { customElement, query, state } from "lit/decorators.js";
 import { live } from "lit/directives/live.js";
 import { unsafeHTML } from "lit/directives/unsafe-html.js";
-import { api, ApiError, type SessionEvent, type Turn, type ViewMessage } from "../api.ts";
+import { api, ApiError, type SessionEvent, type Turn, type ViewMessage, type ViewTool } from "../api.ts";
 import { renderMarkdown } from "../markdown.ts";
 import { stream } from "../sse.ts";
-import { agentNames, attach, conn, drawer, nav, sessionFiles, StoreController, tools } from "../store.ts";
+import { agentNames, attach, conn, details, drawer, nav, sessionFiles, StoreController, thinking, tools, type Detail } from "../store.ts";
 import { baseStyles, btnStyles, drawerBtnStyles, monoFont } from "../styles.ts";
 
 // rendered markdown by message, so that a streamed delta only renders the
@@ -39,6 +39,23 @@ function shortTime(iso: string): string {
 
 function fullTime(iso: string): string {
   return new Date(iso).toLocaleString([], { hour12: false });
+}
+
+// A message shown with the assistant steps that follow it without text, so a
+// chain of tool calls takes one row of tags instead of a row each.
+interface Block {
+  head: ViewMessage;
+  rest: ViewMessage[];
+}
+
+function blocksOf(messages: ViewMessage[]): Block[] {
+  const blocks: Block[] = [];
+  for (const m of messages) {
+    const prev = blocks.at(-1);
+    if (m.role === "assistant" && !m.text && prev?.head.role === "assistant") prev.rest.push(m);
+    else blocks.push({ head: m, rest: [] });
+  }
+  return blocks;
 }
 
 // devices whose main input is a touch screen
@@ -428,7 +445,7 @@ export class LoamChat extends LitElement {
 
   constructor() {
     super();
-    new StoreController(this, [agentNames, attach, conn, tools, sessionFiles]);
+    new StoreController(this, [agentNames, attach, conn, tools, thinking, sessionFiles]);
   }
 
   override connectedCallback() {
@@ -447,6 +464,9 @@ export class LoamChat extends LitElement {
     this.#observers = [];
     tools.close();
     tools.setItems([], []);
+    thinking.close();
+    thinking.setItems([], []);
+    details.setItems([]);
   }
 
   // history messages followed by the in-progress turn's
@@ -455,11 +475,22 @@ export class LoamChat extends LitElement {
   }
 
   // re-render after the history or the turn changed, and show their tools
+  // and thinking
   #changed() {
     this.requestUpdate();
     tools.setItems(
       this.#steps.flatMap((m) => m.tool_calls || []),
       this.#turn ? this.#turn.messages.flatMap((m) => (m.tool_calls || []).map((t) => t.id)) : [],
+    );
+    thinking.setItems(
+      this.#steps.filter((m) => m.thinking),
+      this.#turn ? this.#turn.messages : [],
+    );
+    details.setItems(
+      this.#steps.flatMap((m): Detail[] => [
+        ...(m.thinking ? [{ kind: "thinking", message: m } as const] : []),
+        ...(m.tool_calls || []).map((t) => ({ kind: "tool", id: t.id }) as const),
+      ]),
     );
   }
 
@@ -472,6 +503,7 @@ export class LoamChat extends LitElement {
   #onNavigate() {
     this.#navKey = nav.key;
     tools.close();
+    thinking.close();
     this.sending = false;
     this.answering = false;
     this.#turn = null;
@@ -695,12 +727,13 @@ export class LoamChat extends LitElement {
         this.#changed();
         this.#afterRender(() => this.#scrollToBottom(true));
         break;
-      // streamed text of an assistant message, or a user message
+      // streamed text or thinking of an assistant message, or a user message
       case "delta": {
         const m = this.#turnMessage(p.turn, p.index, p.role, p.time);
         if (!m) break;
-        m.text = (m.text || "") + p.text;
-        if (p.role === "user") {
+        if (p.thinking) m.thinking = (m.thinking || "") + p.thinking;
+        if (p.text) m.text = (m.text || "") + p.text;
+        if (p.role === "user" && p.text) {
           const i = this.pending.indexOf(p.text);
           if (i >= 0) this.pending = this.pending.filter((_, j) => j !== i);
         }
@@ -738,6 +771,7 @@ export class LoamChat extends LitElement {
       // step, so nothing flickers
       case "turn-done":
         if (!this.#turn || this.#turn.id !== p.turn) break;
+        this.#turn.messages.forEach((m, i) => p.messages[i] && thinking.replace(m, p.messages[i]));
         this.#messages.push(...p.messages);
         this.#turn = null;
         this.sending = false;
@@ -768,27 +802,50 @@ export class LoamChat extends LitElement {
     }
   }
 
-  // showTime is false inside a run of same-role messages, so a chain of tool
-  // steps shows its time only once
-  #message(m: ViewMessage, showTime: boolean) {
-    const calls = m.tool_calls || [];
+  #thinkingTag(m: ViewMessage) {
+    return html`<span
+      class="tool-tag thinking ${thinking.selected === m ? "selected" : ""}"
+      title="思考內容"
+      @click=${() => thinking.select(m)}
+      >💭</span
+    >`;
+  }
+
+  #toolTag(t: ViewTool) {
+    return html`
+      <span
+        class="tool-tag ${t.is_error ? "error" : ""} ${tools.selectedId === t.id ? "selected" : ""}"
+        @click=${() => tools.select(t.id)}
+      >
+        <span>${t.emoji || "🔧"}</span>
+        <span>${t.name}</span>
+      </span>
+    `;
+  }
+
+  // a message with the steps folded into it; showTime is false inside a run
+  // of same-role blocks, so the run shows its time only once
+  #block(b: Block, showTime: boolean) {
+    const m = b.head;
+    const last = b.rest.at(-1) ?? m;
+    // a message's thinking comes before its text, and sits with the tags when
+    // it has none
+    const tags = [
+      ...(m.thinking && !m.text ? [this.#thinkingTag(m)] : []),
+      ...(m.tool_calls || []).map((t) => this.#toolTag(t)),
+      ...b.rest.flatMap((s) => [
+        ...(s.thinking ? [this.#thinkingTag(s)] : []),
+        ...(s.tool_calls || []).map((t) => this.#toolTag(t)),
+      ]),
+    ];
     return html`
       <div class="msg ${m.role}">
+        ${m.thinking && m.text ? this.#thinkingTag(m) : nothing}
         <div class="bubble" ?hidden=${!m.text}>${unsafeHTML(markdownOf(m))}</div>
-        <div class="tools" ?hidden=${!calls.length}>
-          ${calls.map(
-            (t) => html`
-              <span
-                class="tool-tag ${t.is_error ? "error" : ""} ${tools.selectedId === t.id ? "selected" : ""}"
-                @click=${() => tools.select(t.id)}
-              >
-                <span>${t.emoji || "🔧"}</span>
-                <span>${t.name}</span>
-              </span>
-            `,
-          )}
-        </div>
-        ${showTime && m.time ? html`<time class="msg-time" title=${fullTime(m.time)}>${shortTime(m.time)}</time>` : nothing}
+        <div class="tools" ?hidden=${!tags.length}>${tags}</div>
+        ${showTime && last.time
+          ? html`<time class="msg-time" title=${fullTime(last.time)}>${shortTime(last.time)}</time>`
+          : nothing}
       </div>
     `;
   }
@@ -823,7 +880,7 @@ export class LoamChat extends LitElement {
         <button class="load-older" ?hidden=${!this.#hasMore} @click=${() => this.#loadOlder(false)}>
           載入更早的訊息
         </button>
-        ${this.#steps.map((m, i, all) => this.#message(m, all[i + 1]?.role !== m.role))}
+        ${blocksOf(this.#steps).map((b, i, all) => this.#block(b, all[i + 1]?.head.role !== b.head.role))}
         ${this.pending.map((text) => html`<div class="msg user pending" title="等待插入"><div class="bubble">${text}</div></div>`)}
       </div>
       <div class="typing">

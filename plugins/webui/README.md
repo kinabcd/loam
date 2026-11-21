@@ -72,8 +72,8 @@
 | type | 欄位 | 說明 |
 |---|---|---|
 | `history` | `{pages, has_more}` | 最近的 pages（step 數上限同 history API），訂閱後 server 主動送一次。有回合進行中時是「該回合開始時」的歷史，不含進行中的回合；更早的 pages 以 history API 的 `before` 取得 |
-| `turn` | `{turn}` | 目前進行中的回合 `{id, messages, answered}`，沒有則為 `null`。`messages` 依序含該回合至今的所有訊息（user 與 assistant 可交錯，`{role, text, tool_calls, time}`），訂閱時與回合開始時送出 |
-| `delta` | `{turn, index, role, text, time}` | 第 `index` 則訊息的文字增量；`role` 為 `assistant`（streaming 輸出）或 `user`。`index` 等於目前訊息數時表示新訊息，`time` 為該訊息的時間 |
+| `turn` | `{turn}` | 目前進行中的回合 `{id, messages, answered}`，沒有則為 `null`。`messages` 依序含該回合至今的所有訊息（user 與 assistant 可交錯，`{role, text, thinking, tool_calls, time}`），訂閱時與回合開始時送出 |
+| `delta` | `{turn, index, role, text, thinking, time}` | 第 `index` 則訊息的文字或 thinking 增量（一次只帶其中一個）；`role` 為 `assistant`（streaming 輸出）或 `user`。`index` 等於目前訊息數時表示新訊息，`time` 為該訊息的時間 |
 | `tool-call` | `{turn, index, tool, time}` | 第 `index` 則 assistant 訊息開始執行 tool，`tool` 為 `{id, name, emoji, input, output, is_error}`，`time` 同 `delta` |
 | `tool-result` | `{turn, index, id, output, is_error}` | tool 執行完成 |
 | `answer` | `{turn}` | 模型已回答完（前端停止輸入中指示） |
@@ -90,26 +90,33 @@
 `renderMessages` 把對話歷史轉成前端顯示的形狀：
 
 - user message → 文字 block。
-- assistant message → 文字 ＋ tool calls（每個 tool call 是一個標籤：emoji ＋ name，點擊展開 input／output）。emoji 取自 tool-call part 的 `ToolEmoji`，為空時由前端顯示預設圖示。
+- assistant message → thinking ＋ 文字 ＋ tool calls（thinking 取自 reasoning part，顯示為 💭 標籤，點擊在右側面板顯示內容；每個 tool call 是一個標籤：emoji ＋ name，點擊展開 input／output）。emoji 取自 tool-call part 的 `ToolEmoji`，為空時由前端顯示預設圖示。
 - tool-result message → 折併進對應的 tool call（以 tool call ID 對照）；output 以 `error: ` 開頭時標記為錯誤。
 - 壓縮摘要不寫入 pages，因此也不會顯示。
 
-每則訊息帶有 `Message.Time`（`time`），前端顯示在訊息下方；連續同一方的訊息（例如連續的 tool 步驟）只在最後一則顯示。格式為當天只顯示時分，其他日期加上月日（跨年再加年份），滑鼠移上去顯示完整時間；沒有時間的舊訊息不顯示。進行中回合的時間由 hub 在訊息出現時記下，回合結束後換成存檔的時間。
+前端把沒有文字的 assistant 訊息（只有 thinking 或 tool calls 的步驟）併進前一則 assistant 訊息的標籤列，所以連續使用 tool 時標籤橫向排列、放不下才換行；每個步驟的 💭 排在它的 tool 前面。有文字的訊息，💭 在文字上方。
+
+每則訊息帶有 `Message.Time`（`time`），前端顯示在訊息下方；連續同一方的訊息只在最後一則顯示，併進標籤列的步驟以最後一步的時間為準。格式為當天只顯示時分，其他日期加上月日（跨年再加年份），滑鼠移上去顯示完整時間；沒有時間的舊訊息不顯示。進行中回合的時間由 hub 在訊息出現時記下，回合結束後換成存檔的時間。
 
 ### 4.1 tool 詳細面板
 
-- 對話中的 tool 標籤點擊後，在右側面板顯示該 tool 的名稱、狀態（執行中、完成、失敗）、Input 與 Output，各有複製按鈕；再點一次同一個標籤、按 `Esc` 或 `✕` 關閉；`↑` `↓` 切換對話中的上一個、下一個 tool。切換 session 時自動關閉。
+- 對話中的 tool 標籤點擊後，在右側面板顯示該 tool 的名稱、狀態（執行中、完成、失敗）、Input 與 Output，各有複製按鈕；再點一次同一個標籤、按 `Esc` 或 `✕` 關閉；`↑` `↓` 依對話順序切換上一個、下一個 tool 或 thinking（遇到 thinking 時換成 thinking 面板）。切換 session 時自動關閉。
 - 面板記的是 tool 的 `id`，每次從目前的訊息中找最新資料，所以 tool 還在執行時會即時更新，回合結束後內容換成存檔版本也不會中斷。
 - 螢幕寬（超過 900px）時面板與訊息區並排，不遮住訊息；拖曳面板左緣可調整寬度（寬度存在 `localStorage`，並保留側欄與訊息區的最小寬度）。螢幕窄時面板蓋滿整個畫面，以 `✕` 關閉。
 - Output 超過 100000 字元時先只顯示前面一段，可按「顯示全部」。
 
-### 4.2 檔案瀏覽器與編輯器
+### 4.2 thinking 面板
+
+- 對話中的 💭 標籤點擊後，在右側面板顯示該則訊息的 thinking 與狀態（思考中、完成）；開關、`↑` `↓` 切換（跨 tool 與 thinking）與寬度都和 tool 面板相同。
+- 面板記的是訊息本身，串流中的 thinking 會即時出現；捲到底部時會跟著新內容捲動。回合結束時換成存檔版本的同一則訊息。
+
+### 4.3 檔案瀏覽器與編輯器
 
 - 點 agent 列會讓左側邊欄上半只顯示該 agent 與它的 session，下半顯示 workspace 的檔案列表；最上方的 `←` 回到所有 agent 的列表。列表頂端顯示目前目錄（workspace 根為 `/`），`↑` 回上一層。
 - 目錄在前、檔案在後，各有圖示；檔名只顯示一行，太長以省略號截斷。點目錄前的箭頭在原地展開（子項縮排一層），點目錄名稱則把目前目錄換成它。可見的目錄每 2 秒重新列出，所以其他地方新增或刪除的檔案會自動出現。
 - 點文字檔會在右側開編輯器，標頭依序為檔名、同步標示、存檔（`Ctrl+S`）、縮小、關閉。同步標示比較編輯器內容與檔案最新內容：相同顯示 ✓，不同顯示 ↻ 重讀按鈕。每 2 秒檢查檔案版本；檔案被改動時，編輯器沒改過就自動換成最新內容，改過則保留目前內容，只讓標示變成重讀按鈕。
 - 編輯器有自動換行與行號兩個開關（設定存在 `localStorage`）。行號開著時，點行號選取該行（`Ctrl`/`Cmd` 點為加減、`Shift` 點為選到上次點的行），輸入框上方會顯示選取，送出訊息時在開頭加上 `[selected: "絕對路徑" line:100,101]` 一行，成功送出後清除；只有檔案所屬的 agent 就是目前 session 的 agent 時才會附上。
-- 編輯器與 tool 面板共用右側位置與寬度，同時只開一個。
+- 編輯器、tool 面板與 thinking 面板共用右側位置與寬度，同時只開一個。
 - 編輯器標頭的 — 會縮小檔案：關掉編輯器，在主區域右上角留下一顆顯示檔名的泡泡，點泡泡重新開啟。✕ 關閉則不留泡泡。編輯器裡的檔案被另一個檔案或 tool 面板取代時也會變成泡泡。泡泡最多 4 顆，新的在上。
 - 開著的檔案與泡泡依 session 分開記（存在 `localStorage`，session 刪除後一併清掉）：切換 session 時，編輯器換成該 session 上次開著的檔案，沒有就關閉；有未存檔修改時先詢問，使用者不捨棄就留在原本的 session。還沒選 session 時開的檔案，會跟著進入接下來選的 session。
 - 有泡泡時，對話標題列最右邊的 📄 按鈕（附泡泡數量）可隱藏或顯示泡泡。
@@ -118,7 +125,7 @@
 
 前端在 `web/`，建置方式與第三方套件見 `web/README.md`。
 
-每個區塊（側邊欄、檔案列表、agent 設定、對話區、編輯器、tool 面板）是各自獨立的 Lit 元件（`web/src/components/`），彼此不直接呼叫對方的方法，只透過兩種方式溝通：
+每個區塊（側邊欄、檔案列表、agent 設定、對話區、編輯器、tool 面板、thinking 面板）是各自獨立的 Lit 元件（`web/src/components/`），彼此不直接呼叫對方的方法，只透過兩種方式溝通：
 
 - 共用的 store（`web/src/store.ts`）：每個 store 有一個寫入者，其他區塊只讀取或呼叫它的方法；元件以 `StoreController` 在 store 變動時重繪。例如側邊欄改變 `nav`，對話區監看 `nav.key` 來切換 session；編輯器把選取的行號寫進 `attach`，對話區送訊息時取用。
 - 事件（`store.ts` 的 `emit`／`on`）：用於「請求另一個區塊做事」，例如檔案列表發出 `file:open`，由編輯器接手。
@@ -138,7 +145,7 @@ plugins/webui/
 
 ## 7. 瀏覽器測試
 
-`test/` 是一個 Playwright 瀏覽器測試，用真實的 gateway 執行檔＋一個 mock model server＋一個 reverse proxy 跑完整流程（重連、history、中斷還原、session 切換不重複、live 使用者訊息、回合結束不閃爍、刪除 session）。
+`test/` 是一個 Playwright 瀏覽器測試，用真實的 gateway 執行檔＋一個 mock model server＋一個 reverse proxy 跑完整流程（重連、history、中斷還原、session 切換不重複、live 使用者訊息、回合結束不閃爍、刪除 session、thinking 面板與串流、連續 tool 的排列與面板切換）。
 
 ```bash
 cd plugins/webui/test

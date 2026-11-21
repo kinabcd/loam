@@ -1,7 +1,7 @@
 // The details of the tool selected in the conversation.
 import { css, html, LitElement, nothing } from "lit";
 import { customElement } from "lit/decorators.js";
-import { StoreController, tools } from "../store.ts";
+import { details, StoreController, tools } from "../store.ts";
 import { baseStyles, iconBtnStyles, monoFont, sidePanelStyles } from "../styles.ts";
 import "./loam-panel-resizer.ts";
 
@@ -76,7 +76,7 @@ export class LoamToolPanel extends LitElement {
 
   constructor() {
     super();
-    new StoreController(this, [tools]);
+    new StoreController(this, [tools, details]);
   }
 
   override willUpdate() {
@@ -87,6 +87,7 @@ export class LoamToolPanel extends LitElement {
     const info = tools.info;
     if (!info) return nothing;
     const { tool } = info;
+    const here = { kind: "tool", id: tool.id } as const;
     return html`
       <loam-panel-resizer></loam-panel-resizer>
       <div class="inner">
@@ -97,8 +98,8 @@ export class LoamToolPanel extends LitElement {
           </span>
           <span class="tool-status ${info.state}">${info.status}</span>
           <span class="spacer"></span>
-          <button @click=${() => tools.step(-1)} ?disabled=${info.index === 0} title="上一個 tool">↑</button>
-          <button @click=${() => tools.step(1)} ?disabled=${info.index === info.count - 1} title="下一個 tool">↓</button>
+          <button @click=${() => details.step(here, -1)} ?disabled=${!details.neighbor(here, -1)} title="上一個">↑</button>
+          <button @click=${() => details.step(here, 1)} ?disabled=${!details.neighbor(here, 1)} title="下一個">↓</button>
           <button class="close" @click=${() => tools.close()} title="關閉 (Esc)">✕</button>
         </header>
         <div class="tool-body">

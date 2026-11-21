@@ -34,10 +34,10 @@ const results = [];
 function log(...a) { console.log(new Date().toISOString().slice(11, 19), ...a); }
 function sleep(ms) { return new Promise((r) => setTimeout(r, ms)); }
 
-function startMock(delayMs, replyWords, chunkLines, failStatus, toolMode) {
+function startMock(delayMs, replyWords, chunkLines, failStatus, toolMode, thinkingWords) {
   mockProc = spawn('node', [path.join(WORK, 'mock-server.js')], {
     cwd: WORK,
-    env: { ...process.env, DELAY_MS: String(delayMs), REPLY_WORDS: String(replyWords || 0), CHUNK_LINES: String(chunkLines || 0), FAIL_STATUS: String(failStatus || 0), TOOL_MODE: toolMode ? '1' : '0' },
+    env: { ...process.env, DELAY_MS: String(delayMs), REPLY_WORDS: String(replyWords || 0), CHUNK_LINES: String(chunkLines || 0), FAIL_STATUS: String(failStatus || 0), TOOL_MODE: toolMode ? '1' : '0', THINKING_WORDS: String(thinkingWords || 0) },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   mockProc.stdout.on('data', (d) => log('[mock]', d.toString().trim()));
@@ -151,6 +151,40 @@ function seedToolSession(id) {
         ],
       },
       text('assistant', 'all done'),
+    ],
+  };
+  fs.writeFileSync(path.join(dir, page.id + '.json'), JSON.stringify(page));
+  const sess = { id, created_at: now, updated_at: new Date().toISOString(), messages: [], last_page: page.id };
+  fs.writeFileSync(path.join(WORK, '.loam', 'sessions', id + '.json'), JSON.stringify(sess));
+}
+
+// seed a session whose last turn is a chain of text-less steps with thinking
+// and tool calls, then a final answer; earlier turns make it scroll
+function seedChainSession(id) {
+  const dir = path.join(WORK, '.loam', 'sessions', id);
+  fs.mkdirSync(dir, { recursive: true });
+  const now = new Date().toISOString();
+  const call = (tc, name, input) => ({ type: 'tool-call', tool_call_id: tc, tool_name: name, tool_input: input });
+  const result = (tc, name, out) => ({ role: 'tool', content: [{ type: 'tool-result', tool_call_id: tc, tool_name: name, tool_output: out }] });
+  const page = {
+    session_id: id,
+    id: 'page-chain',
+    prev_page_id: '',
+    created_at: now,
+    messages: [
+      ...Array.from({ length: 20 }, (_, i) => [
+        { role: 'user', content: [{ type: 'text', text: 'filler ' + i }] },
+        // long enough to wrap differently when a side panel narrows the page
+        { role: 'assistant', content: [{ type: 'text', text: 'reply ' + i + ' ' + 'words '.repeat(60) }] },
+      ]).flat(),
+      { role: 'user', content: [{ type: 'text', text: 'chain of tools' }] },
+      { role: 'assistant', content: [{ type: 'reasoning', text: 'first plan' }, call('c1', 'exec', { cmd: 'one' })] },
+      result('c1', 'exec', 'out one'),
+      { role: 'assistant', content: [{ type: 'reasoning', text: 'second plan' }, call('c2', 'exec', { cmd: 'two' })] },
+      result('c2', 'exec', 'out two'),
+      { role: 'assistant', content: [call('c3', 'exec', { cmd: 'three' })] },
+      result('c3', 'exec', 'out three'),
+      { role: 'assistant', content: [{ type: 'text', text: 'chain done' }] },
     ],
   };
   fs.writeFileSync(path.join(dir, page.id + '.json'), JSON.stringify(page));
@@ -946,6 +980,106 @@ async function scenario18(page) {
   await check('s18: nothing left waiting', (await page.locator('#conversation .msg.pending').count()) === 0);
 }
 
+// ---- scenario 19: streamed thinking in its panel ----------------------------
+async function scenario19(page) {
+  log('=== scenario 19: thinking panel ===');
+  stopMock();
+  startMock(100, 0, 0, 0, false, 30); // 3s of thinking before the reply
+  await waitHttp(`http://127.0.0.1:${MOCK_PORT}/v1/models`, 5000);
+
+  const id = await createSession();
+  await sendMessage(id, 'warmup scenario 19');
+  if (!(await waitSessionInList(id))) throw new Error('s19: session not in list');
+  await page.goto(WEBUI_PROXY + '/');
+  await page.waitForSelector('.session-row', { timeout: 10000 });
+  if (!(await clickSessionRow(page, 0))) throw new Error('s19: no session row');
+  await waitFor(async () => !(await turnBusy(page)), 15000, 'warmup turn done');
+
+  const chips = () => page.locator('#conversation .tool-tag.thinking');
+  const before = await chips().count();
+  const panel = page.locator('#thinking-panel');
+  const body = () => page.locator('#thinking-panel .body').innerText().catch(() => '');
+  await page.fill('#composer textarea', 'think scenario 19');
+  await page.locator('#composer button.send').click();
+  await waitFor(async () => (await chips().count()) > before, 5000, 'thinking chip shown').catch(() => {});
+  await check('s19: a thinking chip shows while the model thinks', (await chips().count()) > before);
+  await chips().last().click();
+  await check('s19: the chip opens the thinking panel', await panel.isVisible());
+  await check('s19: the panel says it is thinking', (await page.locator('#thinking-panel .status').innerText()) === '思考中…');
+  const early = await body();
+  await sleep(800);
+  const later = await body();
+  await check('s19: thinking streams into the panel', later.length > early.length && later.startsWith(early), `early=${early.length} later=${later.length}`);
+
+  await waitFor(async () => !(await turnBusy(page)), 15000, 'turn done').catch(() => {});
+  await check('s19: the panel stays open after the turn ends', await panel.isVisible());
+  await check('s19: the panel shows the whole thinking', (await body()).trim().endsWith('thought29'), await body());
+  await check('s19: the panel says it is done', (await page.locator('#thinking-panel .status').innerText()) === '完成');
+
+  // recorded thinking comes back with the history
+  await page.keyboard.press('Escape');
+  await check('s19: Esc closes the panel', !(await panel.isVisible()));
+  await page.reload();
+  await page.waitForSelector('.session-row', { timeout: 10000 });
+  if (!(await clickSessionRow(page, 0))) throw new Error('s19: no session row after reload');
+  await waitFor(async () => (await chips().count()) > before, 10000, 'chip after reload').catch(() => {});
+  await chips().last().click();
+  await check('s19: recorded thinking shows after a reload', (await body()).includes('thought0 thought1'), await body());
+  await chips().last().click();
+  await check('s19: clicking the chip again closes the panel', !(await panel.isVisible()));
+}
+
+// ---- scenario 20: a chain of steps in one row, stepped through in order ------
+async function scenario20(page) {
+  log('=== scenario 20: tool chain row and panel stepping ===');
+  const id = 'chain-' + Date.now().toString(36);
+  seedChainSession(id);
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto(WEBUI_PROXY + '/');
+  await page.waitForSelector('.session-row', { timeout: 10000 });
+  if (!(await clickSessionRow(page, 0))) throw new Error('s20: no session row');
+  await page.waitForSelector('#conversation .tool-tag', { timeout: 10000 });
+
+  const tags = page.locator('#conversation .tool-tag');
+  const labels = (await tags.allInnerTexts()).map((t) => t.replace(/\s+/g, ' ').trim());
+  await check('s20: the chain\'s tags in order', JSON.stringify(labels) === JSON.stringify(['💭', '🔧 exec', '💭', '🔧 exec', '🔧 exec']), JSON.stringify(labels));
+  const ys = [];
+  for (let i = 0; i < (await tags.count()); i++) ys.push(Math.round((await tags.nth(i).boundingBox()).y));
+  await check('s20: the chain takes one row', new Set(ys).size === 1, JSON.stringify(ys));
+  await check('s20: the chain is one message', (await page.locator('#conversation .msg.assistant .tools:not([hidden])').count()) === 1);
+
+  const toolPanel = page.locator('#tool-panel');
+  const thinkPanel = page.locator('#thinking-panel');
+  const body = () => page.locator('#thinking-panel .body').innerText().catch(() => '');
+  const toolText = () => page.locator('#tool-panel .inner').innerText().catch(() => '');
+  await tags.nth(0).click();
+  await check('s20: the first thinking opens', (await thinkPanel.isVisible()) && (await body()) === 'first plan', await body());
+  await check('s20: nothing before the first detail', await page.locator('#thinking-panel button[title="上一個"]').isDisabled());
+  await page.locator('#thinking-panel button[title="下一個"]').click();
+  await check('s20: next goes from thinking to its tool', (await toolPanel.isVisible()) && !(await thinkPanel.isVisible()) && (await toolText()).includes('one'), await toolText());
+  await page.locator('#tool-panel button[title="下一個"]').click();
+  await check('s20: next goes from a tool to the next thinking', (await thinkPanel.isVisible()) && (await body()) === 'second plan', await body());
+  await page.locator('#thinking-panel button[title="上一個"]').click();
+  await check('s20: previous goes back to the tool', (await toolPanel.isVisible()) && (await toolText()).includes('out one'), await toolText());
+  await tags.nth(4).click();
+  await check('s20: nothing after the last detail', await page.locator('#tool-panel button[title="下一個"]').isDisabled());
+  await page.keyboard.press('Escape');
+
+  // swapping the panels keeps the conversation where it is
+  const top = () => page.evaluate(() => window.$q('#messages').scrollTop);
+  await tags.nth(0).click();
+  await sleep(200);
+  const before = await top();
+  for (const i of [1, 2, 3]) {
+    await tags.nth(i).click();
+    await sleep(200);
+  }
+  await page.locator('#tool-panel button[title="上一個"]').click();
+  await sleep(200);
+  await check('s20: swapping thinking and tool panels does not scroll the conversation', (await top()) === before, `before=${before} after=${await top()}`);
+  await page.keyboard.press('Escape');
+}
+
 async function scenario5(page) {
   log('=== scenario 5: no duplicate streaming after session switch ===');
   // slow mock so the turn is in flight while we switch sessions
@@ -1147,6 +1281,8 @@ async function scenario4(page) {
     await scenario3(page);
     await scenario17(page);
     await scenario18(page);
+    await scenario19(page);
+    await scenario20(page);
     await scenario5(page);
     await scenario6(page);
     await scenario7(page);

@@ -2,7 +2,7 @@
 // writes it; the others only read it or call its methods. Components re-render
 // on a store's changes through StoreController.
 import type { ReactiveController, ReactiveControllerHost } from "lit";
-import { api, type ViewTool } from "./api.ts";
+import { api, type ViewMessage, type ViewTool } from "./api.ts";
 
 export class Store extends EventTarget {
   protected changed() {
@@ -321,7 +321,7 @@ class AttachStore extends Store {
   }
 }
 
-export type PanelKind = "tool" | "editor";
+export type PanelKind = "tool" | "thinking" | "editor";
 
 export const PANEL_MIN_WIDTH = 280;
 const PANEL_DEFAULT_WIDTH = 440;
@@ -390,8 +390,6 @@ export type ToolState = "error" | "done" | "running";
 
 export interface ToolInfo {
   tool: ViewTool;
-  index: number;
-  count: number;
   state: ToolState;
   status: string;
   output: string;
@@ -441,8 +439,6 @@ class ToolsStore extends Store {
     const truncated = !this.showAll && output.length > OUTPUT_LIMIT;
     return {
       tool,
-      index,
-      count: this.items.length,
       state,
       status: STATUS[state],
       output: truncated ? output.slice(0, OUTPUT_LIMIT) : output,
@@ -469,19 +465,109 @@ class ToolsStore extends Store {
     panel.release("tool");
   }
 
-  // move the selection to the previous (-1) or next (1) tool
-  step(delta: number) {
-    const info = this.info;
-    const next = info && this.items[info.index + delta];
-    if (!next) return;
-    this.showAll = false;
-    this.selectedId = next.id;
-    this.changed();
-  }
-
   showAllOutput() {
     this.showAll = true;
     this.changed();
+  }
+}
+
+export interface ThinkingInfo {
+  message: ViewMessage;
+  running: boolean;
+}
+
+// The thinking panel. The conversation publishes its messages that carry
+// thinking here; the selected one is kept by identity, so streamed thinking
+// shows up as it arrives.
+class ThinkingStore extends Store {
+  items: ViewMessage[] = [];
+  live: ViewMessage[] = []; // messages of the running turn
+  selected: ViewMessage | null = null;
+
+  constructor() {
+    super();
+    panel.subscribe(() => {
+      if (panel.kind !== "thinking" && this.selected) {
+        this.selected = null;
+        this.changed();
+      }
+    });
+  }
+
+  // called by the conversation whenever its messages change; the panel
+  // closes when the selected message is gone
+  setItems(items: ViewMessage[], live: ViewMessage[]) {
+    this.items = items;
+    this.live = live;
+    if (this.selected && !items.includes(this.selected)) {
+      this.close();
+      return;
+    }
+    this.changed();
+  }
+
+  get info(): ThinkingInfo | null {
+    const m = this.selected;
+    if (!m) return null;
+    if (!this.items.includes(m)) return null;
+    // still thinking until the message moves on to its answer or tools
+    const running = this.live.includes(m) && !m.text && !m.tool_calls?.length;
+    return { message: m, running };
+  }
+
+  // selecting the shown message again closes the panel
+  select(m: ViewMessage) {
+    if (this.selected === m) {
+      this.close();
+      return;
+    }
+    if (!panel.request("thinking")) return;
+    this.selected = m;
+    this.changed();
+  }
+
+  // keeps the panel on a message replaced by its recorded copy
+  replace(from: ViewMessage, to: ViewMessage) {
+    if (this.selected === from && to.thinking) this.selected = to;
+  }
+
+  close() {
+    if (!this.selected) return;
+    this.selected = null;
+    this.changed();
+    panel.release("thinking");
+  }
+
+}
+
+// One thing the side panel can show: a tool or a message's thinking.
+export type Detail = { kind: "tool"; id: string } | { kind: "thinking"; message: ViewMessage };
+
+// The tools and thinking of the conversation in order, so the panel's
+// previous and next buttons move across both.
+class DetailsStore extends Store {
+  items: Detail[] = [];
+
+  // called by the conversation whenever its messages change
+  setItems(items: Detail[]) {
+    this.items = items;
+    this.changed();
+  }
+
+  // the detail delta places from the one shown (-1 previous, 1 next)
+  neighbor(from: Detail, delta: number): Detail | null {
+    const i = this.items.findIndex((d) =>
+      d.kind === "tool" ? from.kind === "tool" && d.id === from.id : from.kind === "thinking" && d.message === from.message,
+    );
+    return (i >= 0 && this.items[i + delta]) || null;
+  }
+
+  // shows the detail delta places from the one shown
+  step(from: Detail, delta: number) {
+    const next = this.neighbor(from, delta);
+    if (!next) return;
+    if (next.kind === "tool") tools.select(next.id);
+    else thinking.select(next.message);
   }
 }
 
@@ -495,6 +581,8 @@ export const sessionFiles = new SessionFilesStore();
 export const attach = new AttachStore();
 export const panel = new PanelStore();
 export const tools = new ToolsStore();
+export const thinking = new ThinkingStore();
+export const details = new DetailsStore();
 
 // Requests one region of the page makes of another, so regions do not have
 // to know each other.

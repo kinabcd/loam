@@ -80,7 +80,7 @@ func TestMemoryPluginFlushForksTurn(t *testing.T) {
 	if len(flush.Tools) != 2 || flush.Tools[0].Name != "exec" || flush.Tools[1].Name != "write" {
 		t.Fatalf("expected the turn's tools in order, got %+v", flush.Tools)
 	}
-	if len(flush.Messages) != 3 || flush.Messages[0].Content[0].Text != "remember this" || flush.Messages[1].Content[0].Text != "done" {
+	if len(flush.Messages) != 3 || flush.Messages[0].Content[1].Text != "remember this" || flush.Messages[1].Content[0].Text != "done" {
 		t.Fatalf("expected the turn's history followed by the flush prompt, got %+v", flush.Messages)
 	}
 }

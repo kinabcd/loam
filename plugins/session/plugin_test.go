@@ -88,7 +88,7 @@ func TestSessionPluginPersistsAndReloads(t *testing.T) {
 	if len(got) < 3 {
 		t.Fatalf("expected turn 1's history plus this turn's message to be reloaded from disk, got %d messages: %+v", len(got), got)
 	}
-	if got[0].Role != provider.RoleUser || got[0].Content[0].Text != "hello" {
+	if got[0].Role != provider.RoleUser || got[0].Content[1].Text != "hello" {
 		t.Fatalf("expected reloaded history to start with turn 1's user message, got %+v", got[0])
 	}
 }
@@ -241,7 +241,7 @@ func (m *compactingModel) DoGenerate(ctx context.Context, params provider.Genera
 
 func (m *compactingModel) DoStream(ctx context.Context, params provider.GenerateParams) (*provider.StreamResult, error) {
 	text := m.reply
-	if last := params.Messages[len(params.Messages)-1]; last.Content[0].Text == compactionPrompt {
+	if last := params.Messages[len(params.Messages)-1]; last.Content[len(last.Content)-1].Text == compactionPrompt {
 		m.forks = append(m.forks, params)
 		text = m.summary
 	}
@@ -380,7 +380,7 @@ func TestCompactCommand(t *testing.T) {
 	if len(got) != 5 {
 		t.Fatalf("expected compacted history (4) + this turn's message (1) = 5, got %d: %+v", len(got), got)
 	}
-	if !strings.Contains(got[0].Content[0].Text, "the summary") {
+	if !strings.Contains(got[0].Content[1].Text, "the summary") {
 		t.Fatalf("expected next turn to start from the compacted summary, got %+v", got[0])
 	}
 }

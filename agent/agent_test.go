@@ -566,7 +566,7 @@ func TestProcessInsertedInput(t *testing.T) {
 	// the second call sees: user, assistant tool call, tool result, inserted user
 	sent := model.seenMessages[1]
 	if n := len(sent); n != 4 || sent[2].Role != provider.RoleTool || sent[3].Role != provider.RoleUser ||
-		sent[3].Content[0].Text != "also check this" {
+		sent[3].Content[1].Text != "also check this" {
 		t.Fatalf("second call messages = %+v", sent)
 	}
 	// recorded: assistant tool call, tool result, inserted user, final answer
@@ -635,7 +635,7 @@ func TestForkReusesTurnPrefixWithoutHooks(t *testing.T) {
 	if len(got.Tools) != 1 || got.Tools[0].Name != "noop" {
 		t.Fatalf("expected the turn's tools, got %+v", got.Tools)
 	}
-	if len(got.Messages) != 3 || got.Messages[0].Content[0].Text != "hi" || got.Messages[2].Content[0].Text != "save notes" {
+	if len(got.Messages) != 3 || got.Messages[0].Content[1].Text != "hi" || got.Messages[2].Content[1].Text != "save notes" {
 		t.Fatalf("expected history followed by the prompt, got %+v", got.Messages)
 	}
 	if len(history) != 2 {

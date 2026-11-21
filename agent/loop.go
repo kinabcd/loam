@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"time"
 
 	"github.com/zendev-sh/goai"
 	"github.com/zendev-sh/goai/provider"
@@ -520,7 +521,7 @@ func appendAssistantRoundTrip(
 	content []Part,
 ) Messages {
 	if content != nil {
-		msgs = append(msgs, Message{Role: RoleAssistant, Content: cloneParts(content)})
+		msgs = append(msgs, Message{Role: RoleAssistant, Content: cloneParts(content), Time: time.Now()})
 		return append(msgs, toolMsgs...)
 	}
 	var parts []Part
@@ -544,7 +545,7 @@ func appendAssistantRoundTrip(
 			ProviderOptions: cloneMeta(tc.Metadata),
 		})
 	}
-	msgs = append(msgs, Message{Role: RoleAssistant, Content: parts})
+	msgs = append(msgs, Message{Role: RoleAssistant, Content: parts, Time: time.Now()})
 	return append(msgs, toolMsgs...)
 }
 
@@ -554,10 +555,15 @@ func mergeToolMessages(msgs Messages) Messages {
 	out := make(Messages, 0, len(msgs))
 	for _, m := range msgs {
 		if m.Role == RoleTool && len(out) > 0 && out[len(out)-1].Role == RoleTool {
-			out[len(out)-1].Content = append(out[len(out)-1].Content, m.Content...)
+			last := &out[len(out)-1]
+			last.Content = append(last.Content, m.Content...)
+			if m.Time.After(last.Time) {
+				last.Time = m.Time
+			}
 			continue
 		}
-		out = append(out, Message{Role: m.Role, Content: append([]Part(nil), m.Content...)})
+		m.Content = append([]Part(nil), m.Content...)
+		out = append(out, m)
 	}
 	return out
 }
@@ -593,7 +599,7 @@ func buildResponseMessages(roundTripDelta Messages, lastStepHadTool bool, lastTe
 	if len(parts) == 0 {
 		return roundTripDelta
 	}
-	return append(roundTripDelta, Message{Role: RoleAssistant, Content: parts})
+	return append(roundTripDelta, Message{Role: RoleAssistant, Content: parts, Time: time.Now()})
 }
 
 // assembleTurnResult builds the final *TurnResult from accumulated steps.

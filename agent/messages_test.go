@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"reflect"
 	"testing"
+	"time"
 )
 
 func TestMessageJSONOmitsUnsetFields(t *testing.T) {
@@ -13,6 +14,9 @@ func TestMessageJSONOmitsUnsetFields(t *testing.T) {
 	}
 	msgs.AppendAssistant("", ToolCall{ID: "c1", Name: "echo", Emoji: "📣", Input: json.RawMessage(`{"text":"hi"}`)})
 	msgs.AppendTool(ToolResult{ToolCallID: "c1", ToolName: "echo", Output: "hi"})
+	for i := range msgs {
+		msgs[i].Time = time.Time{}
+	}
 
 	got, err := json.Marshal(msgs)
 	if err != nil {
@@ -54,5 +58,26 @@ func TestMessageJSONReadsLegacyFieldNames(t *testing.T) {
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("legacy decode = %+v\nwant %+v", got, want)
+	}
+}
+
+func TestOnlyUserTimeIsSent(t *testing.T) {
+	var m Messages
+	if err := m.AppendUser("hi"); err != nil {
+		t.Fatal(err)
+	}
+	m[0].Time = time.Date(2026, 11, 21, 14, 3, 0, 0, time.FixedZone("", 8*3600))
+	m.AppendAssistant("hello")
+	m = append(m, Message{Role: RoleUser, Content: []Part{{Type: PartText, Text: "saved before times"}}})
+
+	got := m.toProvider()
+	if len(got[0].Content) != 2 || got[0].Content[0].Text != "[2026-11-21 14:03 Sat +08:00]" || got[0].Content[1].Text != "hi" {
+		t.Fatalf("expected the user message prefixed with its time, got %+v", got[0].Content)
+	}
+	if m[1].Time.IsZero() || len(got[1].Content) != 1 {
+		t.Fatalf("expected the assistant message to record its time without showing it, got %+v", got[1].Content)
+	}
+	if len(got[2].Content) != 1 {
+		t.Fatalf("expected a message without time to be sent as is, got %+v", got[2].Content)
 	}
 }

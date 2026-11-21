@@ -3,6 +3,7 @@ package agent
 import (
 	"encoding/json"
 	"strings"
+	"time"
 
 	"github.com/zendev-sh/goai/provider"
 )
@@ -30,6 +31,15 @@ const (
 type Message struct {
 	Role    Role   `json:"role"`
 	Content []Part `json:"content,omitempty"`
+	// Time is when the message was created. Only a user message's time is
+	// shown to the model.
+	Time time.Time `json:"time,omitzero"`
+}
+
+// timePrefix renders t in the zone it was recorded in, so a saved message
+// always reads the same to the model.
+func timePrefix(t time.Time) string {
+	return t.Format("[2006-01-02 15:04 Mon -07:00]")
 }
 
 // Part is a single content element within a message. Type determines which
@@ -133,9 +143,12 @@ type Messages []Message
 func (m Messages) toProvider() []provider.Message {
 	out := make([]provider.Message, len(m))
 	for i, msg := range m {
-		parts := make([]provider.Part, len(msg.Content))
-		for j, p := range msg.Content {
-			parts[j] = p.toProvider()
+		parts := make([]provider.Part, 0, len(msg.Content)+1)
+		if msg.Role == RoleUser && !msg.Time.IsZero() {
+			parts = append(parts, provider.Part{Type: provider.PartType(PartText), Text: timePrefix(msg.Time)})
+		}
+		for _, p := range msg.Content {
+			parts = append(parts, p.toProvider())
 		}
 		out[i] = provider.Message{Role: provider.Role(msg.Role), Content: parts}
 	}
@@ -157,7 +170,7 @@ func (m *Messages) AppendUser(text string, attachments ...Attachment) error {
 		}
 		parts = append(parts, part)
 	}
-	*m = append(*m, Message{Role: RoleUser, Content: parts})
+	*m = append(*m, Message{Role: RoleUser, Content: parts, Time: time.Now()})
 	return nil
 }
 
@@ -191,7 +204,7 @@ func (m *Messages) appendAssistant(reason, text string, toolCalls []ToolCall) {
 			ProviderOptions: cloneMeta(tc.Metadata),
 		})
 	}
-	*m = append(*m, Message{Role: RoleAssistant, Content: parts})
+	*m = append(*m, Message{Role: RoleAssistant, Content: parts, Time: time.Now()})
 }
 
 // AppendTool appends one tool-result message per ToolResult.
@@ -199,6 +212,7 @@ func (m *Messages) AppendTool(results ...ToolResult) {
 	for _, r := range results {
 		*m = append(*m, Message{
 			Role: RoleTool,
+			Time: time.Now(),
 			Content: []Part{{
 				Type:       PartToolResult,
 				ToolCallID: r.ToolCallID,

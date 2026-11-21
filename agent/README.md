@@ -158,6 +158,7 @@ type Messages []Message // 對話歷史（含 tool_use/tool_result）
 type Message struct {
     Role    Role   // system／user／assistant／tool
     Content []Part
+    Time    time.Time // 訊息建立的時間
 }
 
 type Part struct {
@@ -179,6 +180,9 @@ type Part struct {
 
 
 - `AppendUser(text, attachments...)`：把使用者輸入與附件組成一則訊息併入歷史。
+- `AppendUser`、`AppendAssistant`、`AppendTool` 與 tool loop 產生的訊息都會記下建立時間（系統時區）。
+
+送給模型時，只有 user 訊息的時間會出現，以 `[2026-11-21 14:03 Sat +08:00]` 的形式放在內容前面，讓模型知道現在時間與訊息間隔；時間以記錄時的時區呈現，重送歷史時內容不變。助手和工具訊息的時間只存在歷史中，不會送給模型。
 - `LastUserText()`：回傳最近一則使用者訊息的文字；沒有時回傳空字串。
 - `LastText()`：回傳最後一則訊息的文字；歷史為空或該訊息沒有文字時回傳空字串。
 

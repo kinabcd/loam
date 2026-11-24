@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -44,9 +46,20 @@ func (ac GatewayAgentConfig) ResolvedLoamPath() string {
 	return filepath.Join(ac.Workspace, ".loam")
 }
 
+// LoadConfig reads the config file at path, creating an empty one when it
+// does not exist.
 func LoadConfig(path string) (*GatewayConfig, error) {
 	data, err := os.ReadFile(path)
-	if err != nil {
+	if errors.Is(err, fs.ErrNotExist) {
+		data = []byte("{}\n")
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			return nil, fmt.Errorf("gateway: creating config %s: %w", path, err)
+		}
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			return nil, fmt.Errorf("gateway: creating config %s: %w", path, err)
+		}
+		slog.Info("gateway: created empty config", "path", path)
+	} else if err != nil {
 		return nil, fmt.Errorf("gateway: reading config %s: %w", path, err)
 	}
 	var cfg GatewayConfig

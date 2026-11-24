@@ -393,3 +393,20 @@ func TestSetAndRemoveProvider(t *testing.T) {
 		t.Fatalf("reload: %v %+v", err, reloaded)
 	}
 }
+
+func TestLoadConfigCreatesMissingFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "sub", "gateway.json")
+	cfg, err := LoadConfig(path)
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("Validate: %v", err)
+	}
+	if len(cfg.Agents) != 0 || len(cfg.Providers) != 0 || len(cfg.Channels) != 0 {
+		t.Fatalf("expected empty config, got %+v", cfg)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("config file not created: %v", err)
+	}
+}

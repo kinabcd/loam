@@ -22,6 +22,7 @@ var tasks map[string]Task = map[string]Task{
 	"build": {[]string{"generate"}, sequences(
 		build("linux", "amd64", sourcePath),
 		build("linux", "arm64", sourcePath),
+		build("windows", "amd64", sourcePath),
 	)},
 	"buildcurrent": {[]string{"generate"}, build("", "", sourcePath)},
 	"update": {[]string{}, sequences(

@@ -2,9 +2,10 @@
 // the composer and the scrolling that follows them.
 import { css, html, LitElement, nothing, type PropertyValues } from "lit";
 import { customElement, query, state } from "lit/decorators.js";
+import { keyed } from "lit/directives/keyed.js";
 import { live } from "lit/directives/live.js";
 import { unsafeHTML } from "lit/directives/unsafe-html.js";
-import { api, ApiError, type SessionEvent, type Turn, type ViewMessage, type ViewTool } from "../api.ts";
+import { api, ApiError, type SessionEvent, type Turn, type ViewImage, type ViewMessage, type ViewTool } from "../api.ts";
 import { renderMarkdown } from "../markdown.ts";
 import { stream } from "../sse.ts";
 import { agentNames, attach, conn, details, drawer, nav, sessionFiles, StoreController, thinking, tools, type Detail } from "../store.ts";
@@ -56,6 +57,41 @@ function blocksOf(messages: ViewMessage[]): Block[] {
     else blocks.push({ head: m, rest: [] });
   }
   return blocks;
+}
+
+// a file picked to send with the next message
+interface PickedFile {
+  file: File;
+  preview: string; // object URL
+}
+
+function releasePicked(files: PickedFile[]) {
+  for (const f of files) URL.revokeObjectURL(f.preview);
+}
+
+// uploaded files the server attaches to the message as images
+const IMAGE_EXT = /\.(jpe?g|png|gif|webp)$/i;
+
+// uploads the picked files; the message starts with a note of each one, and
+// the images are also attached
+async function uploadPicked(agent: string, files: PickedFile[]): Promise<{ prefix: string; images: string[] }> {
+  const paths = await Promise.all(files.map((f) => api.uploadMedia(agent, f.file)));
+  return {
+    prefix: paths.map((p) => `[uploaded: ${JSON.stringify(p)}]\n`).join(""),
+    images: paths.filter((p) => IMAGE_EXT.test(p)),
+  };
+}
+
+// opens an image at full size in a new tab; a data URI is opened as a blob,
+// since browsers do not navigate to data URIs
+function openImage(e: MouseEvent) {
+  const src = (e.currentTarget as HTMLAnchorElement).href;
+  if (!src.startsWith("data:")) return;
+  e.preventDefault();
+  const [head, b64] = src.split(",", 2);
+  const type = head.slice(5).split(";")[0];
+  const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+  window.open(URL.createObjectURL(new Blob([bytes], { type })), "_blank", "noopener");
 }
 
 // devices whose main input is a touch screen
@@ -121,6 +157,7 @@ export class LoamChat extends LitElement {
         border-color: var(--accent);
       }
       #messages {
+        container-type: inline-size;
         flex: 1;
         overflow-y: auto;
         padding: 16px 20px;
@@ -252,6 +289,85 @@ export class LoamChat extends LitElement {
         border: none;
         border-top: 1px solid var(--border);
       }
+      .images {
+        display: flex;
+        flex-direction: column;
+        align-items: inherit;
+        gap: 6px;
+      }
+      /* at most 480px and two thirds of the conversation's width; small
+         images keep their size */
+      .images img {
+        display: block;
+        max-width: min(480px, calc(100cqw * 2 / 3));
+        height: auto;
+        border-radius: 10px;
+        cursor: zoom-in;
+      }
+      /* an image not loaded yet keeps a placeholder's room, so images far
+         from the view are not all in it and loaded at once */
+      .images img:not(.loaded) {
+        width: min(240px, calc(100cqw * 2 / 3));
+        aspect-ratio: 4 / 3;
+        background: var(--border);
+      }
+      a.file-tag:hover {
+        border-color: var(--muted);
+      }
+      .file-tag {
+        color: inherit;
+        text-decoration: none;
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        background: var(--bg3);
+        border: 1px solid var(--border);
+        border-radius: 999px;
+        padding: 3px 10px;
+        font-size: 12px;
+      }
+      .picked {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        margin: 0 12px 8px;
+      }
+      .picked-item {
+        position: relative;
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        max-width: 220px;
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        padding: 4px 26px 4px 4px;
+        font-size: 12px;
+        background: var(--bg2);
+      }
+      .picked-item img {
+        width: 40px;
+        height: 40px;
+        object-fit: cover;
+        border-radius: 4px;
+      }
+      .picked-item .name {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .picked-item button {
+        position: absolute;
+        top: 2px;
+        right: 4px;
+        background: none;
+        border: none;
+        color: var(--muted);
+        cursor: pointer;
+        padding: 0;
+      }
+      .picked-item button:hover {
+        color: var(--text);
+      }
       .tools {
         display: flex;
         flex-wrap: wrap;
@@ -368,6 +484,16 @@ export class LoamChat extends LitElement {
       #composer .btn {
         margin-top: 0;
       }
+      #composer .btn.attach {
+        background: var(--bg3);
+        color: var(--text);
+        padding: 8px 10px;
+        line-height: 0;
+      }
+      #composer .btn.attach svg {
+        width: 18px;
+        height: 18px;
+      }
       /* narrow screens: iOS zooms the page on focusing smaller text */
       @media (max-width: 700px) {
         #messages {
@@ -401,8 +527,15 @@ export class LoamChat extends LitElement {
   @query("#composer textarea")
   accessor inputEl!: HTMLTextAreaElement;
 
+  @query("#file-input")
+  accessor fileInput!: HTMLInputElement;
+
   @state()
   accessor input = "";
+
+  // files to send with the next message
+  @state()
+  accessor picked: PickedFile[] = [];
 
   @state()
   accessor sending = false;
@@ -436,6 +569,8 @@ export class LoamChat extends LitElement {
   // older pages load only once the opening scroll to the bottom has settled,
   // and a load result is dropped when the history was replaced meanwhile
   #historyReady = false;
+  // picked files are being uploaded; nothing else is sent meanwhile
+  #uploading = false;
   #historyGen = 0;
 
   #navKey = "";
@@ -509,6 +644,8 @@ export class LoamChat extends LitElement {
     this.#turn = null;
     this.#messages = [];
     this.input = "";
+    releasePicked(this.picked);
+    this.picked = [];
     this.pending = [];
     this.#hasMore = false;
     this.#oldestPage = null;
@@ -619,42 +756,100 @@ export class LoamChat extends LitElement {
     this.#observers = [mo, ro];
   }
 
-  async #send() {
+  // takes the typed text and picked files out of the composer for sending;
+  // restore puts them back when sending fails
+  #take() {
     const typed = this.input.trim();
-    if (!typed || this.sending || !nav.agent || !nav.session) return;
-    const prefix = attach.prefixFor(nav.agent);
+    const picked = this.picked;
+    if ((!typed && !picked.length) || this.#uploading || !nav.agent || !nav.session) return null;
+    const agent = nav.agent;
+    const session = nav.session;
+    const key = nav.key;
+    const selected = attach.prefixFor(agent);
     this.input = "";
+    this.picked = [];
+    return {
+      agent,
+      session,
+      picked,
+      // uploads the files once, however often it is called
+      prepare: async () => {
+        this.#uploading = true;
+        try {
+          const up = await uploadPicked(agent, picked);
+          return { text: up.prefix + selected + typed, images: up.images };
+        } finally {
+          this.#uploading = false;
+        }
+      },
+      // the message went out
+      done: () => {
+        if (selected) attach.clear();
+        releasePicked(picked);
+      },
+      restore: () => {
+        if (nav.key !== key) return releasePicked(picked);
+        this.input = typed;
+        this.picked = [...picked, ...this.picked];
+      },
+    };
+  }
+
+  async #send(taken = this.#take()) {
+    if (!taken) return;
+    if (this.sending) return taken.restore();
     this.sending = true;
     this.answering = true;
     this.#turn = null;
     this.#changed();
     // the user message shows up with the turn the server starts for it
     try {
-      await api.sendMessage(nav.agent, nav.session, prefix + typed);
-      if (prefix) attach.clear();
+      const msg = await taken.prepare();
+      await api.sendMessage(taken.agent, taken.session, msg.text, msg.images);
+      taken.done();
     } catch {
       this.sending = false;
       this.answering = false;
-      this.input = typed;
+      taken.restore();
     }
   }
 
-  // sends the typed text into the running turn, after the current step's
-  // tool results; a turn that just ended gets it as a new message instead
+  #onFilesPicked(e: Event) {
+    const el = e.target as HTMLInputElement;
+    const files = [...(el.files || [])];
+    // picking the same file again must fire change again
+    el.value = "";
+    this.picked = [...this.picked, ...files.map((file) => ({ file, preview: URL.createObjectURL(file) }))];
+  }
+
+  #unpick(i: number) {
+    releasePicked([this.picked[i]]);
+    this.picked = this.picked.filter((_, j) => j !== i);
+  }
+
+  // sends the typed text and picked files into the running turn, after the
+  // current step's tool results; a turn that just ended gets them as a new
+  // message instead
   async #insert() {
-    const typed = this.input.trim();
-    if (!typed || !nav.agent || !nav.session) return;
     if (!this.sending) return this.#send();
-    const prefix = attach.prefixFor(nav.agent);
-    const text = prefix + typed;
-    this.input = "";
+    const taken = this.#take();
+    if (!taken) return;
+    let msg: { text: string; images: string[] };
     try {
-      await api.insertInput(nav.agent, nav.session, text);
-      this.pending = [...this.pending, text];
-      if (prefix) attach.clear();
+      msg = await taken.prepare();
+    } catch {
+      return taken.restore();
+    }
+    try {
+      await api.insertInput(taken.agent, taken.session, msg.text, msg.images);
+      this.pending = [...this.pending, msg.text];
+      taken.done();
     } catch (e) {
-      this.input = typed;
-      if (e instanceof ApiError && e.status === 409 && !this.sending) this.#send();
+      if (e instanceof ApiError && e.status === 409 && !this.sending) {
+        this.#send({ ...taken, prepare: async () => msg });
+      } else {
+        taken.restore();
+      }
     }
   }
 
@@ -733,6 +928,8 @@ export class LoamChat extends LitElement {
         if (!m) break;
         if (p.thinking) m.thinking = (m.thinking || "") + p.thinking;
         if (p.text) m.text = (m.text || "") + p.text;
+        if (p.images) m.images = p.images;
+        if (p.files) m.files = p.files;
         if (p.role === "user" && p.text) {
           const i = this.pending.indexOf(p.text);
           if (i >= 0) this.pending = this.pending.filter((_, j) => j !== i);
@@ -755,6 +952,7 @@ export class LoamChat extends LitElement {
         if (t) {
           t.output = p.output;
           t.is_error = p.is_error;
+          t.shown = p.shown;
         }
         this.#changed();
         this.#afterRender(() => this.#scrollToBottom(false));
@@ -841,12 +1039,59 @@ export class LoamChat extends LitElement {
     return html`
       <div class="msg ${m.role}">
         ${m.thinking && m.text ? this.#thinkingTag(m) : nothing}
+        ${m.images?.length ? html`<div class="images">${m.images.map((img) => this.#image(img))}</div>` : nothing}
+        ${m.files?.length
+          ? html`<div class="tools">
+              ${m.files.map((f) => html`<span class="file-tag">📄 ${f.filename || f.media_type || "檔案"}</span>`)}
+            </div>`
+          : nothing}
         <div class="bubble" ?hidden=${!m.text}>${unsafeHTML(markdownOf(m))}</div>
         <div class="tools" ?hidden=${!tags.length}>${tags}</div>
+        ${this.#shown([m, ...b.rest])}
         ${showTime && last.time
           ? html`<time class="msg-time" title=${fullTime(last.time)}>${shortTime(last.time)}</time>`
           : nothing}
       </div>
+    `;
+  }
+
+  // an image in the conversation; clicking it opens it at full size
+  #image(img: ViewImage) {
+    const src = img.path && nav.agent ? api.mediaURL(nav.agent, img.path) : img.url;
+    if (!src) return nothing;
+    // a new element for each image, so one marked loaded is not reused
+    return keyed(src, html`<a href=${src} target="_blank" rel="noopener" title="在新分頁開啟原圖" @click=${openImage}
+      ><img src=${src} alt="" loading="lazy" decoding="async" @load=${this.#imageLoaded} @error=${this.#imageLoaded}
+    /></a>`);
+  }
+
+  #imageLoaded = (e: Event) => {
+    (e.target as HTMLElement).classList.add("loaded");
+    // the image now takes its real height
+    if (this.#stick) this.#scrollToBottom(false);
+  };
+
+  // the files the messages' show_to_user calls showed: images are displayed,
+  // other files can be downloaded
+  #shown(ms: ViewMessage[]) {
+    const agent = nav.agent;
+    const files = ms.flatMap((s) => (s.tool_calls || []).flatMap((t) => (t.shown ? [t.shown] : [])));
+    if (!files.length || !agent) return nothing;
+    const images = files.filter((f) => f.image);
+    const others = files.filter((f) => !f.image);
+    return html`
+      ${images.length
+        ? html`<div class="images">${images.map((f) => this.#image({ path: f.path }))}</div>`
+        : nothing}
+      ${others.length
+        ? html`<div class="tools">
+            ${others.map(
+              (f) => html`<a class="file-tag" href=${api.mediaURL(agent, f.path)} download title=${f.path}
+                >📄 ${f.path.split("/").pop()!.replace(/^\d{8}-\d{6}-/, "")}</a
+              >`,
+            )}
+          </div>`
+        : nothing}
     `;
   }
 
@@ -891,7 +1136,26 @@ export class LoamChat extends LitElement {
         <span class="sel-text" title=${attach.label}>${attach.label}</span>
         <button title="取消選取" @click=${() => attach.clear()}>✕</button>
       </div>
+      <div class="picked" ?hidden=${!this.picked.length}>
+        ${this.picked.map(
+          (f, i) => html`
+            <div class="picked-item" title=${f.file.name}>
+              ${f.file.type.startsWith("image/") ? html`<img src=${f.preview} alt="" />` : html`<span>📄</span>`}
+              <span class="name">${f.file.name}</span>
+              <button title="移除" @click=${() => this.#unpick(i)}>✕</button>
+            </div>
+          `,
+        )}
+      </div>
       <div id="composer">
+        <input id="file-input" type="file" multiple hidden @change=${this.#onFilesPicked} />
+        <button class="btn attach" title="附加檔案" @click=${() => this.fileInput.click()}>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path
+              d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"
+            />
+          </svg>
+        </button>
         <textarea
           rows="1"
           placeholder=${TOUCH.matches

@@ -132,12 +132,15 @@ func turnEvent(ts *turnState) sseEvent {
 }
 
 // startTurn begins the in-progress turn of sessionID with the user's message.
-func (h *hub) startTurn(sessionID, turnID, user string, base turnBase) {
+func (h *hub) startTurn(sessionID, turnID string, user viewMessage, base turnBase) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if user.Time.IsZero() {
+		user.Time = time.Now()
+	}
 	ts := &turnState{
 		ID:       turnID,
-		Messages: []viewMessage{{Role: "user", Text: user, Time: time.Now()}},
+		Messages: []viewMessage{user},
 		base:     base,
 		steps:    make(map[int]int),
 	}
@@ -177,17 +180,20 @@ func (h *hub) appendTurnThinking(sessionID string, step int, thinking string) {
 }
 
 // addTurnUser adds a user message inserted into the turn.
-func (h *hub) addTurnUser(sessionID, text string) {
+func (h *hub) addTurnUser(sessionID string, user viewMessage) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	ts := h.turns[sessionID]
 	if ts == nil {
 		return
 	}
-	now := time.Now()
-	ts.Messages = append(ts.Messages, viewMessage{Role: "user", Text: text, Time: now})
+	if user.Time.IsZero() {
+		user.Time = time.Now()
+	}
+	ts.Messages = append(ts.Messages, user)
 	h.publishLocked(sessionID, sessionEvent("delta", map[string]any{
-		"turn": ts.ID, "index": len(ts.Messages) - 1, "role": "user", "text": text, "time": now,
+		"turn": ts.ID, "index": len(ts.Messages) - 1, "role": "user", "text": user.Text,
+		"images": user.Images, "files": user.Files, "time": user.Time,
 	}))
 }
 
@@ -222,8 +228,9 @@ func (h *hub) finishTurnTool(sessionID, id, output string, isError bool) {
 			}
 			t.Output = output
 			t.IsError = isError
+			t.Shown = shownFile(t.Name, output, isError)
 			h.publishLocked(sessionID, sessionEvent("tool-result", map[string]any{
-				"turn": ts.ID, "index": i, "id": id, "output": output, "is_error": isError,
+				"turn": ts.ID, "index": i, "id": id, "output": output, "is_error": isError, "shown": t.Shown,
 			}))
 			return
 		}

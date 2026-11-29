@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"encoding/json"
 	"image"
 	"image/png"
 	"os"
@@ -136,5 +137,53 @@ func TestAttachmentToPartAudio(t *testing.T) {
 	}
 	if !strings.HasPrefix(part.URL, "data:audio/mpeg;base64,") {
 		t.Fatalf("unexpected data URI: %s", part.URL)
+	}
+}
+
+func TestFilePartStoredByPath(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "a.png")
+	writeTestImage(t, path)
+
+	var msgs Messages
+	if err := msgs.AppendUser("look", Attachment{Path: path, Kind: attachmentKindImage}); err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(msgs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "base64") {
+		t.Fatalf("stored the data URI: %s", data)
+	}
+	var loaded Messages
+	if err := json.Unmarshal(data, &loaded); err != nil {
+		t.Fatal(err)
+	}
+	if loaded[0].Content[1].URL != "" {
+		t.Fatal("URL survived storage")
+	}
+
+	got := loaded.loadFiles()
+	if p := got[0].Content[1]; p.Type != PartImage || p.Path != path || !strings.HasPrefix(p.URL, "data:image/png;base64,") {
+		t.Fatalf("loaded part = %+v", p)
+	}
+	if loaded[0].Content[1].URL != "" {
+		t.Fatal("loadFiles changed its input")
+	}
+
+	os.Remove(path)
+	if p := loaded.loadFiles()[0].Content[1]; p.Type != PartText || !strings.Contains(p.Text, path) {
+		t.Fatalf("missing file part = %+v", p)
+	}
+}
+
+func TestMediaToAttachmentsAcceptsPaths(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "a.png")
+	writeTestImage(t, path)
+	atts := MediaToAttachments([]string{path, "data:image/png;base64,AAAA", filepath.Join(dir, "missing.png"), "data:bad"})
+	if len(atts) != 2 || atts[0].Path != path || atts[1].DataURI == "" {
+		t.Fatalf("attachments = %+v", atts)
 	}
 }

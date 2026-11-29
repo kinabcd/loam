@@ -543,17 +543,19 @@ func TestProcessInsertedInput(t *testing.T) {
 		{toolCalls: []ToolCall{{ID: "call_1", Name: "echo", Input: json.RawMessage(`{"text":"hi"}`)}}, finish: provider.FinishToolCalls},
 		{text: "done", finish: provider.FinishStop},
 	}}
-	pending := []string{"also check this"}
+	pending := []UserInput{{Text: "also check this"}}
 	a := newTestAgent(t, model)
-	a.InsertedInput = func() []string {
+	a.InsertedInput = func() []UserInput {
 		out := pending
 		pending = nil
 		return out
 	}
 	var inserted []string
 	a.Plugins = Plugins{{
-		Tools:           func() []Tool { return []Tool{echoTool()} },
-		HookInsertInput: func(_ Context, step int, text string) { inserted = append(inserted, strconv.Itoa(step)+":"+text) },
+		Tools: func() []Tool { return []Tool{echoTool()} },
+		HookInsertInput: func(_ Context, step int, msg Message) {
+			inserted = append(inserted, strconv.Itoa(step)+":"+msg.Content[0].Text)
+		},
 	}}
 
 	result, err := a.Process(context.Background(), "hello")

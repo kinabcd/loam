@@ -167,6 +167,7 @@ type Part struct {
     URL             string
     MediaType       string
     Filename        string
+    Path            string // image／file 讀自的檔案
     ToolCallID      string
     ToolName        string
     ToolEmoji       string // tool 的顯示圖示，只在 tool-call 上
@@ -177,6 +178,8 @@ type Part struct {
 ```
 
 `Part` 除了 `Type` 以外的欄位都是可選的，存成 JSON 時沒有值的欄位不會寫出，例如文字訊息只有 `{"type":"text","text":"..."}`。
+
+從檔案讀進來的附件（`Attachment.Path` 有值，例如 `@檔案` 或以路徑傳入的 media）會記下 `Path`，存成 JSON 時不寫 `URL`（data URI）。`Process` 在 `HookBuildMessages` 之後依 `Path` 重新讀檔補回 `URL`，所以這些檔案要留著；讀不到的附件會換成 `[attachment unavailable: <路徑>]` 文字。
 
 
 - `AppendUser(text, attachments...)`：把使用者輸入與附件組成一則訊息併入歷史。
@@ -349,6 +352,7 @@ agent plugin 各自是 `plugins/` 下的獨立套件，皆提供 `NewPlugin(...)
 | `exec` | `plugins/exec/` | `exec`（shell 執行，預設 5 分鐘 timeout，輸出純文字並截斷） |
 | `fs` | `plugins/fs/` | `read`／`write`／`edit` 檔案工具 |
 | `session` | `plugins/session/` | session 持久化：載入／存檔、compaction、Session Summary |
+| `show` | `plugins/show/` | `show_to_user`（把檔案給使用者看）；只有 gateway 掛上 |
 
 `session` 的 plugin 由 `*Store` 建立：`store.NewPlugin(sessionID)`。壓縮由 agent 的 `HighContextUsage` 訊號驅動（context token 數達到 `ContextWindow - 2*MaxOutputTokens`），不需要 `triggerSize`。
 

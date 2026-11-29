@@ -2,11 +2,16 @@ package webui
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"image"
+	"image/png"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -266,7 +271,7 @@ func TestHubPublishDropsConnWhenFull(t *testing.T) {
 func TestHubTurnLifecycleEvents(t *testing.T) {
 	h := newHub()
 	ch := subscribeTest(h, "session:s1")
-	h.startTurn("s1", "t1", "hello", turnBase{})
+	h.startTurn("s1", "t1", viewMessage{Role: "user", Text: "hello"}, turnBase{})
 	d := eventData(t, <-ch)
 	turn := d["turn"].(*turnState)
 	if d["type"] != "turn" || turn.ID != "t1" || len(turn.Messages) != 1 || turn.Messages[0].Role != "user" || turn.Messages[0].Text != "hello" {
@@ -315,10 +320,10 @@ func TestHubTurnLifecycleEvents(t *testing.T) {
 func TestHubTurnInsertedUser(t *testing.T) {
 	h := newHub()
 	ch := subscribeTest(h, "session:s1")
-	h.startTurn("s1", "t1", "hello", turnBase{})
+	h.startTurn("s1", "t1", viewMessage{Role: "user", Text: "hello"}, turnBase{})
 	<-ch
 	h.appendTurnText("s1", 1, "a")
-	h.addTurnUser("s1", "more")
+	h.addTurnUser("s1", viewMessage{Role: "user", Text: "more"})
 	h.appendTurnText("s1", 2, "b")
 	<-ch
 	if d := eventData(t, <-ch); d["type"] != "delta" || d["index"] != 2 || d["role"] != "user" || d["text"] != "more" {
@@ -332,7 +337,7 @@ func TestHubTurnInsertedUser(t *testing.T) {
 func TestHubSendTurnSnapshot(t *testing.T) {
 	h := newHub()
 	c := h.subscribeConn("c1")
-	h.startTurn("s1", "t1", "hello", turnBase{})
+	h.startTurn("s1", "t1", viewMessage{Role: "user", Text: "hello"}, turnBase{})
 	h.appendTurnText("s1", 1, "world")
 	h.addTurnTool("s1", 1, viewTool{ID: "tc1", Name: "bash"})
 	h.finishTurnTool("s1", "tc1", "ok", true)
@@ -365,7 +370,7 @@ func TestHubSendTurnWithoutTurnIsNull(t *testing.T) {
 	if d := eventData(t, <-c.events); d["type"] != "turn" || d["turn"] != nil {
 		t.Fatalf("got %+v, want turn event with null turn", d)
 	}
-	h.startTurn("s1", "t1", "hi", turnBase{})
+	h.startTurn("s1", "t1", viewMessage{Role: "user", Text: "hi"}, turnBase{})
 	h.finishTurn("s1", nil)
 	h.sendTurn(c, "s1")
 	for ev := range c.events {
@@ -400,7 +405,7 @@ func TestHubSendIfGen(t *testing.T) {
 		t.Fatal("sendIfGen refused with an unchanged generation")
 	}
 	<-c.events
-	h.startTurn("s1", "t1", "hi", turnBase{})
+	h.startTurn("s1", "t1", viewMessage{Role: "user", Text: "hi"}, turnBase{})
 	if h.sendIfGen(c, "s1", gen, ev) {
 		t.Fatal("sendIfGen sent although a turn started")
 	}
@@ -561,7 +566,7 @@ func TestHandleStreamListenValidation(t *testing.T) {
 func TestAgentsView(t *testing.T) {
 	s, ga := newTestServer(t)
 	seedPages(t, ga, "sess-1", 1)
-	s.hub.startTurn(sessionKey("test-agent", "sess-1"), "t1", "hi", turnBase{})
+	s.hub.startTurn(sessionKey("test-agent", "sess-1"), "t1", viewMessage{Role: "user", Text: "hi"}, turnBase{})
 	out := s.agentsView()
 	if len(out) != 1 {
 		t.Fatalf("got %d agents, want 1", len(out))
@@ -773,6 +778,13 @@ func TestHandleSendMessage(t *testing.T) {
 		t.Fatalf("empty content: got %d, want 400", res.Code)
 	}
 
+	// Images must have been uploaded.
+	res = httptest.NewRecorder()
+	s.handler().ServeHTTP(res, httptest.NewRequest(http.MethodPost, "/api/agents/test-agent/sessions/sess-1/messages", strings.NewReader(`{"images":["/etc/a.png"]}`)))
+	if res.Code != http.StatusBadRequest {
+		t.Fatalf("image outside media: got %d, want 400", res.Code)
+	}
+
 	// A valid message dispatches asynchronously and creates the session file.
 	res = httptest.NewRecorder()
 	s.handler().ServeHTTP(res, httptest.NewRequest(http.MethodPost, "/api/agents/test-agent/sessions/sess-1/messages", strings.NewReader(`{"content":"hi"}`)))
@@ -783,6 +795,106 @@ func TestHandleSendMessage(t *testing.T) {
 		_, err := os.Stat(filepath.Join(ga.LoamPath, "sessions", "sess-1.json"))
 		return err == nil
 	})
+}
+
+func TestHandleUpload(t *testing.T) {
+	s, ga := newTestServer(t)
+	upload := func(name string, body []byte) (int, string) {
+		res := httptest.NewRecorder()
+		s.handler().ServeHTTP(res, httptest.NewRequest(http.MethodPost, "/api/agents/test-agent/media?name="+url.QueryEscape(name), bytes.NewReader(body)))
+		var out struct{ Path string }
+		json.Unmarshal(res.Body.Bytes(), &out)
+		return res.Code, out.Path
+	}
+	var png bytes.Buffer
+	if err := pngEncode(&png); err != nil {
+		t.Fatal(err)
+	}
+
+	code, p1 := upload("../x.png", png.Bytes())
+	if code != http.StatusCreated {
+		t.Fatalf("upload: got %d", code)
+	}
+	dir, _ := filepath.Abs(filepath.Join(ga.LoamPath, "media"))
+	if filepath.Dir(p1) != dir || !strings.HasSuffix(p1, "-x.png") {
+		t.Fatalf("path = %s, want x.png in %s", p1, dir)
+	}
+	if _, p2 := upload("x.png", png.Bytes()); p2 == p1 {
+		t.Fatalf("second upload reused %s", p1)
+	}
+	_, txt := upload("notes.txt", []byte("hello"))
+
+	send := func(body any) int {
+		b, _ := json.Marshal(body)
+		res := httptest.NewRecorder()
+		s.handler().ServeHTTP(res, httptest.NewRequest(http.MethodPost, "/api/agents/test-agent/sessions/sess-1/insert", bytes.NewReader(b)))
+		return res.Code
+	}
+	if code := send(map[string]any{"images": []string{txt}}); code != http.StatusBadRequest {
+		t.Fatalf("non-image as image: got %d, want 400", code)
+	}
+	// a valid image passes validation and only fails for lack of a turn
+	if code := send(map[string]any{"images": []string{p1}}); code != http.StatusConflict {
+		t.Fatalf("image insert: got %d, want 409", code)
+	}
+}
+
+func TestHandleMedia(t *testing.T) {
+	s, ga := newTestServer(t)
+	dir := filepath.Join(ga.LoamPath, "media")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dir, _ = filepath.Abs(dir)
+	os.WriteFile(filepath.Join(dir, "a.png"), []byte("img"), 0o644)
+	os.WriteFile(filepath.Join(dir, "page.html"), []byte("<script></script>"), 0o644)
+	outside := filepath.Join(ga.LoamPath, "secret.txt")
+	os.WriteFile(outside, []byte("secret"), 0o644)
+	os.Symlink(outside, filepath.Join(dir, "link.txt"))
+
+	get := func(p string) *httptest.ResponseRecorder {
+		res := httptest.NewRecorder()
+		s.handler().ServeHTTP(res, httptest.NewRequest(http.MethodGet, "/api/agents/test-agent/media?path="+url.QueryEscape(p), nil))
+		return res
+	}
+	if res := get(filepath.Join(dir, "a.png")); res.Code != http.StatusOK || res.Body.String() != "img" || res.Header().Get("Content-Disposition") != "" {
+		t.Fatalf("image: %d %q %v", res.Code, res.Body.String(), res.Header())
+	}
+	if res := get(filepath.Join(dir, "page.html")); res.Code != http.StatusOK || !strings.HasPrefix(res.Header().Get("Content-Disposition"), "attachment") {
+		t.Fatalf("non-image must download: %d %v", res.Code, res.Header())
+	}
+	for _, p := range []string{outside, filepath.Join(dir, "..", "secret.txt"), "a.png", dir} {
+		if res := get(p); res.Code != http.StatusBadRequest {
+			t.Fatalf("%s: got %d, want 400", p, res.Code)
+		}
+	}
+	if res := get(filepath.Join(dir, "link.txt")); res.Code == http.StatusOK {
+		t.Fatalf("symlink out of media was served: %q", res.Body.String())
+	}
+}
+
+func TestRenderMessagesShownFile(t *testing.T) {
+	msgs := agent.Messages{
+		{Role: agent.RoleAssistant, Content: []agent.Part{
+			{Type: agent.PartToolCall, ToolCallID: "tc1", ToolName: "show_to_user"},
+			{Type: agent.PartToolCall, ToolCallID: "tc2", ToolName: "show_to_user"},
+		}},
+		{Role: agent.RoleTool, Content: []agent.Part{
+			{Type: agent.PartToolResult, ToolCallID: "tc1", ToolOutput: "shown to the user: /m/a.png"},
+			{Type: agent.PartToolResult, ToolCallID: "tc2", ToolOutput: "error: missing"},
+		}},
+	}
+	tools := renderMessages(msgs)[0].ToolCalls
+	if sh := tools[0].Shown; sh == nil || sh.Path != "/m/a.png" || !sh.Image {
+		t.Fatalf("shown = %+v", sh)
+	}
+	if tools[1].Shown != nil {
+		t.Fatalf("failed call shown %+v", tools[1].Shown)
+	}
+}
+
+func pngEncode(w io.Writer) error {
+	return png.Encode(w, image.NewRGBA(image.Rect(0, 0, 2, 2)))
 }
 
 func TestHandleCancelTurn(t *testing.T) {
@@ -912,7 +1024,7 @@ func TestSendHistoryExcludesRunningTurn(t *testing.T) {
 
 	// a turn started when the history ended at the first page: the running
 	// turn's persisted messages (here the second page) are left out
-	s.hub.startTurn(key, "t1", "hi", turnBase{Page: ids[0], Count: 1})
+	s.hub.startTurn(key, "t1", viewMessage{Role: "user", Text: "hi"}, turnBase{Page: ids[0], Count: 1})
 	s.sendHistory(c, key)
 	if d := eventData(t, recvEvent(t, c.events, "turn")); d["turn"] == nil {
 		t.Fatal("turn = nil, want the running turn")
@@ -1002,6 +1114,27 @@ func TestRenderMessagesFoldsToolResults(t *testing.T) {
 	}
 	if out[1].Text != "" {
 		t.Fatalf("tool-call message should have no text, got %q", out[1].Text)
+	}
+}
+
+func TestRenderMessagesKeepsAttachments(t *testing.T) {
+	msgs := agent.Messages{
+		{Role: agent.RoleUser, Content: []agent.Part{
+			{Type: agent.PartText, Text: "look"},
+			{Type: agent.PartImage, URL: "data:image/png;base64,AAAA"},
+			{Type: agent.PartImage, URL: "data:image/png;base64,CCCC", Path: "/m/b.png"},
+			{Type: agent.PartFile, MediaType: "application/pdf", URL: "data:application/pdf;base64,BBBB"},
+		}},
+	}
+	out := renderMessages(msgs)
+	if len(out) != 1 || out[0].Text != "look" {
+		t.Fatalf("got %+v", out)
+	}
+	if len(out[0].Images) != 2 || out[0].Images[0].URL != "data:image/png;base64,AAAA" || out[0].Images[1].Path != "/m/b.png" {
+		t.Fatalf("got images %v", out[0].Images)
+	}
+	if len(out[0].Files) != 1 || out[0].Files[0].MediaType != "application/pdf" {
+		t.Fatalf("got files %+v", out[0].Files)
 	}
 }
 
@@ -1131,7 +1264,7 @@ func TestHandleDeleteSession(t *testing.T) {
 	}
 	base := "/api/agents/" + ga.Name + "/sessions/"
 
-	s.hub.startTurn(sessionKey("test-agent", "sess-1"), "t1", "hi", turnBase{})
+	s.hub.startTurn(sessionKey("test-agent", "sess-1"), "t1", viewMessage{Role: "user", Text: "hi"}, turnBase{})
 	if code := del(base + "sess-1"); code != http.StatusConflict {
 		t.Fatalf("working session: status %d, want 409", code)
 	}

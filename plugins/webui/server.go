@@ -66,6 +66,8 @@ func (s *server) handler() http.Handler {
 	mux.HandleFunc("POST /api/agents/{agent}/sessions/{id}/insert", s.handleInsertInput)
 	mux.HandleFunc("PUT /api/agents/{agent}/sessions/{id}/summary", s.handleSetSummary)
 	mux.HandleFunc("DELETE /api/agents/{agent}/sessions/{id}", s.handleDeleteSession)
+	mux.HandleFunc("POST /api/agents/{agent}/media", s.handleUpload)
+	mux.HandleFunc("GET /api/agents/{agent}/media", s.handleMedia)
 	mux.HandleFunc("GET /api/agents/{agent}/files", s.handleListFiles)
 	mux.HandleFunc("GET /api/agents/{agent}/file", s.handleReadFile)
 	mux.HandleFunc("GET /api/agents/{agent}/file/version", s.handleFileVersion)
@@ -240,25 +242,43 @@ type historyPage struct {
 	Messages  []viewMessage `json:"messages"`
 }
 
-// viewMessage is a rendered message: text plus, for assistant messages, the
-// model's thinking and the tool calls made in that message.
+// viewMessage is a rendered message: text plus, for user messages, the
+// attachments, and for assistant messages, the model's thinking and the tool
+// calls made in that message.
 type viewMessage struct {
-	Role      string     `json:"role"`
-	Text      string     `json:"text,omitempty"`
-	Thinking  string     `json:"thinking,omitempty"`
-	ToolCalls []viewTool `json:"tool_calls,omitempty"`
-	Time      time.Time  `json:"time,omitzero"`
+	Role      string      `json:"role"`
+	Text      string      `json:"text,omitempty"`
+	Images    []viewImage `json:"images,omitempty"`
+	Files     []viewFile  `json:"files,omitempty"`
+	Thinking  string      `json:"thinking,omitempty"`
+	ToolCalls []viewTool  `json:"tool_calls,omitempty"`
+	Time      time.Time   `json:"time,omitzero"`
+}
+
+// viewImage is an image attached to a user message: the file it was read
+// from (in the media directory for uploads), or else its data URI.
+type viewImage struct {
+	Path string `json:"path,omitempty"`
+	URL  string `json:"url,omitempty"`
+}
+
+// viewFile is a non-image attachment of a user message; its content is not
+// sent to the browser.
+type viewFile struct {
+	MediaType string `json:"media_type,omitempty"`
+	Filename  string `json:"filename,omitempty"`
 }
 
 // viewTool is one tool execution: the tag (emoji + name) plus the expandable
 // input/output.
 type viewTool struct {
-	ID      string `json:"id"`
-	Name    string `json:"name"`
-	Emoji   string `json:"emoji,omitempty"`
-	Input   string `json:"input,omitempty"`
-	Output  string `json:"output,omitempty"`
-	IsError bool   `json:"is_error"`
+	ID      string     `json:"id"`
+	Name    string     `json:"name"`
+	Emoji   string     `json:"emoji,omitempty"`
+	Input   string     `json:"input,omitempty"`
+	Output  string     `json:"output,omitempty"`
+	IsError bool       `json:"is_error"`
+	Shown   *viewShown `json:"shown,omitempty"`
 }
 
 // handleHistory returns a window of the session's pages, oldest-first, with
@@ -399,7 +419,7 @@ func renderMessages(messages agent.Messages) []viewMessage {
 	for _, m := range messages {
 		switch m.Role {
 		case agent.RoleUser:
-			out = append(out, viewMessage{Role: "user", Text: partText(m.Content), Time: m.Time})
+			out = append(out, userView(m))
 		case agent.RoleAssistant:
 			var texts, thinking []string
 			var tools []viewTool
@@ -447,10 +467,29 @@ func renderMessages(messages agent.Messages) []viewMessage {
 				if strings.HasPrefix(part.ToolOutput, "error: ") {
 					tool.IsError = true
 				}
+				tool.Shown = shownFile(tool.Name, tool.Output, tool.IsError)
 			}
 		}
 	}
 	return out
+}
+
+// userView renders a user message: its text and attachments.
+func userView(m agent.Message) viewMessage {
+	v := viewMessage{Role: "user", Text: partText(m.Content), Time: m.Time}
+	for _, p := range m.Content {
+		switch p.Type {
+		case agent.PartImage:
+			if p.Path != "" {
+				v.Images = append(v.Images, viewImage{Path: p.Path})
+			} else {
+				v.Images = append(v.Images, viewImage{URL: p.URL})
+			}
+		case agent.PartFile:
+			v.Files = append(v.Files, viewFile{MediaType: p.MediaType, Filename: p.Filename})
+		}
+	}
+	return v
 }
 
 // partText joins the text parts of a message.
@@ -568,6 +607,30 @@ func (s *server) handleCancelTurn(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// readUserInput reads a message body {content, images}, where images are
+// paths of uploaded images to attach. It writes the error response itself
+// when the body is invalid.
+func readUserInput(w http.ResponseWriter, r *http.Request, ga *gateway.Agent) (agent.UserInput, bool) {
+	var body struct {
+		Content string   `json:"content"`
+		Images  []string `json:"images"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid body: "+err.Error())
+		return agent.UserInput{}, false
+	}
+	if strings.TrimSpace(body.Content) == "" && len(body.Images) == 0 {
+		writeError(w, http.StatusBadRequest, "content is required")
+		return agent.UserInput{}, false
+	}
+	atts, err := imageAttachments(ga, body.Images)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return agent.UserInput{}, false
+	}
+	return agent.UserInput{Text: body.Content, Attachments: atts}, true
+}
+
 // handleInsertInput sends a message into the session's running turn; 409
 // when none is running.
 func (s *server) handleInsertInput(w http.ResponseWriter, r *http.Request) {
@@ -577,14 +640,11 @@ func (s *server) handleInsertInput(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "agent not found: "+agentID)
 		return
 	}
-	var body struct {
-		Content string `json:"content"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || strings.TrimSpace(body.Content) == "" {
-		writeError(w, http.StatusBadRequest, "content is required")
+	in, ok := readUserInput(w, r, ga)
+	if !ok {
 		return
 	}
-	if !ga.InsertInput(r.PathValue("id"), body.Content) {
+	if !ga.InsertInput(r.PathValue("id"), in) {
 		writeError(w, http.StatusConflict, "no turn is running")
 		return
 	}
@@ -602,21 +662,19 @@ func (s *server) handleSendMessage(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "agent not found: "+agentID)
 		return
 	}
-	var body struct {
-		Content string `json:"content"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid body: "+err.Error())
+	in, ok := readUserInput(w, r, ga)
+	if !ok {
 		return
 	}
-	if strings.TrimSpace(body.Content) == "" {
-		writeError(w, http.StatusBadRequest, "content is required")
-		return
+	media := make([]string, len(in.Attachments))
+	for i, a := range in.Attachments {
+		media[i] = a.Path
 	}
 	go ga.Dispatch(context.Background(), gateway.InboundMessage{
 		ChannelName: "",
 		Target:      sessionID,
-		Content:     body.Content,
+		Content:     in.Text,
+		Media:       media,
 	})
 	// the user message reaches the browsers via the stream plugin's
 	// HookBeforeChat, which covers messages from every channel

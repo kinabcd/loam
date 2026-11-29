@@ -41,8 +41,8 @@ type loopHooks struct {
 
 	// insertedInput, when set, returns the user messages to append after a
 	// step's tool results; onInsertInput is told about each of them.
-	insertedInput func() []string
-	onInsertInput func(step int, text string)
+	insertedInput func() []UserInput
+	onInsertInput func(step int, msg Message)
 
 	// onAfterStep runs after each step's round-trip is appended to the
 	// history, including the final no-tool step. contextTokens is the step's
@@ -213,13 +213,13 @@ func insertInput(msgs Messages, step int, hooks loopHooks) Messages {
 	if hooks.insertedInput == nil {
 		return msgs
 	}
-	for _, text := range hooks.insertedInput() {
-		if err := msgs.AppendUser(text); err != nil {
+	for _, in := range hooks.insertedInput() {
+		if err := msgs.AppendUser(in.Text, in.Attachments...); err != nil {
 			slog.Warn("agent: failed to insert user input", "error", err)
 			continue
 		}
 		if hooks.onInsertInput != nil {
-			hooks.onInsertInput(step, text)
+			hooks.onInsertInput(step, msgs[len(msgs)-1])
 		}
 	}
 	return msgs

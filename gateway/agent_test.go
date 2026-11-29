@@ -326,7 +326,7 @@ func TestInsertInputAfterLastStepBecomesNextMessage(t *testing.T) {
 	model := &replyModel{replies: []string{"first", "second"}, started: make(chan struct{}), release: make(chan struct{})}
 	ga.Model = model
 
-	if ga.InsertInput("s1", "too early") {
+	if ga.InsertInput("s1", agent.UserInput{Text: "too early"}) {
 		t.Fatal("InsertInput with no turn running = true")
 	}
 	done := make(chan struct{})
@@ -335,7 +335,7 @@ func TestInsertInputAfterLastStepBecomesNextMessage(t *testing.T) {
 		close(done)
 	}()
 	<-model.started
-	if !ga.InsertInput("s1", "later") {
+	if !ga.InsertInput("s1", agent.UserInput{Text: "later"}) {
 		t.Fatal("InsertInput with a turn running = false")
 	}
 	close(model.release)
@@ -344,7 +344,7 @@ func TestInsertInputAfterLastStepBecomesNextMessage(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("Dispatch did not return")
 	}
-	if ga.InsertInput("s1", "after") {
+	if ga.InsertInput("s1", agent.UserInput{Text: "after"}) {
 		t.Fatal("InsertInput after the turns ended = true")
 	}
 

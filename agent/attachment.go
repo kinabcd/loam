@@ -18,6 +18,12 @@ type Attachment struct {
 	Kind      string // "image" or "file", maps to PartImage / PartFile
 }
 
+// UserInput is a user message before it is built: its text and attachments.
+type UserInput struct {
+	Text        string
+	Attachments []Attachment
+}
+
 const (
 	attachmentKindImage = "image"
 	attachmentKindFile  = "file"
@@ -74,7 +80,7 @@ func (a Attachment) toPart() (Part, error) {
 
 	switch a.Kind {
 	case attachmentKindImage:
-		return Part{Type: PartImage, URL: dataURI}, nil
+		return Part{Type: PartImage, URL: dataURI, Path: a.Path}, nil
 	default:
 		var filename string
 		if a.Path != "" {
@@ -85,6 +91,7 @@ func (a Attachment) toPart() (Part, error) {
 			MediaType: a.MediaType,
 			Filename:  filename,
 			URL:       dataURI,
+			Path:      a.Path,
 		}, nil
 	}
 }
@@ -103,12 +110,21 @@ func MediaToAttachment(media string) (Attachment, bool) {
 	return Attachment{DataURI: media, MediaType: mediaType, Kind: kind}, true
 }
 
-// MediaToAttachments skips entries that aren't well-formed data URIs
-// rather than failing the whole message over them.
+// MediaToAttachments converts media entries, each a data: URI or a local
+// file path. An attachment from a path is stored by that path (see
+// Part.Path). Entries that cannot be used are skipped rather than failing
+// the whole message over them.
 func MediaToAttachments(media []string) []Attachment {
 	var out []Attachment
 	for _, m := range media {
-		if att, ok := MediaToAttachment(m); ok {
+		if !strings.HasPrefix(m, "data:") {
+			att, err := ParseAttachment(m)
+			if err != nil {
+				slog.Warn("agent: skipping media file", "error", err)
+				continue
+			}
+			out = append(out, att)
+		} else if att, ok := MediaToAttachment(m); ok {
 			out = append(out, att)
 		} else {
 			slog.Warn("agent: skipping malformed media entry")

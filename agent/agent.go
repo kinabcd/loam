@@ -37,7 +37,7 @@ type Agent struct {
 
 	// InsertedInput, when set, returns the user messages to insert into the
 	// running turn; see AgentConfig.InsertedInput.
-	InsertedInput func() []string
+	InsertedInput func() []UserInput
 }
 
 // AgentConfig is the input to New. All fields are already resolved by the
@@ -54,7 +54,7 @@ type AgentConfig struct {
 	// InsertedInput returns the user messages sent while the turn runs. It
 	// is called once a step's tool results are in, and what it returns is
 	// appended after them and goes out with the next step.
-	InsertedInput func() []string
+	InsertedInput func() []UserInput
 }
 
 // New assembles an Agent from cfg, applying defaults for MaxSteps and
@@ -102,7 +102,7 @@ func (a *Agent) Process(parentCtx context.Context, userInput string, attachments
 	// Whatever history matters (e.g. from disk) has to come in through a
 	// plugin's HookBuildMessages; SessionPlugin is the one that does that.
 	var messages Messages
-	messages = a.Plugins.BuildMessages(ctx, messages)
+	messages = a.Plugins.BuildMessages(ctx, messages).loadFiles()
 
 	if err := messages.AppendUser(userInput, attachments...); err != nil {
 		return nil, err
@@ -147,8 +147,8 @@ func (a *Agent) Process(parentCtx context.Context, userInput string, attachments
 				a.Plugins.BeforeToolCall(ctx, step, tool, toolCall)
 			},
 			insertedInput: a.InsertedInput,
-			onInsertInput: func(step int, text string) {
-				a.Plugins.InsertInput(ctx, step, text)
+			onInsertInput: func(step int, msg Message) {
+				a.Plugins.InsertInput(ctx, step, msg)
 			},
 			onAfterToolCall: func(step int, result ToolResult) {
 				slog.Debug("finished tool", "tool", result.ToolName, "step", step, "output", truncateRunes(result.Output, 100))

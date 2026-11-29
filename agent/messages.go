@@ -2,6 +2,8 @@ package agent
 
 import (
 	"encoding/json"
+	"log/slog"
+	"slices"
 	"strings"
 	"time"
 
@@ -54,6 +56,10 @@ type Part struct {
 	URL       string `json:"url,omitempty"`
 	MediaType string `json:"media_type,omitempty"`
 	Filename  string `json:"filename,omitempty"`
+	// Path is the file a PartImage or PartFile was read from. Such a part is
+	// stored without its URL, which is read again from the file when the
+	// history is loaded, so the file must stay.
+	Path string `json:"path,omitempty"`
 
 	// ToolCallID and ToolName identify the call of a PartToolCall and the
 	// call a PartToolResult answers.
@@ -68,6 +74,15 @@ type Part struct {
 	// ProviderOptions carries provider-specific data that must be sent back
 	// unchanged (e.g. a reasoning signature).
 	ProviderOptions map[string]any `json:"provider_options,omitempty"`
+}
+
+// MarshalJSON leaves out the URL of a part read from a file.
+func (p Part) MarshalJSON() ([]byte, error) {
+	type plain Part
+	if p.Path != "" {
+		p.URL = ""
+	}
+	return json.Marshal(plain(p))
 }
 
 // UnmarshalJSON also accepts the field names used by histories saved before
@@ -139,6 +154,41 @@ func partsFromProvider(parts []provider.Part) []Part {
 
 // Messages is a conversation's message history.
 type Messages []Message
+
+// loadFiles returns the messages with the URL of every part read from a file
+// filled in again. A part whose file cannot be read becomes a text part
+// saying so.
+func (m Messages) loadFiles() Messages {
+	out := slices.Clone(m)
+	for i := range out {
+		if !slices.ContainsFunc(out[i].Content, Part.needsLoad) {
+			continue
+		}
+		out[i].Content = slices.Clone(out[i].Content)
+		for j, p := range out[i].Content {
+			if !p.needsLoad() {
+				continue
+			}
+			kind := attachmentKindFile
+			if p.Type == PartImage {
+				kind = attachmentKindImage
+			}
+			part, err := Attachment{Path: p.Path, MediaType: p.MediaType, Kind: kind}.toPart()
+			if err != nil {
+				slog.Warn("agent: failed to load attachment", "path", p.Path, "error", err)
+				part = Part{Type: PartText, Text: "[attachment unavailable: " + p.Path + "]"}
+			}
+			out[i].Content[j] = part
+		}
+	}
+	return out
+}
+
+// needsLoad reports whether the part was stored without the file it was
+// read from.
+func (p Part) needsLoad() bool {
+	return p.URL == "" && p.Path != "" && (p.Type == PartImage || p.Type == PartFile)
+}
 
 func (m Messages) toProvider() []provider.Message {
 	out := make([]provider.Message, len(m))

@@ -136,7 +136,7 @@ func (p *Plugin) newStreamPlugin(ga *gateway.Agent) *agent.Plugin {
 		// the turn was triggered from another channel, not the web UI.
 		HookBeforeChat: func(ctx agent.Context, req *agent.TurnRequest) {
 			id := sessionID(ctx)
-			p.hub.startTurn(sessionKey(ga.ID, id), req.ID, req.Text(), turnBaseOf(ga, id))
+			p.hub.startTurn(sessionKey(ga.ID, id), req.ID, userView(req.RequestMessage), turnBaseOf(ga, id))
 			p.notifySessions()
 		},
 		HookStepDelta: func(ctx agent.Context, step int, thinking string, text string) {
@@ -158,8 +158,8 @@ func (p *Plugin) newStreamPlugin(ga *gateway.Agent) *agent.Plugin {
 		HookAfterToolCall: func(ctx agent.Context, step int, result agent.ToolResult) {
 			p.hub.finishTurnTool(key(ctx), result.ToolCallID, result.Output, result.IsError)
 		},
-		HookInsertInput: func(ctx agent.Context, step int, text string) {
-			p.hub.addTurnUser(key(ctx), text)
+		HookInsertInput: func(ctx agent.Context, step int, msg agent.Message) {
+			p.hub.addTurnUser(key(ctx), userView(msg))
 		},
 		// answer signals the model has finished responding; the browser
 		// stops the typing indicator here.

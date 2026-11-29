@@ -2,7 +2,7 @@
 
 `plugins/webui` 是一個 `gateway.Plugin`，在 `:7381` 提供一個 Web UI：內嵌的前端（Lit＋TypeScript，見 `web/README.md`）＋ REST API ＋ SSE 通知。
 
-畫面分左右兩欄：左邊是 Agent 與 Session 的列表（一行 Agent 跟著多行屬於該 Agent 的 Session）；右邊依選取顯示 Agent 設定（按 agent 列的 ⚙ 進入；名稱、model 選單、max steps、workspace、LoamPath 可修改並儲存回 `gateway.json`，context window 顯示所選 model 的值）或該 Session 的對話紀錄（可發送新訊息、回合進行中可按 ⤵（或 Enter）插入訊息、按 ■ 中斷、stream 輸出、tool 執行紀錄以標籤顯示，點擊後在右側面板顯示輸入參數與輸出）。
+畫面分左右兩欄：左邊是 Agent 與 Session 的列表（一行 Agent 跟著多行屬於該 Agent 的 Session）；右邊依選取顯示 Agent 設定（按 agent 列的 ⚙ 進入；名稱、model 選單、max steps、workspace、LoamPath 可修改並儲存回 `gateway.json`，context window 顯示所選 model 的值）或該 Session 的對話紀錄（可發送新訊息、以輸入框左邊的迴紋針按鈕附加檔案（送出時上傳到 `<LoamPath>/media/`，訊息前面加上 `[uploaded: "<路徑>"]`，圖片另外附在訊息中並在對話中顯示）、agent 以 `show_to_user` 給使用者看的檔案顯示在該則訊息下（圖片直接顯示，其他檔案可下載）、對話中的圖片寬度最多 480px 與對話區的 2/3，點擊後在新分頁開啟原圖、回合進行中可按 ⤵（或 Enter）插入訊息、按 ■ 中斷、stream 輸出、tool 執行紀錄以標籤顯示，點擊後在右側面板顯示輸入參數與輸出）。
 
 左邊欄最下方有一排圖示按鈕（瀏覽檔案列表時不顯示），把右邊換成設定頁：
 
@@ -38,9 +38,11 @@
 | `POST` | `/api/agents/{agent}/sessions` | 建立新 session，回傳 `{id}` |
 | `PUT` | `/api/agents/{agent}/sessions/{id}/summary` | 修改 session 摘要 `{summary}`，回 204；空字串表示讓下一輪的訊息成為新摘要 |
 | `DELETE` | `/api/agents/{agent}/sessions/{id}` | 刪除 session（歷史、頁面、摘要）；回 204，該 session 正在工作時回 409 |
-| `POST` | `/api/agents/{agent}/sessions/{id}/messages` | 發送訊息 `{content}`，走 gateway 內部訊息路徑（空 ChannelName、Target=session ID），立即回 202，結果經 SSE 流回 |
-| `POST` | `/api/agents/{agent}/sessions/{id}/insert` | 把訊息 `{content}` 插入該 session 執行中的回合（`Agent.InsertInput`），回 202；沒有回合在執行時回 409 |
+| `POST` | `/api/agents/{agent}/sessions/{id}/messages` | 發送訊息 `{content, images}`（`images` 是以 media API 上傳的圖片路徑，附在訊息中，可省略；有圖片時 `content` 可為空；路徑不在 media 目錄或不是圖片回 400），走 gateway 內部訊息路徑（空 ChannelName、Target=session ID），立即回 202，結果經 SSE 流回 |
+| `POST` | `/api/agents/{agent}/sessions/{id}/insert` | 把訊息 `{content, images}`（同 messages）插入該 session 執行中的回合（`Agent.InsertInput`），回 202；沒有回合在執行時回 409 |
 | `POST` | `/api/agents/{agent}/sessions/{id}/cancel` | 中斷該 session 執行中的回合（`Agent.CancelTurn`），回 204；沒有回合在執行時回 409 |
+| `POST` | `/api/agents/{agent}/media?name=` | 把 request body 存成 `<LoamPath>/media/` 下的新檔（檔名為時間加上 `name`，重複時加編號），回 201 與 `{path}`（絕對路徑）；超過 50MB 回 413 |
+| `GET` | `/api/agents/{agent}/media?path=` | 讀 `<LoamPath>/media/` 中的檔案，`path` 為絕對路徑；不在 media 目錄中回 400（symlink 也不能指到目錄外）。圖片直接回傳，其他檔案一律以下載（`Content-Disposition: attachment`）回傳 |
 | `GET` | `/api/agents/{agent}/files?path=` | 列出 workspace 內的目錄（目錄在前，依名稱排序），`path` 為相對於 workspace 的路徑，空表示根目錄 |
 | `GET` | `/api/agents/{agent}/file?path=` | 讀文字檔，回 `{content, version, abs}`；二進位檔回 415，超過 2MB 回 413 |
 | `GET` | `/api/agents/{agent}/file/version?path=` | 只回檔案目前的 `{version}`（修改時間與大小），給前端偵測檔案是否被改動 |
@@ -72,10 +74,10 @@
 | type | 欄位 | 說明 |
 |---|---|---|
 | `history` | `{pages, has_more}` | 最近的 pages（step 數上限同 history API），訂閱後 server 主動送一次。有回合進行中時是「該回合開始時」的歷史，不含進行中的回合；更早的 pages 以 history API 的 `before` 取得 |
-| `turn` | `{turn}` | 目前進行中的回合 `{id, messages, answered}`，沒有則為 `null`。`messages` 依序含該回合至今的所有訊息（user 與 assistant 可交錯，`{role, text, thinking, tool_calls, time}`），訂閱時與回合開始時送出 |
-| `delta` | `{turn, index, role, text, thinking, time}` | 第 `index` 則訊息的文字或 thinking 增量（一次只帶其中一個）；`role` 為 `assistant`（streaming 輸出）或 `user`。`index` 等於目前訊息數時表示新訊息，`time` 為該訊息的時間 |
-| `tool-call` | `{turn, index, tool, time}` | 第 `index` 則 assistant 訊息開始執行 tool，`tool` 為 `{id, name, emoji, input, output, is_error}`，`time` 同 `delta` |
-| `tool-result` | `{turn, index, id, output, is_error}` | tool 執行完成 |
+| `turn` | `{turn}` | 目前進行中的回合 `{id, messages, answered}`，沒有則為 `null`。`messages` 依序含該回合至今的所有訊息（user 與 assistant 可交錯，`{role, text, images, files, thinking, tool_calls, time}`；user 訊息的 `images` 是圖片 `{path}`（讀自的檔案，上傳的圖片以 media API 讀取）或沒有檔案時的 `{url}`（data URI），`files` 是其他附件的 `{media_type, filename}`），訂閱時與回合開始時送出 |
+| `delta` | `{turn, index, role, text, thinking, images, files, time}` | 第 `index` 則訊息的文字或 thinking 增量（一次只帶其中一個）；`role` 為 `assistant`（streaming 輸出）或 `user`（插入的訊息，一次帶完整的文字與附件）。`index` 等於目前訊息數時表示新訊息，`time` 為該訊息的時間 |
+| `tool-call` | `{turn, index, tool, time}` | 第 `index` 則 assistant 訊息開始執行 tool，`tool` 為 `{id, name, emoji, input, output, is_error, shown}`（`shown` 是成功的 `show_to_user` 給使用者看的檔案 `{path, image}`），`time` 同 `delta` |
+| `tool-result` | `{turn, index, id, output, is_error, shown}` | tool 執行完成；`shown` 同 `tool-call` 的 `tool.shown` |
 | `answer` | `{turn}` | 模型已回答完（前端停止輸入中指示） |
 | `turn-done` | `{turn, messages}` | 回合結束。`messages` 是該回合存檔的內容（user 訊息加上模型的所有往返），以與 history API 相同的 `renderMessages` 渲染；前端直接併入 history，不需重拉 |
 

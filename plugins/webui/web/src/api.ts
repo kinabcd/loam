@@ -21,11 +21,33 @@ export interface ViewTool {
   input?: string;
   output?: string;
   is_error: boolean;
+  shown?: ShownFile; // the file a show_to_user call showed
+}
+
+// a file the agent showed to the user, kept in the agent's media directory
+export interface ShownFile {
+  path: string;
+  image: boolean;
+}
+
+// an image attached to a user message: the file it was read from, or else
+// its data URI
+export interface ViewImage {
+  path?: string;
+  url?: string;
+}
+
+// a non-image attachment of a user message
+export interface ViewFile {
+  media_type?: string;
+  filename?: string;
 }
 
 export interface ViewMessage {
   role: string; // "user" or "assistant"
   text?: string;
+  images?: ViewImage[];
+  files?: ViewFile[];
   thinking?: string;
   tool_calls?: ViewTool[];
   time?: string; // RFC 3339; absent for messages saved before it was recorded
@@ -142,9 +164,27 @@ export type SessionEvent =
   | ({ type: "history" } & History)
   | { type: "turn"; turn: Turn | null }
   // carries either text or thinking
-  | { type: "delta"; turn: string; index: number; role: string; text?: string; thinking?: string; time: string }
+  | {
+      type: "delta";
+      turn: string;
+      index: number;
+      role: string;
+      text?: string;
+      thinking?: string;
+      images?: ViewImage[];
+      files?: ViewFile[];
+      time: string;
+    }
   | { type: "tool-call"; turn: string; index: number; tool: ViewTool; time: string }
-  | { type: "tool-result"; turn: string; index: number; id: string; output: string; is_error: boolean }
+  | {
+      type: "tool-result";
+      turn: string;
+      index: number;
+      id: string;
+      output: string;
+      is_error: boolean;
+      shown?: ShownFile;
+    }
   | { type: "answer"; turn: string }
   | { type: "turn-done"; turn: string; messages: ViewMessage[] };
 
@@ -223,13 +263,22 @@ export const api = {
   deleteSession: (agent: string, id: string) =>
     request<void>(sessionURL(agent, id), { method: "DELETE" }),
 
-  sendMessage: (agent: string, id: string, content: string) =>
-    request<void>(sessionURL(agent, id) + "/messages", jsonBody("POST", { content })),
+  // images are paths returned by uploadMedia, attached to the message
+  sendMessage: (agent: string, id: string, content: string, images: string[] = []) =>
+    request<void>(sessionURL(agent, id) + "/messages", jsonBody("POST", { content, images })),
+
+  // the URL of a file in the agent's media directory
+  mediaURL: (agent: string, path: string) => agentURL(agent) + "/media?path=" + enc(path),
+
+  // saves the file in the agent's media directory and returns its absolute path
+  uploadMedia: async (agent: string, file: File) =>
+    (await request<{ path: string }>(agentURL(agent) + "/media?name=" + enc(file.name), { method: "POST", body: file }))
+      .path,
 
   cancelTurn: (agent: string, id: string) => request<void>(sessionURL(agent, id) + "/cancel", { method: "POST" }),
 
-  insertInput: (agent: string, id: string, content: string) =>
-    request<void>(sessionURL(agent, id) + "/insert", jsonBody("POST", { content })),
+  insertInput: (agent: string, id: string, content: string, images: string[] = []) =>
+    request<void>(sessionURL(agent, id) + "/insert", jsonBody("POST", { content, images })),
 
   history: (agent: string, id: string, before: string) =>
     request<History>(sessionURL(agent, id) + "/history?before=" + enc(before)),

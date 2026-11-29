@@ -22,7 +22,7 @@ type InboundMessage struct {
 	Sender      string
 	Target      string // where to send the reply; may differ from Sender
 	Content     string
-	Media       []string // each entry a "data:<mediatype>;base64,..." URI (see LocalImageAsBase64/LocalFileAsBase64)
+	Media       []string // each entry a "data:<mediatype>;base64,..." URI or a local file path that must stay
 	Metadata    map[string]string
 }
 type StepMessage struct {

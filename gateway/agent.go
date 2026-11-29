@@ -19,6 +19,7 @@ import (
 	"github.com/kinabcd/loam/plugins/fs"
 	"github.com/kinabcd/loam/plugins/memory"
 	"github.com/kinabcd/loam/plugins/session"
+	"github.com/kinabcd/loam/plugins/show"
 	"github.com/kinabcd/loam/plugins/skills"
 	"github.com/kinabcd/loam/plugins/soul"
 )
@@ -63,7 +64,7 @@ type agentShared struct {
 
 type runningTurn struct {
 	cancel   context.CancelFunc
-	inserted []string // user messages waiting to go into the turn
+	inserted []agent.UserInput // user messages waiting to go into the turn
 }
 
 func newAgentShared() *agentShared {
@@ -182,6 +183,7 @@ func (a *Agent) newAgent(sessionID string) (*agent.Agent, error) {
 			fs.NewPlugin(a.Workspace),
 			a.Store.NewPlugin(sessionID),
 			memory.NewPlugin(a.Workspace, a.LoamPath, sessionID),
+			show.NewPlugin(a.Workspace, a.LoamPath),
 		},
 	})
 	if err != nil {
@@ -203,7 +205,7 @@ func (a *Agent) startTurn(ctx context.Context, sessionID string) (context.Contex
 }
 
 // takeInserted returns the user messages inserted since the last call.
-func (a *Agent) takeInserted(t *runningTurn) []string {
+func (a *Agent) takeInserted(t *runningTurn) []agent.UserInput {
 	a.shared.mu.Lock()
 	defer a.shared.mu.Unlock()
 	out := t.inserted
@@ -213,7 +215,7 @@ func (a *Agent) takeInserted(t *runningTurn) []string {
 
 // endTurn unregisters the turn unless messages are still waiting to go in,
 // which it returns instead; with force they are dropped.
-func (a *Agent) endTurn(sessionID string, t *runningTurn, force bool) []string {
+func (a *Agent) endTurn(sessionID string, t *runningTurn, force bool) []agent.UserInput {
 	a.shared.mu.Lock()
 	defer a.shared.mu.Unlock()
 	if out := t.inserted; len(out) > 0 && !force {
@@ -239,18 +241,31 @@ func (a *Agent) CancelTurn(sessionID string) bool {
 	return ok
 }
 
-// InsertInput sends text into the session's running turn: it goes out with
-// the model call that follows the current step's tool results, or as the
-// next message when no such call comes. It reports whether a turn was
+// InsertInput sends a user message into the session's running turn: it goes
+// out with the model call that follows the current step's tool results, or
+// as the next message when no such call comes. It reports whether a turn was
 // running.
-func (a *Agent) InsertInput(sessionID, text string) bool {
+func (a *Agent) InsertInput(sessionID string, in agent.UserInput) bool {
 	a.shared.mu.Lock()
 	defer a.shared.mu.Unlock()
 	t, ok := a.shared.turns[sessionID]
 	if ok {
-		t.inserted = append(t.inserted, text)
+		t.inserted = append(t.inserted, in)
 	}
 	return ok
+}
+
+// joinInputs merges user messages into one.
+func joinInputs(ins []agent.UserInput) (string, []agent.Attachment) {
+	texts := make([]string, 0, len(ins))
+	var attachments []agent.Attachment
+	for _, in := range ins {
+		if in.Text != "" {
+			texts = append(texts, in.Text)
+		}
+		attachments = append(attachments, in.Attachments...)
+	}
+	return strings.Join(texts, "\n\n"), attachments
 }
 
 func (a *Agent) conversationLock(channel, target string) *sync.Mutex {
@@ -311,7 +326,7 @@ func (a *Agent) Dispatch(ctx context.Context, msg InboundMessage) {
 			a.endTurn(sessionID, turn, true)
 			return
 		}
-		ag.InsertedInput = func() []string { return a.takeInserted(turn) }
+		ag.InsertedInput = func() []agent.UserInput { return a.takeInserted(turn) }
 		a.replyTo(ctx, ag, ch, msg.Target, content, attachments)
 		// messages inserted too late for the turn go out as the next one,
 		// unless the user interrupted it
@@ -319,7 +334,7 @@ func (a *Agent) Dispatch(ctx context.Context, msg InboundMessage) {
 		if len(left) == 0 {
 			return
 		}
-		content, attachments = strings.Join(left, "\n\n"), nil
+		content, attachments = joinInputs(left)
 	}
 }
 

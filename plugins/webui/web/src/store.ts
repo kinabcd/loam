@@ -290,16 +290,27 @@ function compactLines(lines: number[]): string {
   return out.join(",");
 }
 
-// file lines picked in the editor to go with the next message
+// file lines, or a whole file, picked in the editor to go with the next
+// message
 class AttachStore extends Store {
   agent: string | null = null;
   abs: string | null = null;
   lines: number[] = [];
+  whole = false;
 
   set(agent: string | null, abs: string | null, lines: number[]) {
     this.agent = agent;
     this.abs = abs;
     this.lines = lines;
+    this.whole = false;
+    this.changed();
+  }
+
+  setWhole(agent: string, abs: string) {
+    this.agent = agent;
+    this.abs = abs;
+    this.lines = [];
+    this.whole = true;
     this.changed();
   }
 
@@ -307,17 +318,23 @@ class AttachStore extends Store {
     this.set(null, null, []);
   }
 
-  // "file:100-102,105", or "" when nothing is picked
-  get label(): string {
-    if (!this.abs || !this.lines.length) return "";
-    return this.abs.split("/").pop() + ":" + compactLines(this.lines);
+  get #picked(): boolean {
+    return !!this.abs && (this.whole || this.lines.length > 0);
   }
 
-  // the line that goes ahead of a message to this agent, or ""; the lines
-  // are only meaningful to the agent whose workspace has the file
+  // "file:100-102,105" or "file", or "" when nothing is picked
+  get label(): string {
+    if (!this.#picked) return "";
+    const name = this.abs!.split("/").pop()!;
+    return this.whole ? name : name + ":" + compactLines(this.lines);
+  }
+
+  // the line that goes ahead of a message to this agent, or ""; the file is
+  // only meaningful to the agent whose workspace has it
   prefixFor(agent: string | null): string {
-    if (!this.abs || !this.lines.length || this.agent !== agent) return "";
-    return `[selected: ${JSON.stringify(this.abs)} line:${this.lines.join(",")}]\n`;
+    if (!this.#picked || this.agent !== agent) return "";
+    const lines = this.whole ? "" : ` line:${this.lines.join(",")}`;
+    return `[selected: ${JSON.stringify(this.abs)}${lines}]\n`;
   }
 }
 

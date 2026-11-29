@@ -5,7 +5,7 @@ import { customElement, query, state } from "lit/decorators.js";
 import { keyed } from "lit/directives/keyed.js";
 import { live } from "lit/directives/live.js";
 import { unsafeHTML } from "lit/directives/unsafe-html.js";
-import { api, ApiError, type SessionEvent, type Turn, type ViewImage, type ViewMessage, type ViewTool } from "../api.ts";
+import { api, IMAGE_EXT, ApiError, type SessionEvent, type Turn, type ViewImage, type ViewMessage, type ViewTool } from "../api.ts";
 import { renderMarkdown } from "../markdown.ts";
 import { stream } from "../sse.ts";
 import { agentNames, attach, conn, details, drawer, nav, sessionFiles, StoreController, thinking, tools, type Detail } from "../store.ts";
@@ -68,9 +68,6 @@ interface PickedFile {
 function releasePicked(files: PickedFile[]) {
   for (const f of files) URL.revokeObjectURL(f.preview);
 }
-
-// uploaded files the server attaches to the message as images
-const IMAGE_EXT = /\.(jpe?g|png|gif|webp)$/i;
 
 // uploads the picked files; the message starts with a note of each one, and
 // the images are also attached

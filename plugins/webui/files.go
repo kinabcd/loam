@@ -15,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/kinabcd/loam/gateway"
+	"github.com/kinabcd/loam/internal/media"
 )
 
 // maxEditableSize is the largest file the editor opens or saves.
@@ -121,7 +122,8 @@ func (s *server) handleFileVersion(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleReadFile returns a text file's content; binary or oversized files
-// are refused.
+// are refused. An image gets no content but image set, to be shown through
+// handleRawFile.
 func (s *server) handleReadFile(w http.ResponseWriter, r *http.Request) {
 	ga, root, rel, ok := s.workspaceRoot(w, r)
 	if !ok {
@@ -137,6 +139,11 @@ func (s *server) handleReadFile(w http.ResponseWriter, r *http.Request) {
 	info, err := f.Stat()
 	if err != nil || info.IsDir() {
 		writeError(w, http.StatusBadRequest, "not a file")
+		return
+	}
+	abs, _ := filepath.Abs(filepath.Join(ga.Workspace, rel))
+	if media.IsImage(rel) {
+		writeJSON(w, http.StatusOK, map[string]any{"content": "", "version": fileVersion(info), "abs": abs, "image": true})
 		return
 	}
 	if info.Size() > maxEditableSize {
@@ -156,8 +163,35 @@ func (s *server) handleReadFile(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnsupportedMediaType, "not a text file")
 		return
 	}
-	abs, _ := filepath.Abs(filepath.Join(ga.Workspace, rel))
 	writeJSON(w, http.StatusOK, map[string]any{"content": string(data), "version": fileVersion(info), "abs": abs})
+}
+
+// handleRawFile serves an image of the workspace; other files are refused,
+// so a page in the workspace cannot run as part of the web UI.
+func (s *server) handleRawFile(w http.ResponseWriter, r *http.Request) {
+	_, root, rel, ok := s.workspaceRoot(w, r)
+	if !ok {
+		return
+	}
+	defer root.Close()
+	if !media.IsImage(rel) {
+		writeError(w, http.StatusUnsupportedMediaType, "not an image")
+		return
+	}
+	f, err := root.Open(rel)
+	if err != nil {
+		writeError(w, fileErrorStatus(err), err.Error())
+		return
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || info.IsDir() {
+		writeError(w, http.StatusBadRequest, "not a file")
+		return
+	}
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Cache-Control", "no-cache")
+	http.ServeContent(w, r, info.Name(), info.ModTime(), f)
 }
 
 // handleWriteFile overwrites an existing text file.

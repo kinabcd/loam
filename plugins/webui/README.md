@@ -44,7 +44,8 @@
 | `POST` | `/api/agents/{agent}/media?name=` | 把 request body 存成 `<LoamPath>/media/` 下的新檔（檔名為時間加上 `name`，重複時加編號），回 201 與 `{path}`（絕對路徑）；超過 50MB 回 413 |
 | `GET` | `/api/agents/{agent}/media?path=` | 讀 `<LoamPath>/media/` 中的檔案，`path` 為絕對路徑；不在 media 目錄中回 400（symlink 也不能指到目錄外）。圖片直接回傳，其他檔案一律以下載（`Content-Disposition: attachment`）回傳 |
 | `GET` | `/api/agents/{agent}/files?path=` | 列出 workspace 內的目錄（目錄在前，依名稱排序），`path` 為相對於 workspace 的路徑，空表示根目錄 |
-| `GET` | `/api/agents/{agent}/file?path=` | 讀文字檔，回 `{content, version, abs}`；二進位檔回 415，超過 2MB 回 413 |
+| `GET` | `/api/agents/{agent}/file?path=` | 讀文字檔，回 `{content, version, abs}`；圖片回 `{version, abs, image: true}`，其他二進位檔回 415，超過 2MB 回 413 |
+| `GET` | `/api/agents/{agent}/file/raw?path=` | 讀 workspace 中的圖片原始內容；非圖片回 415 |
 | `GET` | `/api/agents/{agent}/file/version?path=` | 只回檔案目前的 `{version}`（修改時間與大小），給前端偵測檔案是否被改動 |
 | `PUT` | `/api/agents/{agent}/file?path=` | 覆寫既有的文字檔 `{content}`，回新的 `{version}`；檔案不存在回 404 |
 
@@ -118,6 +119,7 @@
 - 目錄在前、檔案在後，各有圖示；檔名只顯示一行，太長以省略號截斷。點目錄前的箭頭在原地展開（子項縮排一層），點目錄名稱則把目前目錄換成它。可見的目錄每 2 秒重新列出，所以其他地方新增或刪除的檔案會自動出現。
 - 點文字檔會在右側開編輯器，標頭依序為檔名、同步標示、存檔（`Ctrl+S`）、縮小、關閉。同步標示比較編輯器內容與檔案最新內容：相同顯示 ✓，不同顯示 ↻ 重讀按鈕。每 2 秒檢查檔案版本；檔案被改動時，編輯器沒改過就自動換成最新內容，改過則保留目前內容，只讓標示變成重讀按鈕。
 - 編輯器有自動換行與行號兩個開關（設定存在 `localStorage`）。行號開著時，點行號選取該行（`Ctrl`/`Cmd` 點為加減、`Shift` 點為選到上次點的行），輸入框上方會顯示選取，送出訊息時在開頭加上 `[selected: "絕對路徑" line:100,101]` 一行，成功送出後清除；只有檔案所屬的 agent 就是目前 session 的 agent 時才會附上。
+- 點圖片會在同一個位置顯示圖片（標頭只有檔名、縮小、關閉，圖片被改動時自動更新），並直接把整個檔案當作選取，送出時在開頭加上 `[selected: "絕對路徑"]`。
 - 編輯器、tool 面板與 thinking 面板共用右側位置與寬度，同時只開一個。
 - 編輯器標頭的 — 會縮小檔案：關掉編輯器，在主區域右上角留下一顆顯示檔名的泡泡，點泡泡重新開啟。✕ 關閉則不留泡泡。編輯器裡的檔案被另一個檔案或 tool 面板取代時也會變成泡泡。泡泡最多 4 顆，新的在上。
 - 開著的檔案與泡泡依 session 分開記（存在 `localStorage`，session 刪除後一併清掉）：切換 session 時，編輯器換成該 session 上次開著的檔案，沒有就關閉；有未存檔修改時先詢問，使用者不捨棄就留在原本的 session。還沒選 session 時開的檔案，會跟著進入接下來選的 session。

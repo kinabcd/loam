@@ -2,7 +2,7 @@
 // by bus event.
 import { css, html, LitElement, type PropertyValues } from "lit";
 import { customElement, property, state } from "lit/decorators.js";
-import { api, ApiError, type FileEntry } from "../api.ts";
+import { api, IMAGE_EXT, ApiError, type FileEntry } from "../api.ts";
 import { emit, openFile, StoreController } from "../store.ts";
 import { baseStyles, iconBtnStyles, monoFont } from "../styles.ts";
 
@@ -238,7 +238,7 @@ export class LoamFileBrowser extends LitElement {
                 }}
                 >${row.expanded ? "▾" : "▸"}</span
               >
-              <span class="icon">${row.is_dir ? "📁" : "📄"}</span>
+              <span class="icon">${row.is_dir ? "📁" : IMAGE_EXT.test(row.name) ? "🖼️" : "📄"}</span>
               <span class="file-name">${row.name}</span>
             </div>
           `,

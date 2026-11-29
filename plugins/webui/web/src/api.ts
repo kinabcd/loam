@@ -141,6 +141,9 @@ export interface ProviderInput {
   models: ProviderModel[];
 }
 
+// names of the image files that can be attached to a message and shown
+export const IMAGE_EXT = /\.(jpe?g|png|gif|webp)$/i;
+
 export interface FileEntry {
   name: string;
   is_dir: boolean;
@@ -150,6 +153,7 @@ export interface FileContent {
   content: string;
   version: string;
   abs: string;
+  image?: boolean; // an image has no content; it is shown from rawFileURL
 }
 
 // A turn still running, with the messages it has produced so far.
@@ -288,6 +292,10 @@ export const api = {
 
   readFile: (agent: string, path: string) =>
     request<FileContent>(agentURL(agent) + "/file?path=" + enc(path)),
+
+  // the URL of an image in the workspace; version makes a changed image load anew
+  rawFileURL: (agent: string, path: string, version: string) =>
+    agentURL(agent) + "/file/raw?path=" + enc(path) + "&v=" + enc(version),
 
   fileVersion: async (agent: string, path: string) =>
     (await request<{ version: string }>(agentURL(agent) + "/file/version?path=" + enc(path))).version,

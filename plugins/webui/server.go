@@ -71,6 +71,7 @@ func (s *server) handler() http.Handler {
 	mux.HandleFunc("GET /api/agents/{agent}/files", s.handleListFiles)
 	mux.HandleFunc("GET /api/agents/{agent}/file", s.handleReadFile)
 	mux.HandleFunc("GET /api/agents/{agent}/file/version", s.handleFileVersion)
+	mux.HandleFunc("GET /api/agents/{agent}/file/raw", s.handleRawFile)
 	mux.HandleFunc("PUT /api/agents/{agent}/file", s.handleWriteFile)
 	mux.HandleFunc("GET /api/stream", s.handleStream)
 	mux.HandleFunc("POST /api/stream", s.handleStreamListen)

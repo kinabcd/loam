@@ -90,3 +90,41 @@ func TestFilesAPI(t *testing.T) {
 		}
 	}
 }
+
+func TestImageFile(t *testing.T) {
+	s, ga := newTestServer(t)
+	ws := ga.Workspace
+	if err := os.WriteFile(filepath.Join(ws, "pic.png"), []byte("\x89PNG\r\n\x1a\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ws, "page.html"), []byte("<script></script>"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// an image is reported, not read
+	rec := fileReq(t, s, "GET", "/api/agents/test-agent/file?path=pic.png", "")
+	var f struct {
+		Content, Version, Abs string
+		Image                 bool
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &f); err != nil {
+		t.Fatal(err)
+	}
+	if !f.Image || f.Content != "" || f.Version == "" || f.Abs != filepath.Join(ws, "pic.png") {
+		t.Fatalf("read = %d %+v", rec.Code, f)
+	}
+
+	rec = fileReq(t, s, "GET", "/api/agents/test-agent/file/raw?path=pic.png", "")
+	if rec.Code != http.StatusOK || rec.Header().Get("Content-Type") != "image/png" || rec.Body.String() != "\x89PNG\r\n\x1a\n" {
+		t.Fatalf("raw = %d %q %q", rec.Code, rec.Header().Get("Content-Type"), rec.Body)
+	}
+	for url, want := range map[string]int{
+		"/api/agents/test-agent/file/raw?path=page.html": http.StatusUnsupportedMediaType,
+		"/api/agents/test-agent/file/raw?path=../x.png":  http.StatusBadRequest,
+		"/api/agents/test-agent/file/raw?path=none.png":  http.StatusNotFound,
+	} {
+		if rec := fileReq(t, s, "GET", url, ""); rec.Code != want {
+			t.Errorf("%s = %d, want %d", url, rec.Code, want)
+		}
+	}
+}

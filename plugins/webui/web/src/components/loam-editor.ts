@@ -1,6 +1,7 @@
 // The text editor in the right-hand panel: opens a workspace file on request,
 // follows changes made to it elsewhere, saves it, and lets the user pick
-// lines to send along with the next message.
+// lines to send along with the next message. An image is shown instead, and
+// goes along with the next message as a whole.
 import { css, html, LitElement, type PropertyValues } from "lit";
 import { customElement, query, state } from "lit/decorators.js";
 import { live } from "lit/directives/live.js";
@@ -110,6 +111,23 @@ export class LoamEditor extends LitElement {
       .gutter-inner pre:hover {
         color: var(--text);
       }
+      .image-body {
+        flex: 1;
+        min-height: 0;
+        overflow: auto;
+        padding: 12px;
+        background: var(--bg);
+        display: flex;
+        align-items: flex-start;
+        justify-content: center;
+      }
+      /* fits the panel; small images keep their size */
+      .image-body img {
+        display: block;
+        max-width: 100%;
+        height: auto;
+        cursor: zoom-in;
+      }
       .sel-bar {
         position: absolute;
         left: -8px;
@@ -154,6 +172,10 @@ export class LoamEditor extends LitElement {
 
   @state()
   accessor saving = false;
+
+  // the version of the image shown, or "" when the file is text
+  @state()
+  accessor imageVersion = "";
 
   @state()
   accessor wrap = storedFlag("editorWrap");
@@ -248,10 +270,12 @@ export class LoamEditor extends LitElement {
     this.agent = file.agent;
     this.path = file.path;
     this.abs = f.abs;
-    attach.clear();
     this.#anchor = null;
     this.content = this.base = this.latest = f.content;
     this.#version = f.version;
+    this.imageVersion = f.image ? f.version : "";
+    if (f.image) attach.setWhole(file.agent, f.abs);
+    else attach.clear();
     openFile.set(file.agent, file.path);
     this.#poll = setInterval(() => this.#check(), POLL_MS);
   }
@@ -321,6 +345,7 @@ export class LoamEditor extends LitElement {
     this.path = null;
     this.agent = null;
     this.abs = null;
+    this.imageVersion = "";
     openFile.set(null, null);
   }
 
@@ -342,6 +367,7 @@ export class LoamEditor extends LitElement {
       const follow = !this.#dirty;
       this.latest = f.content;
       this.#version = f.version;
+      if (f.image) this.imageVersion = f.version;
       if (follow) this.content = this.base = f.content;
     } catch {
       // try again on the next poll
@@ -519,8 +545,28 @@ export class LoamEditor extends LitElement {
     }, MEASURE_DELAY_MS);
   }
 
+  #renderImage() {
+    const name = this.path!.split("/").pop();
+    const src = api.rawFileURL(this.agent!, this.path!, this.imageVersion);
+    return html`
+      <loam-panel-resizer></loam-panel-resizer>
+      <div class="inner">
+        <header>
+          <span class="title file-title" title=${this.path}>${name}</span>
+          <span class="spacer"></span>
+          <button class="minimize" title="縮小" @click=${() => this.#minimize()}>—</button>
+          <button class="close" title="關閉" @click=${() => this.#close()}>✕</button>
+        </header>
+        <div class="image-body">
+          <a href=${src} target="_blank" rel="noopener" title="在新分頁開啟原圖"><img src=${src} alt=${name ?? ""} /></a>
+        </div>
+      </div>
+    `;
+  }
+
   override render() {
     if (!this.path) return html``;
+    if (this.imageVersion) return this.#renderImage();
     const name = this.path.split("/").pop();
     const inSync = this.#inSync;
     return html`

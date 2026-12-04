@@ -49,7 +49,7 @@ a, err := agent.New(agent.AgentConfig{
         agentsmd.NewPlugin(workspace),
         soul.NewPlugin(loamPath),
         skills.NewPlugin(workspace, loamPath),
-        exec.NewPlugin(workspace),
+        exec.NewPlugin(workspace, nil),
         fs.NewPlugin(workspace),
         store.NewPlugin(sessionID),
         memory.NewPlugin(workspace, loamPath, sessionID),

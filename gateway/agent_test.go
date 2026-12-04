@@ -204,6 +204,39 @@ func TestAgentStartDraftShowsToolOutput(t *testing.T) {
 	}
 }
 
+// TestAgentBackgroundJobNotifies verifies that a background exec job, once
+// finished, is reported back to the conversation that started it.
+func TestAgentBackgroundJobNotifies(t *testing.T) {
+	const marker = "BACKGROUND_JOB_MARKER"
+	execInput, _ := json.Marshal(map[string]any{"command": "sleep 0.2; echo " + marker, "background": true})
+	model := &fakeModel{
+		reply:    "done",
+		toolCall: &agent.ToolCall{ID: "call_1", Name: "exec", Input: execInput},
+	}
+	ga := newTestGatewayAgent(t, model)
+	defer ga.KillJobs()
+	ch := newFakeConsoleChannel("test", "tester", strings.NewReader(""), io.Discard)
+	ga.channelsByName = map[string]Channel{"test": ch}
+
+	if err := ga.Start(context.Background()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	ch.Inject(InboundMessage{ChannelName: "test", Sender: "tester", Target: "tester", Content: "start it"})
+
+	waitFor(t, 5*time.Second, func() bool {
+		for _, params := range model.allParams() {
+			for _, msg := range params.Messages {
+				for _, part := range msg.Content {
+					if msg.Role == provider.RoleUser && strings.Contains(part.Text, "[background job 1 finished]") && strings.Contains(part.Text, marker) {
+						return true
+					}
+				}
+			}
+		}
+		return false
+	})
+}
+
 // TestDispatchInternalMessageUsesTargetAsSessionID verifies the reserved
 // empty-ChannelName path: the Target is used directly as the session ID (no
 // SessionRouter entry is created) and the no-op channel is used, so the

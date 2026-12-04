@@ -100,6 +100,7 @@ func TestPluginHookSessionAgentBuiltFires(t *testing.T) {
 		ContextWindow: 64000,
 		Store:         store,
 		Sessions:      sessions,
+		shared:        newAgentShared(),
 		Plugins: Plugins{&Plugin{
 			HookSessionAgentBuilt: func(g *Agent, ag *agent.Agent) {
 				mu.Lock()

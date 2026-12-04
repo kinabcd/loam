@@ -50,6 +50,8 @@ gateway 在開始處理時會先送一個空的 `SendDraft` 當作「處理中�
 
 gateway 本身不實作 agent plugin；每個 gateway agent 預設掛上的 agent plugin（`agentsmd`／`soul`／`skills`／`exec`／`fs`／`memory`／`session`／`show`）見 `agent/README.md` 的「內建 Plugins」。
 
+`exec` 在 gateway 中啟用背景模式：背景工作在 agent 換設定重建後仍保留，gateway 停止或移除該 agent 時結束；工作結束時通知啟動它的對話，該 session 有 turn 進行中就插入該 turn，否則開新 turn。
+
 各 plugin 的實作細節見該資料夾的 `README.md`。
 
 ## 3. `gateway.json` 格式

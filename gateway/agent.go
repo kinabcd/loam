@@ -57,9 +57,13 @@ type Agent struct {
 
 // agentShared is the state an agent shares with the agents that replace it.
 type agentShared struct {
-	mu    sync.Mutex
-	locks map[string]*sync.Mutex  // "<channel>|<target>" -> serializes that conversation
-	turns map[string]*runningTurn // session ID -> its running turn
+	mu      sync.Mutex
+	locks   map[string]*sync.Mutex  // "<channel>|<target>" -> serializes that conversation
+	turns   map[string]*runningTurn // session ID -> its running turn
+	current *Agent                  // the latest started agent
+
+	// background exec jobs, kept across replacements
+	jobs *exec.Jobs
 }
 
 type runningTurn struct {
@@ -68,10 +72,37 @@ type runningTurn struct {
 }
 
 func newAgentShared() *agentShared {
-	return &agentShared{
+	s := &agentShared{
 		locks: make(map[string]*sync.Mutex),
 		turns: make(map[string]*runningTurn),
 	}
+	s.jobs = exec.NewJobs(s.notifyJob)
+	return s
+}
+
+// notifyJob tells the conversation that started a background job that it
+// finished: inserted into the session's running turn, or as a new turn.
+func (s *agentShared) notifyJob(ctx context.Context, text string) {
+	s.mu.Lock()
+	a := s.current
+	s.mu.Unlock()
+	channel, target, ok := ChannelContextFrom(ctx)
+	if a == nil || !ok {
+		return
+	}
+	sessionID, mapped := target, true
+	if channel != "" {
+		sessionID, mapped = a.Sessions.Lookup(channel, target)
+	}
+	if mapped && a.InsertInput(sessionID, agent.UserInput{Text: text}) {
+		return
+	}
+	go a.Dispatch(context.Background(), InboundMessage{ChannelName: channel, Target: target, Content: text})
+}
+
+// KillJobs kills the agent's background exec jobs.
+func (a *Agent) KillJobs() {
+	a.shared.jobs.KillAll()
 }
 
 func NewGatewayAgent(id string, ac GatewayAgentConfig, providers map[string]oneshot.ProviderConfig, plugins Plugins, channelsByName map[string]Channel) (*Agent, error) {
@@ -139,6 +170,9 @@ func newGatewayAgent(id string, ac GatewayAgentConfig, providers map[string]ones
 // ctx is done (see the Channel.Listen contract); a turn already running then
 // still finishes. The Gateway fires HookAgentStop after ctx is done.
 func (a *Agent) Start(ctx context.Context) error {
+	a.shared.mu.Lock()
+	a.shared.current = a
+	a.shared.mu.Unlock()
 	var cmds []agent.Command = a.Commands()
 	turnCtx := context.WithoutCancel(ctx)
 	for _, chName := range a.Channels {
@@ -179,7 +213,7 @@ func (a *Agent) newAgent(sessionID string) (*agent.Agent, error) {
 			agentsmd.NewPlugin(a.Workspace),
 			soul.NewPlugin(a.LoamPath),
 			skills.NewPlugin(a.Workspace, a.LoamPath),
-			exec.NewPlugin(a.Workspace),
+			exec.NewPlugin(a.Workspace, a.shared.jobs),
 			fs.NewPlugin(a.Workspace),
 			a.Store.NewPlugin(sessionID),
 			memory.NewPlugin(a.Workspace, a.LoamPath, sessionID),

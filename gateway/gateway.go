@@ -85,7 +85,7 @@ func (g *Gateway) Agents() []*Agent {
 // Run blocks until ctx is cancelled. Each agent's Start registers its
 // Listen callbacks on the channels it's bound to and fires the plugins'
 // HookAgentStart (e.g. the cron Scheduler); every started agent gets
-// HookAgentStop before Run returns.
+// HookAgentStop, and its background exec jobs are killed, before Run returns.
 func (g *Gateway) Run(ctx context.Context) error {
 	g.plugins.HookGatewayStart(ctx, g)
 
@@ -107,6 +107,7 @@ func (g *Gateway) Run(ctx context.Context) error {
 	defer g.mu.Unlock()
 	for _, ga := range g.agents {
 		g.stopLocked(ga)
+		ga.KillJobs()
 	}
 	return nil
 }
@@ -247,9 +248,9 @@ func newAgentID() (string, error) {
 	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16]), nil
 }
 
-// RemoveAgent takes agent id out of the config file and stops it. Its
-// workspace and sessions stay on disk, and turns already running still
-// finish.
+// RemoveAgent takes agent id out of the config file, stops it and kills its
+// background exec jobs. Its workspace and sessions stay on disk, and turns
+// already running still finish.
 func (g *Gateway) RemoveAgent(id string) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -267,6 +268,7 @@ func (g *Gateway) RemoveAgent(id string) error {
 	g.cfg = &next
 	g.agents = slices.Delete(slices.Clone(g.agents), i, i+1)
 	g.stopLocked(old)
+	old.KillJobs()
 	return nil
 }
 

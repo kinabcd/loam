@@ -3,6 +3,7 @@ package exec
 import (
 	"context"
 	"fmt"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -119,6 +120,24 @@ func TestExecCommand(t *testing.T) {
 			resp := cmd.Run(ctx, req)
 			if !strings.Contains(resp, tt.want) {
 				t.Fatalf("resp = %q, want it to contain %q", resp, tt.want)
+			}
+		})
+	}
+}
+
+func TestRunCommandTimeoutKillsChildren(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses sh syntax")
+	}
+	for _, c := range []string{"sleep 10; echo done", "sleep 10 | cat", "(sleep 10 &); sleep 10"} {
+		t.Run(c, func(t *testing.T) {
+			start := time.Now()
+			ret := runCommand(context.Background(), c, "", 1, t.TempDir())
+			if d := time.Since(start); d > 5*time.Second {
+				t.Fatalf("took %v, want it to stop near the 1s timeout", d)
+			}
+			if !strings.Contains(ret.Error, "timed out") {
+				t.Fatalf("Error = %q, want a timeout error", ret.Error)
 			}
 		})
 	}

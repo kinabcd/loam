@@ -62,6 +62,9 @@ func parseExecCommand(input string) (command, workingDir string, timeout int, ok
 	return strings.Join(fs.Args(), " "), workingDir, timeout, true
 }
 
+// waitDelay bounds how long to wait for output pipes after cancellation.
+const waitDelay = 2 * time.Second
+
 // maxOutputBytes is the max number of bytes kept for stdout/stderr.
 const maxOutputBytes = 10000
 
@@ -118,6 +121,9 @@ func runCommand(ctx context.Context, command, dir string, timeoutSeconds int, de
 		cmd = exec.CommandContext(cmdCtx, "sh", "-c", command)
 	}
 	cmd.Dir = dir
+	killTreeOnCancel(cmd)
+	// Stops waiting on pipes still held by processes that escaped the kill.
+	cmd.WaitDelay = waitDelay
 
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout

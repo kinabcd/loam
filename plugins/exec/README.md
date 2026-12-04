@@ -6,7 +6,7 @@
 |---|---|
 | `command` | 要執行的 shell 指令 |
 | `working_dir` | 可選；覆蓋預設的 `workingDir` |
-| `timeout` | 可選；秒數，預設 300 |
+| `timeout` | 可選；秒數，預設 300。逾時或取消時會連同子行程一起結束 |
 
 ## 輸出格式
 

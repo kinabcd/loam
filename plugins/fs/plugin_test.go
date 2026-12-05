@@ -113,8 +113,15 @@ func TestWriteToolModes(t *testing.T) {
 	if err := run("Override", "c"); err != nil || read() != "c" {
 		t.Fatalf("Override: err=%v got %q", err, read())
 	}
-	if run("", "d") == nil || run("Bogus", "d") == nil {
-		t.Fatal("missing or invalid mode should fail")
+	if run("", "d") == nil || read() != "c" {
+		t.Fatalf("omitted mode should act as Create and fail on existing file, got %q", read())
+	}
+	if run("Bogus", "d") == nil {
+		t.Fatal("invalid mode should fail")
+	}
+	os.Remove(path)
+	if err := run("", "e"); err != nil || read() != "e" {
+		t.Fatalf("omitted mode should create: err=%v got %q", err, read())
 	}
 }
 

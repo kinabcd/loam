@@ -129,18 +129,18 @@ func newReadTool(workingDir string) agent.Tool {
 type writeInput struct {
 	Path    string `json:"path" jsonschema:"description=Path to the file to write (relative or absolute)"`
 	Content string `json:"content" jsonschema:"description=Content to write to the file"`
-	Mode    string `json:"mode" jsonschema:"description=Create: new file (fails if it exists); Override: replace an existing file (fails if missing); Append: add to the end of an existing file (fails if missing), enum=Create|Override|Append"`
+	Mode    string `json:"mode,omitempty" jsonschema:"description=Create (default): new file (fails if it exists); Override: replace an existing file (fails if missing); Append: add to the end of an existing file (fails if missing), enum=Create|Override|Append"`
 }
 
 func newWriteTool(workingDir string) agent.Tool {
-	tool := agent.NewTool("write", "Write content to a file. mode is required: Create makes a new file (and any parent directories) and fails if it already exists; Override replaces an existing file and fails if it does not exist; Append adds to the end of an existing file and fails if it does not exist.", "📝",
+	tool := agent.NewTool("write", "Write content to a file. mode defaults to Create: Create makes a new file (and any parent directories) and fails if it already exists; Override replaces an existing file and fails if it does not exist; Append adds to the end of an existing file and fails if it does not exist.", "📝",
 		func(ctx context.Context, in writeInput) (string, error) {
 			if in.Path == "" {
 				return "", fmt.Errorf("path is required")
 			}
 			in.Path = resolveBase(workingDir, in.Path)
 			switch in.Mode {
-			case "Create":
+			case "", "Create":
 				if err := os.MkdirAll(filepath.Dir(in.Path), 0o755); err != nil {
 					return "", fmt.Errorf("failed to create directory for %s: %w", in.Path, err)
 				}

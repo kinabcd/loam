@@ -4,6 +4,8 @@ import (
 	"log/slog"
 	"sync/atomic"
 	"time"
+
+	"github.com/zendev-sh/goai/provider"
 )
 
 // modelWaitWarnInterval is how long a model call may go without progress
@@ -45,10 +47,16 @@ func (w *modelWait) chunk() {
 	w.last.Store(time.Now().UnixNano())
 }
 
-// finish ends the warnings and logs how the call ended.
-func (w *modelWait) finish(finish string, err error) {
+// finish ends the warnings and logs how the call ended and its token usage.
+func (w *modelWait) finish(finish string, usage provider.Usage, err error) {
 	close(w.stop)
-	attrs := []any{"step", w.step, "duration", sinceRounded(w.start), "chunks", w.chunks, "finish", finish}
+	attrs := []any{
+		"step", w.step, "duration", sinceRounded(w.start), "chunks", w.chunks, "finish", finish,
+		"input_tokens", usage.InputTokens,
+		"cache_read_tokens", usage.CacheReadTokens,
+		"cache_write_tokens", usage.CacheWriteTokens,
+		"output_tokens", usage.OutputTokens,
+	}
 	if err != nil {
 		attrs = append(attrs, "error", err)
 	}

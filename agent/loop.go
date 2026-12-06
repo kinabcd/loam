@@ -132,12 +132,12 @@ func runToolLoop(
 		wait := startModelWait(step, msgs, omitted)
 		sr, err := model.DoStream(ctx, params)
 		if err != nil {
-			wait.finish("", err)
+			wait.finish("", provider.Usage{}, err)
 			return partial(), err
 		}
 		wait.responded()
 		ds := drainStep(sr.Stream, hooks.onStepDelta, step, wait)
-		wait.finish(string(ds.finishReason), ds.err)
+		wait.finish(string(ds.finishReason), ds.usage, ds.err)
 		if ds.err != nil {
 			return partial(), ds.err
 		}

@@ -712,7 +712,7 @@ async function scenario13(page) {
     await page.waitForSelector('#composer textarea');
     const reqP = page.waitForRequest((r) => r.method() === 'POST' && r.url().includes('/messages'));
     await page.locator('#composer textarea').fill('hello there');
-    await page.locator('#composer button.btn').click();
+    await page.locator('#composer button.send').click();
     const body = JSON.parse((await reqP).postData());
     await check('s13: message carries file and lines', /^\[selected: ".*\/fx-files\/note\.txt" line:1,2,4,5\]\nhello there$/.test(body.content), JSON.stringify(body.content));
     await waitFor(async () => !(await page.locator('.sel-chip').isVisible()), 5000, 'chip cleared');
@@ -785,7 +785,7 @@ async function scenario15(page) {
     window.__hb = setInterval(() => { const now = performance.now(); window.__gaps.push(now - last - 10); last = now; }, 10);
   });
   await page.locator('#composer textarea').fill('go');
-  await page.locator('#composer button.btn').click();
+  await page.locator('#composer button.send').click();
   await waitFor(async () => !(await turnBusy(page)), 120000, 'turn done');
   const r = await page.evaluate(() => {
     clearInterval(window.__hb);
@@ -809,7 +809,7 @@ async function scenario16(page) {
   await page.locator('.session-row', { hasText: id }).click();
   await page.waitForSelector('#conversation .msg', { timeout: 10000 });
   await page.locator('#composer textarea').fill('this will be refused');
-  await page.locator('#composer button.btn').click();
+  await page.locator('#composer button.send').click();
   const errorMsg = () => page.locator('.msg.assistant', { hasText: '發生錯誤' });
   await waitFor(async () => (await errorMsg().count()) === 1, 15000, 'error message shown').catch(() => {});
   await check('s16: the error is shown as an assistant message', (await errorMsg().count()) === 1);
@@ -1160,7 +1160,7 @@ async function scenario6(page) {
   // "message" event while the turn is still in flight (send disabled)
   const text = 'live message scenario 6';
   await page.locator('#composer textarea').fill(text);
-  await page.locator('#composer button').click();
+  await page.locator('#composer button.send').click();
 
   await waitFor(async () => {
     const t = await page.locator('#conversation .msg.user').last().innerText().catch(() => '');
@@ -1213,7 +1213,7 @@ async function scenario7(page) {
     new MutationObserver(sample).observe(root, { childList: true, subtree: true, characterData: true });
   });
   await page.fill('#composer textarea', 'flicker scenario 7');
-  await page.locator('#composer button').click();
+  await page.locator('#composer button.send').click();
   await waitFor(async () => (await turnBusy(page)) === true, 10000, 'turn started');
   await waitFor(async () => (await turnBusy(page)) === false, 40000, 'turn completes');
   await sleep(500);

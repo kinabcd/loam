@@ -568,6 +568,7 @@ export class LoamChat extends LitElement {
   #scrollOnHistory = false;
   #scrollSettleTimer: number | undefined;
   #programmaticTop: number | null = null; // scrollTop we last set, to tell our scrolls from the user's
+  #listSize = ""; // the message area's size as last seen, to tell scrolls caused by resizing it
   // older pages load only once the opening scroll to the bottom has settled,
   // and a load result is dropped when the history was replaced meanwhile
   #historyReady = false;
@@ -723,6 +724,9 @@ export class LoamChat extends LitElement {
     const ours = el.scrollTop === this.#programmaticTop;
     this.#programmaticTop = null;
     if (ours) return;
+    // the browser keeps the content in view when the area resizes (e.g. a
+    // side panel opens); that says nothing about the user either
+    if (this.#sizeChanged()) return;
     this.#stick = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
     if (this.#historyReady && el.scrollTop < 60 && this.#hasMore && !this.#loadingOlder) {
       this.#loadOlder(true);
@@ -744,10 +748,20 @@ export class LoamChat extends LitElement {
     }, 50);
   }
 
+  // records the message area's size and reports whether it changed
+  #sizeChanged(): boolean {
+    const size = this.list.clientWidth + "x" + this.list.clientHeight;
+    if (size === this.#listSize) return false;
+    this.#listSize = size;
+    return true;
+  }
+
   // keep a view that is at the bottom there as content changes (streamed
   // text, rendered markdown), before the browser paints the change
   #followBottom() {
+    this.#sizeChanged();
     const follow = () => {
+      this.#sizeChanged();
       if (this.#stick) this.#scrollToBottom(false);
     };
     const mo = new MutationObserver(follow);

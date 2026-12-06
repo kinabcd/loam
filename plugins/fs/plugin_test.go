@@ -69,7 +69,7 @@ func TestWriteToolCreatesParentDirs(t *testing.T) {
 	path := filepath.Join(dir, "nested", "sub", "f.txt")
 
 	tool := newWriteTool("")
-	_, err := tool.Execute(context.Background(), []byte(`{"path":"`+path+`","content":"hi","mode":"Create"}`))
+	_, err := tool.Execute(context.Background(), []byte(`{"path":"`+path+`","text":"hi","mode":"Create"}`))
 	if err != nil {
 		t.Fatalf("Execute: %v", err)
 	}
@@ -87,7 +87,7 @@ func TestWriteToolModes(t *testing.T) {
 	path := filepath.Join(dir, "f.txt")
 	tool := newWriteTool("")
 	run := func(mode, content string) error {
-		_, err := tool.Execute(context.Background(), []byte(`{"path":"`+path+`","content":"`+content+`","mode":"`+mode+`"}`))
+		_, err := tool.Execute(context.Background(), []byte(`{"path":"`+path+`","text":"`+content+`","mode":"`+mode+`"}`))
 		return err
 	}
 	read := func() string {
@@ -113,15 +113,15 @@ func TestWriteToolModes(t *testing.T) {
 	if err := run("Override", "c"); err != nil || read() != "c" {
 		t.Fatalf("Override: err=%v got %q", err, read())
 	}
-	if run("", "d") == nil || read() != "c" {
-		t.Fatalf("omitted mode should act as Create and fail on existing file, got %q", read())
-	}
 	if run("Bogus", "d") == nil {
 		t.Fatal("invalid mode should fail")
 	}
 	os.Remove(path)
-	if err := run("", "e"); err != nil || read() != "e" {
-		t.Fatalf("omitted mode should create: err=%v got %q", err, read())
+	if run("", "e") == nil {
+		t.Fatal("omitted mode should fail")
+	}
+	if _, err := os.Stat(path); err == nil {
+		t.Fatal("omitted mode must not create the file")
 	}
 }
 
@@ -304,7 +304,7 @@ func TestToolsResolveRelativePathAgainstWorkingDir(t *testing.T) {
 	dir := t.TempDir()
 	ctx := context.Background()
 
-	if _, err := newWriteTool(dir).Execute(ctx, []byte(`{"path":"sub/a.txt","content":"hello","mode":"Create"}`)); err != nil {
+	if _, err := newWriteTool(dir).Execute(ctx, []byte(`{"path":"sub/a.txt","text":"hello","mode":"Create"}`)); err != nil {
 		t.Fatalf("write: %v", err)
 	}
 	if data, err := os.ReadFile(filepath.Join(dir, "sub", "a.txt")); err != nil || string(data) != "hello" {

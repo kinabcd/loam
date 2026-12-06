@@ -53,3 +53,4 @@
 | `providers.<key>.models.<key>.max_output_tokens` | 同上 |
 | `providers.<key>.models.<key>.thinking` | Anthropic 專屬；`enabled`＋`budget_tokens` |
 | `providers.<key>.models.<key>.context_window` | context window（token 數）；影響 Session 壓縮檢查，未填則跳過 |
+| `providers.<key>.models.<key>.max_images` | 對話中最多送出幾張圖給模型，較舊的圖改成一行說明；未填則不限（細節見 `agent/README.md` 的 `MaxImages`） |

@@ -103,6 +103,7 @@ func Run(ctx context.Context, opts Options) error {
 		Model:         model,
 		Params:        BuildParams(providerCfg, modelCfg),
 		ContextWindow: modelCfg.ContextWindow,
+		MaxImages:     modelCfg.MaxImages,
 		MaxSteps:      cfg.MaxSteps,
 		Plugins: []*agent.Plugin{
 			agentsmd.NewPlugin(workspace),

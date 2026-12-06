@@ -97,7 +97,7 @@ func TestRunToolLoopMultiStep(t *testing.T) {
 		{text: "done", finish: provider.FinishStop, usage: provider.Usage{InputTokens: 20, OutputTokens: 2}},
 	}}
 
-	result, err := runToolLoop(&agentContext{Context: context.Background()}, model, baseParams(), baseReq(echoTool()), 10, loopHooks{})
+	result, err := runToolLoop(&agentContext{Context: context.Background()}, model, baseParams(), baseReq(echoTool()), 10, 0, loopHooks{})
 	if err != nil {
 		t.Fatalf("runToolLoop: %v", err)
 	}
@@ -185,7 +185,7 @@ func TestRunToolLoopSequentialOrder(t *testing.T) {
 				return in.Text, nil
 			})}
 
-	if _, err := runToolLoop(&agentContext{Context: context.Background()}, model, baseParams(), baseReq(tools...), 10, loopHooks{}); err != nil {
+	if _, err := runToolLoop(&agentContext{Context: context.Background()}, model, baseParams(), baseReq(tools...), 10, 0, loopHooks{}); err != nil {
 		t.Fatalf("runToolLoop: %v", err)
 	}
 
@@ -210,7 +210,7 @@ func TestRunToolLoopErrorTruncation(t *testing.T) {
 				return "", fmt.Errorf("%s", longErr)
 			})}
 
-	result, err := runToolLoop(&agentContext{Context: context.Background()}, model, baseParams(), baseReq(tools...), 10, loopHooks{})
+	result, err := runToolLoop(&agentContext{Context: context.Background()}, model, baseParams(), baseReq(tools...), 10, 0, loopHooks{})
 	if err != nil {
 		t.Fatalf("runToolLoop: %v", err)
 	}
@@ -243,7 +243,7 @@ func TestRunToolLoopStepsExhausted(t *testing.T) {
 		{toolCalls: []ToolCall{{ID: "c3", Name: "echo", Input: json.RawMessage(`{"text":"3"}`)}}, finish: provider.FinishToolCalls},
 	}}
 
-	result, err := runToolLoop(&agentContext{Context: context.Background()}, model, baseParams(), baseReq(echoTool()), 3, loopHooks{})
+	result, err := runToolLoop(&agentContext{Context: context.Background()}, model, baseParams(), baseReq(echoTool()), 3, 0, loopHooks{})
 	if err != nil {
 		t.Fatalf("runToolLoop: %v", err)
 	}
@@ -266,7 +266,7 @@ func TestRunToolLoopReasoningExcludedFromText(t *testing.T) {
 		{reasoning: "thinking hard", text: "final answer", finish: provider.FinishStop},
 	}}
 
-	result, err := runToolLoop(&agentContext{Context: context.Background()}, model, baseParams(), baseReq(), 10, loopHooks{})
+	result, err := runToolLoop(&agentContext{Context: context.Background()}, model, baseParams(), baseReq(), 10, 0, loopHooks{})
 	if err != nil {
 		t.Fatalf("runToolLoop: %v", err)
 	}
@@ -318,7 +318,7 @@ func TestRunToolLoopOnBeforeStepReplacesHistory(t *testing.T) {
 		},
 	}
 
-	result, err := runToolLoop(&agentContext{Context: context.Background()}, model, baseParams(), baseReq(echoTool()), 10, hooks)
+	result, err := runToolLoop(&agentContext{Context: context.Background()}, model, baseParams(), baseReq(echoTool()), 10, 0, hooks)
 	if err != nil {
 		t.Fatalf("runToolLoop: %v", err)
 	}
@@ -382,7 +382,7 @@ func TestRunToolLoopOnAfterStepFiresEveryStep(t *testing.T) {
 		},
 	}
 
-	result, err := runToolLoop(&agentContext{Context: context.Background()}, model, baseParams(), baseReq(echoTool()), 10, hooks)
+	result, err := runToolLoop(&agentContext{Context: context.Background()}, model, baseParams(), baseReq(echoTool()), 10, 0, hooks)
 	if err != nil {
 		t.Fatalf("runToolLoop: %v", err)
 	}
@@ -438,7 +438,7 @@ func TestRunToolLoopOnAfterStepContextTokens(t *testing.T) {
 		},
 	}
 
-	if _, err := runToolLoop(&agentContext{Context: context.Background()}, model, baseParams(), baseReq(), 10, hooks); err != nil {
+	if _, err := runToolLoop(&agentContext{Context: context.Background()}, model, baseParams(), baseReq(), 10, 0, hooks); err != nil {
 		t.Fatalf("runToolLoop: %v", err)
 	}
 	mu.Lock()
@@ -483,7 +483,7 @@ func TestRunToolLoopEmitsStepDeltas(t *testing.T) {
 		},
 	}
 
-	if _, err := runToolLoop(&agentContext{Context: context.Background()}, model, baseParams(), baseReq(echoTool()), 10, hooks); err != nil {
+	if _, err := runToolLoop(&agentContext{Context: context.Background()}, model, baseParams(), baseReq(echoTool()), 10, 0, hooks); err != nil {
 		t.Fatalf("runToolLoop: %v", err)
 	}
 
@@ -516,7 +516,7 @@ func TestRunToolLoopUnknownTool(t *testing.T) {
 		{text: "ok", finish: provider.FinishStop},
 	}}
 
-	result, err := runToolLoop(&agentContext{Context: context.Background()}, model, baseParams(), baseReq(echoTool()), 10, loopHooks{})
+	result, err := runToolLoop(&agentContext{Context: context.Background()}, model, baseParams(), baseReq(echoTool()), 10, 0, loopHooks{})
 	if err != nil {
 		t.Fatalf("runToolLoop: %v", err)
 	}
@@ -547,7 +547,7 @@ func TestRunToolLoopOnAfterToolCall(t *testing.T) {
 		},
 	}
 
-	result, err := runToolLoop(&agentContext{Context: context.Background()}, model, baseParams(), baseReq(echoTool()), 10, hooks)
+	result, err := runToolLoop(&agentContext{Context: context.Background()}, model, baseParams(), baseReq(echoTool()), 10, 0, hooks)
 	if err != nil {
 		t.Fatalf("runToolLoop: %v", err)
 	}
@@ -575,7 +575,7 @@ func TestRunToolLoopInvalidToolInput(t *testing.T) {
 		{text: "ok", finish: provider.FinishStop},
 	}}
 
-	result, err := runToolLoop(&agentContext{Context: context.Background()}, model, baseParams(), baseReq(echoTool()), 10, loopHooks{})
+	result, err := runToolLoop(&agentContext{Context: context.Background()}, model, baseParams(), baseReq(echoTool()), 10, 0, loopHooks{})
 	if err != nil {
 		t.Fatalf("runToolLoop: %v", err)
 	}
@@ -598,7 +598,7 @@ func TestRunToolLoopRecordsToolEmoji(t *testing.T) {
 	tool := echoTool()
 	tool.Emoji = "📣"
 
-	result, err := runToolLoop(&agentContext{Context: context.Background()}, model, baseParams(), baseReq(tool), 10, loopHooks{})
+	result, err := runToolLoop(&agentContext{Context: context.Background()}, model, baseParams(), baseReq(tool), 10, 0, loopHooks{})
 	if err != nil {
 		t.Fatalf("runToolLoop: %v", err)
 	}

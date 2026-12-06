@@ -42,6 +42,9 @@ type ModelConfig struct {
 	MaxOutputTokens *int            `json:"max_output_tokens,omitempty"`
 	Thinking        *ThinkingConfig `json:"thinking,omitempty"`
 	ContextWindow   int             `json:"context_window,omitempty"`
+	// MaxImages is how many images of the history are sent; older ones are
+	// left out. 0 means all.
+	MaxImages int `json:"max_images,omitempty"`
 }
 
 // ThinkingConfig is the Anthropic-specific extended-thinking configuration.

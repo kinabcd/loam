@@ -124,6 +124,8 @@ export interface ProviderModel {
   name: string;
   id: string;
   context_window: number;
+  // how many images of the history are sent; 0 means all
+  max_images: number;
   temperature: number | null;
   top_p: number | null;
   max_output_tokens: number | null;

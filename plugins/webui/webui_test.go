@@ -1388,7 +1388,7 @@ func TestHandleProviders(t *testing.T) {
 		t.Fatalf("response leaks the API key: %s", res.Body.String())
 	}
 	// no api_key in the body keeps the saved one
-	res = do(http.MethodPut, "/api/providers/q", `{"type":"anthropic","response_timeout":900,"idle_timeout":120,"models":[{"name":"big","id":"claude-big2"}]}`)
+	res = do(http.MethodPut, "/api/providers/q", `{"type":"anthropic","response_timeout":900,"idle_timeout":120,"models":[{"name":"big","id":"claude-big2","max_images":6}]}`)
 	if res.Code != http.StatusOK {
 		t.Fatalf("update: got %d: %s", res.Code, res.Body.String())
 	}
@@ -1396,8 +1396,11 @@ func TestHandleProviders(t *testing.T) {
 	if q.ResponseTimeout != 900 || q.IdleTimeout != 120 {
 		t.Fatalf("timeouts not saved: %+v", q)
 	}
+	if q.Models["big"].MaxImages != 6 {
+		t.Fatalf("max_images not saved: %+v", q.Models["big"])
+	}
 	var view providerView
-	if err := json.Unmarshal(res.Body.Bytes(), &view); err != nil || view.ResponseTimeout != 900 || view.IdleTimeout != 120 {
+	if err := json.Unmarshal(res.Body.Bytes(), &view); err != nil || view.ResponseTimeout != 900 || view.IdleTimeout != 120 || view.Models[0].MaxImages != 6 {
 		t.Fatalf("returned provider: %+v, %v", view, err)
 	}
 	if res := do(http.MethodPut, "/api/providers/q", `{"type":"anthropic","response_timeout":-1,"models":[]}`); res.Code != http.StatusBadRequest {
@@ -1447,6 +1450,7 @@ func TestHandleProviders(t *testing.T) {
 		"bad type":         `{"type":"nope"}`,
 		"duplicate model":  `{"type":"anthropic","models":[{"name":"a","id":"x"},{"name":"a","id":"y"}]}`,
 		"model without id": `{"type":"anthropic","models":[{"name":"a"}]}`,
+		"negative images":  `{"type":"anthropic","models":[{"name":"a","id":"x","max_images":-1}]}`,
 	} {
 		if res := do(http.MethodPut, "/api/providers/r", body); res.Code != http.StatusBadRequest {
 			t.Fatalf("%s: got %d, want 400", name, res.Code)

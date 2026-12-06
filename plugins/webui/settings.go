@@ -76,6 +76,7 @@ type modelView struct {
 	Name            string                  `json:"name"`
 	ID              string                  `json:"id"`
 	ContextWindow   int                     `json:"context_window"`
+	MaxImages       int                     `json:"max_images"`
 	Temperature     *float64                `json:"temperature"`
 	TopP            *float64                `json:"top_p"`
 	MaxOutputTokens *int                    `json:"max_output_tokens"`
@@ -101,6 +102,7 @@ func providerViewOf(name string, pc oneshot.ProviderConfig) providerView {
 			Name:            mName,
 			ID:              m.ID,
 			ContextWindow:   m.ContextWindow,
+			MaxImages:       m.MaxImages,
 			Temperature:     m.Temperature,
 			TopP:            m.TopP,
 			MaxOutputTokens: m.MaxOutputTokens,
@@ -198,6 +200,7 @@ func (s *server) handleSetProvider(w http.ResponseWriter, r *http.Request) {
 		pc.Models[mName] = oneshot.ModelConfig{
 			ID:              strings.TrimSpace(m.ID),
 			ContextWindow:   m.ContextWindow,
+			MaxImages:       m.MaxImages,
 			Temperature:     m.Temperature,
 			TopP:            m.TopP,
 			MaxOutputTokens: m.MaxOutputTokens,

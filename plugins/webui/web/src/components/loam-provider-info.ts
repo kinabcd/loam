@@ -11,6 +11,7 @@ interface ModelForm {
   name: string;
   id: string;
   context_window: string;
+  max_images: string;
   temperature: string;
   top_p: string;
   max_output_tokens: string;
@@ -40,6 +41,7 @@ function modelFormOf(m: ProviderModel): ModelForm {
     name: m.name,
     id: m.id,
     context_window: m.context_window ? String(m.context_window) : "",
+    max_images: m.max_images ? String(m.max_images) : "",
     temperature: str(m.temperature),
     top_p: str(m.top_p),
     max_output_tokens: str(m.max_output_tokens),
@@ -53,6 +55,7 @@ function modelOf(f: ModelForm): ProviderModel {
     name: f.name.trim(),
     id: f.id.trim(),
     context_window: Number(f.context_window) || 0,
+    max_images: Number(f.max_images) || 0,
     temperature: num(f.temperature),
     top_p: num(f.top_p),
     max_output_tokens: num(f.max_output_tokens),
@@ -64,6 +67,7 @@ const emptyModel: ModelForm = {
   name: "",
   id: "",
   context_window: "",
+  max_images: "",
   temperature: "",
   top_p: "",
   max_output_tokens: "",
@@ -217,8 +221,8 @@ export class LoamProviderInfo extends LitElement {
   #modelForm(m: ModelForm, i: number) {
     const input = (key: keyof ModelForm) => (e: Event) =>
       this.#setModel(i, { [key]: (e.target as HTMLInputElement).value });
-    const number = (key: keyof ModelForm, label: string, step = "1") => html`
-      <label>${label}<input type="number" min="0" step=${step} .value=${m[key]} placeholder="預設" @input=${input(key)} /></label>
+    const number = (key: keyof ModelForm, label: string, step = "1", placeholder = "預設") => html`
+      <label>${label}<input type="number" min="0" step=${step} .value=${m[key]} placeholder=${placeholder} @input=${input(key)} /></label>
     `;
     return html`
       <div class="group form">
@@ -237,7 +241,8 @@ export class LoamProviderInfo extends LitElement {
         <div class="fields">
           <label>名稱<input required .value=${m.name} @input=${input("name")} /></label>
           <label>Model ID<input required .value=${m.id} @input=${input("id")} /></label>
-          ${number("context_window", "Context window")} ${number("temperature", "Temperature", "any")}
+          ${number("context_window", "Context window")} ${number("max_images", "最多送出圖片數", "1", "不限")}
+          ${number("temperature", "Temperature", "any")}
           ${number("top_p", "Top P", "any")} ${number("max_output_tokens", "Max output tokens")}
           <label>
             Thinking

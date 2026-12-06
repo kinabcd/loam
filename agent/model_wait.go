@@ -21,10 +21,12 @@ type modelWait struct {
 	stop      chan struct{}
 }
 
-func startModelWait(step int, msgs Messages) *modelWait {
+// startModelWait starts watching a step's model call.
+//   - omitted: how many images of msgs were left out of the request
+func startModelWait(step int, msgs Messages, omitted int) *modelWait {
 	w := &modelWait{step: step, start: time.Now(), stop: make(chan struct{})}
 	w.last.Store(w.start.UnixNano())
-	slog.Debug("requesting model", "step", step, "messages", len(msgs), "images", countImages(msgs))
+	slog.Debug("requesting model", "step", step, "messages", len(msgs), "images", countImages(msgs), "omitted_images", omitted)
 	go w.warn()
 	return w
 }

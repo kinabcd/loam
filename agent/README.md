@@ -22,6 +22,7 @@ func New(cfg AgentConfig) (*Agent, error)
 | `ContextWindow` | model 的 context window；`<= 0` 時套用 `DefaultContextWindow`（64000） |
 | `Plugins` | plugin 清單，依序執行（見下） |
 | `MaxSteps` | 單回合最多 generation step 數；`<= 0` 時套用 `DefaultMaxSteps`（100） |
+| `MaxImages` | 歷史中最多送出幾張圖給 model；`<= 0` 表示不限（見 `Process`） |
 | `InsertedInput` | 可選；回傳回合進行中使用者插入的訊息。每一步的 tool result 接上後呼叫，回傳的訊息以 user 訊息接在 tool result 後面，跟下一步一起送出（沒有下一步就不會被取用） |
 
 ### 預設值
@@ -285,6 +286,7 @@ func (a *Agent) Process(ctx context.Context, userInput string, attachments ...At
 - `attachments` 可省略；`@檔案` 附件可用 `agent.ParseArgs` 從 CLI 參數解析。
 - `Process` 一律透過 `provider.LanguageModel.DoStream` 驅動 tool loop（見 `agent/loop.go`）；若任何 plugin 設了 `HookStepDelta`，串流增量會轉發給 hook，否則只消費不轉發。
 - `Agent` 本身不保存任何 session 狀態；持久化完全由 `SessionPlugin` 負責。
+- 設了 `MaxImages` 時，歷史中的圖超過上限，最舊的圖在送出時改成一行說明（有檔案路徑時附上，讓 model 需要時再讀一次）；存下的歷史不變。每次省略半個上限的張數，所以送出的歷史在兩批之間只會往後增加，provider 的 prompt cache 不會每步都失效。`Fork` 也套用同樣的限制。
 - model 呼叫失敗時，錯誤訊息（`發生錯誤：...`）成為該回合的回覆，已完成的步驟保留，`Process` 仍回傳該錯誤。
 - `ctx` 被取消時回合中斷：不再發起新的 model 呼叫，以 `InterruptedReply`（`（使用者中斷了這個回合）`，留在歷史中讓 model 知道工作停下的原因）結束，已完成的步驟保留；`HookAnswer`／`HookAfterChat` 改用不會被取消的 context 照常執行（回覆、存檔），`Process` 回傳 `context.Canceled`。
 - 每個回合結束時印一行 `Info` 等級的 `turn finished` log，帶 `reason` 與整個回合的 token 用量（`input_tokens`／`cache_read_tokens`／`cache_write_tokens`／`output_tokens`）。`reason` 是最後一步的 finish reason（例如 `stop`、`length`），或 `max_steps`（步數用完）、`interrupted`、`error`（附 `error` 欄位）、`command`（觸發指令，沒有呼叫模型）。

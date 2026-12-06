@@ -34,6 +34,7 @@ type Agent struct {
 	ContextWindow   int // > 0 always; defaulted in New
 	MaxOutputTokens int // > 0 always; defaulted in New
 	MaxSteps        int
+	MaxImages       int // how many images of the history are sent; 0 means all
 
 	// InsertedInput, when set, returns the user messages to insert into the
 	// running turn; see AgentConfig.InsertedInput.
@@ -51,6 +52,9 @@ type AgentConfig struct {
 	ContextWindow int
 	Plugins       Plugins
 	MaxSteps      int
+	// MaxImages is how many images of the history are sent to the model;
+	// older ones are left out. 0 means all.
+	MaxImages int
 	// InsertedInput returns the user messages sent while the turn runs. It
 	// is called once a step's tool results are in, and what it returns is
 	// appended after them and goes out with the next step.
@@ -84,6 +88,7 @@ func New(cfg AgentConfig) (*Agent, error) {
 		ContextWindow:   contextWindow,
 		MaxOutputTokens: maxOutput,
 		MaxSteps:        maxSteps,
+		MaxImages:       cfg.MaxImages,
 		InsertedInput:   cfg.InsertedInput,
 	}, nil
 }
@@ -132,7 +137,7 @@ func (a *Agent) Process(parentCtx context.Context, userInput string, attachments
 		reason = "command"
 	} else {
 		var err error
-		result, err = runToolLoop(ctx, a.Model, a.Params, req, a.MaxSteps, loopHooks{
+		result, err = runToolLoop(ctx, a.Model, a.Params, req, a.MaxSteps, a.MaxImages, loopHooks{
 			onBeforeStep: func(ctx Context, step int, msgs Messages) Messages {
 				return a.Plugins.BeforeStep(ctx, step, msgs)
 			},
@@ -232,7 +237,7 @@ func (a *Agent) Fork(ctx context.Context, req *TurnRequest, history Messages, pr
 		SystemPrompt:   req.SystemPrompt,
 		Tools:          req.Tools,
 	}
-	return runToolLoop(&agentContext{Context: ctx}, a.Model, a.Params, forkReq, maxSteps, loopHooks{})
+	return runToolLoop(&agentContext{Context: ctx}, a.Model, a.Params, forkReq, maxSteps, a.MaxImages, loopHooks{})
 }
 
 // finishDirectReply builds a single-step TurnResult for a reply that skips

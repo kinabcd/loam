@@ -74,6 +74,7 @@ func runToolLoop(
 	base provider.GenerateParams,
 	req *TurnRequest,
 	maxSteps int,
+	maxImages int,
 	hooks loopHooks,
 ) (*TurnResult, error) {
 	toolMap, err := buildToolMap(req.Tools)
@@ -85,9 +86,17 @@ func runToolLoop(
 	params.System = req.SystemPrompt
 	params.Tools = goai.ToolDefinitions(toolsToGoAITools(req.Tools))
 
+	// omitted is how many images the messages last sent left out
+	var omitted int
+	send := func(msgs Messages) []provider.Message {
+		var limited Messages
+		limited, omitted = limitImages(msgs, maxImages)
+		return limited.toProvider()
+	}
+
 	// Clone so the loop's appends never mutate the caller's slice.
 	msgs := append(Messages(nil), req.InitMessages...)
-	params.Messages = msgs.toProvider()
+	params.Messages = send(msgs)
 	// delta accumulates the assistant/tool round-trips produced by the loop;
 	// it is independent of msgs so an onBeforeStep that replaces the history
 	// (compaction) cannot corrupt the ResponseMessages delta.
@@ -117,10 +126,10 @@ func runToolLoop(
 		}
 		if hooks.onBeforeStep != nil {
 			msgs = hooks.onBeforeStep(ctx, step, msgs)
-			params.Messages = msgs.toProvider()
+			params.Messages = send(msgs)
 		}
 
-		wait := startModelWait(step, msgs)
+		wait := startModelWait(step, msgs, omitted)
 		sr, err := model.DoStream(ctx, params)
 		if err != nil {
 			wait.finish("", err)
@@ -184,7 +193,7 @@ func runToolLoop(
 			msgs = appendAssistantRoundTrip(msgs, ds.text, ds.reasoning, ds.toolCalls, nil, ds.content)
 			if hooks.onAfterStep != nil {
 				msgs = hooks.onAfterStep(ctx, step, msgs, contextTokens(ds.usage))
-				params.Messages = msgs.toProvider()
+				params.Messages = send(msgs)
 			}
 			break
 		}
@@ -197,11 +206,11 @@ func runToolLoop(
 		msgs = appendAssistantRoundTrip(msgs, ds.text, ds.reasoning, ds.toolCalls, toolMsgs, ds.content)
 		msgs = insertInput(msgs, step, hooks)
 		delta = append(delta, msgs[before:]...)
-		params.Messages = msgs.toProvider()
+		params.Messages = send(msgs)
 		params.ToolChoice = ""
 		if hooks.onAfterStep != nil {
 			msgs = hooks.onAfterStep(ctx, step, msgs, contextTokens(ds.usage))
-			params.Messages = msgs.toProvider()
+			params.Messages = send(msgs)
 		}
 	}
 

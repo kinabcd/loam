@@ -118,6 +118,9 @@ func validateProvider(name string, pc oneshot.ProviderConfig) error {
 		if m.ContextWindow < 0 {
 			return fmt.Errorf("gateway: provider %q: model %q: context_window cannot be negative", name, mName)
 		}
+		if m.MaxImages < 0 {
+			return fmt.Errorf("gateway: provider %q: model %q: max_images cannot be negative", name, mName)
+		}
 	}
 	return nil
 }
@@ -173,6 +176,7 @@ func (e configEntry) setModel(m oneshot.ModelConfig) error {
 		e.set("max_output_tokens", m.MaxOutputTokens, m.MaxOutputTokens == nil),
 		e.set("thinking", m.Thinking, m.Thinking == nil),
 		e.set("context_window", m.ContextWindow, m.ContextWindow == 0),
+		e.set("max_images", m.MaxImages, m.MaxImages == 0),
 	)
 }
 

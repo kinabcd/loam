@@ -919,9 +919,9 @@ async function scenario3(page) {
   await check('s3: full reply rendered', finalText.length > bubbleText.length, `before=${bubbleText.length} after=${finalText.length}`);
 }
 
-// ---- scenario 21: provider timeouts are edited on the provider page --------
+// ---- scenario 21: provider timeouts and image limit on the provider page ---
 async function scenario21(page) {
-  log('=== scenario 21: provider timeouts ===');
+  log('=== scenario 21: provider settings ===');
   // saving rewrites the config file, which belongs to the repository
   const configPath = path.join(WORK, 'gateway.json');
   const original = fs.readFileSync(configPath, 'utf8');
@@ -935,7 +935,7 @@ async function scenario21(page) {
 async function providerTimeouts(page, configPath) {
   const savedTimeouts = () => {
     const p = JSON.parse(fs.readFileSync(configPath, 'utf8')).providers.mock;
-    return { response: p.response_timeout, idle: p.idle_timeout };
+    return { response: p.response_timeout, idle: p.idle_timeout, images: p.models.default.max_images };
   };
   const openMock = async () => {
     await page.goto(WEBUI_PROXY + '/');
@@ -947,22 +947,26 @@ async function providerTimeouts(page, configPath) {
   await check('s21: empty means the default', (await page.inputValue('#response-timeout')) === '' &&
     (await page.getAttribute('#response-timeout', 'placeholder')) === '預設 600' &&
     (await page.getAttribute('#idle-timeout', 'placeholder')) === '預設 300');
+  const maxImages = page.getByLabel('最多送出圖片數');
+  await check('s21: no image limit by default', (await maxImages.inputValue()) === '' && (await maxImages.getAttribute('placeholder')) === '不限');
   await page.fill('#response-timeout', '900');
   await page.fill('#idle-timeout', '120');
+  await maxImages.fill('6');
   await page.locator('button.save').click();
   await waitFor(async () => savedTimeouts().response === 900, 5000, 'timeouts saved').catch(() => {});
   const saved = savedTimeouts();
-  await check('s21: timeouts written to the config', saved.response === 900 && saved.idle === 120, JSON.stringify(saved));
+  await check('s21: settings written to the config', saved.response === 900 && saved.idle === 120 && saved.images === 6, JSON.stringify(saved));
   await openMock();
-  await check('s21: timeouts shown after a reload', (await page.inputValue('#response-timeout')) === '900' &&
-    (await page.inputValue('#idle-timeout')) === '120');
+  await check('s21: settings shown after a reload', (await page.inputValue('#response-timeout')) === '900' &&
+    (await page.inputValue('#idle-timeout')) === '120' && (await maxImages.inputValue()) === '6');
   // back to the defaults, so the other scenarios run as before
   await page.fill('#response-timeout', '');
   await page.fill('#idle-timeout', '');
+  await maxImages.fill('');
   await page.locator('button.save').click();
   await waitFor(async () => savedTimeouts().response === undefined, 5000, 'timeouts cleared').catch(() => {});
   const cleared = savedTimeouts();
-  await check('s21: clearing removes them from the config', cleared.response === undefined && cleared.idle === undefined, JSON.stringify(cleared));
+  await check('s21: clearing removes them from the config', cleared.response === undefined && cleared.idle === undefined && cleared.images === undefined, JSON.stringify(cleared));
 }
 
 // ---- scenario 5: no duplicate streaming after a session switch ------------

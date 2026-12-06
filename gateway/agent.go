@@ -36,6 +36,7 @@ type Agent struct {
 	Model         provider.LanguageModel
 	Params        provider.GenerateParams
 	ContextWindow int
+	MaxImages     int
 	MaxSteps      int
 
 	Store    *session.Store
@@ -152,6 +153,7 @@ func newGatewayAgent(id string, ac GatewayAgentConfig, providers map[string]ones
 		Model:          model,
 		Params:         oneshot.BuildParams(p, m),
 		ContextWindow:  m.ContextWindow,
+		MaxImages:      m.MaxImages,
 		MaxSteps:       ac.MaxSteps,
 		Store:          store,
 		Sessions:       sessions,
@@ -208,6 +210,7 @@ func (a *Agent) newAgent(sessionID string) (*agent.Agent, error) {
 		Model:         a.Model,
 		Params:        a.Params,
 		ContextWindow: a.ContextWindow,
+		MaxImages:     a.MaxImages,
 		MaxSteps:      a.MaxSteps,
 		Plugins: []*agent.Plugin{
 			agentsmd.NewPlugin(a.Workspace),

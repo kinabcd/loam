@@ -42,6 +42,11 @@ function fullTime(iso: string): string {
   return new Date(iso).toLocaleString([], { hour12: false });
 }
 
+// whether a message has thinking, even when the history left it out
+function hasThinking(m: ViewMessage): boolean {
+  return !!m.thinking || !!m.has_thinking;
+}
+
 // A message shown with the assistant steps that follow it without text, so a
 // chain of tool calls takes one row of tags instead of a row each.
 interface Block {
@@ -611,16 +616,16 @@ export class LoamChat extends LitElement {
   #changed() {
     this.requestUpdate();
     tools.setItems(
-      this.#steps.flatMap((m) => m.tool_calls || []),
+      this.#steps,
       this.#turn ? this.#turn.messages.flatMap((m) => (m.tool_calls || []).map((t) => t.id)) : [],
     );
     thinking.setItems(
-      this.#steps.filter((m) => m.thinking),
+      this.#steps.filter((m) => hasThinking(m)),
       this.#turn ? this.#turn.messages : [],
     );
     details.setItems(
       this.#steps.flatMap((m): Detail[] => [
-        ...(m.thinking ? [{ kind: "thinking", message: m } as const] : []),
+        ...(hasThinking(m) ? [{ kind: "thinking", message: m } as const] : []),
         ...(m.tool_calls || []).map((t) => ({ kind: "tool", id: t.id }) as const),
       ]),
     );
@@ -1026,16 +1031,16 @@ export class LoamChat extends LitElement {
     // a message's thinking comes before its text, and sits with the tags when
     // it has none
     const tags = [
-      ...(m.thinking && !m.text ? [this.#thinkingTag(m)] : []),
+      ...(hasThinking(m) && !m.text ? [this.#thinkingTag(m)] : []),
       ...(m.tool_calls || []).map((t) => this.#toolTag(t)),
       ...b.rest.flatMap((s) => [
-        ...(s.thinking ? [this.#thinkingTag(s)] : []),
+        ...(hasThinking(s) ? [this.#thinkingTag(s)] : []),
         ...(s.tool_calls || []).map((t) => this.#toolTag(t)),
       ]),
     ];
     return html`
       <div class="msg ${m.role}">
-        ${m.thinking && m.text ? this.#thinkingTag(m) : nothing}
+        ${hasThinking(m) && m.text ? this.#thinkingTag(m) : nothing}
         ${m.images?.length ? html`<div class="images">${m.images.map((img) => this.#image(img))}</div>` : nothing}
         ${m.files?.length
           ? html`<div class="tools">

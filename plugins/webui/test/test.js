@@ -103,6 +103,11 @@ async function restartGateway() {
 }
 
 // seed a session with one page of history on disk (before the gateway starts)
+// waits until the open panel has read in the details the history left out
+async function detailsLoaded(page) {
+  await waitFor(async () => (await page.locator('#tool-panel .inner, #thinking-panel .body').filter({ hasText: '載入中' }).count()) === 0, 3000, 'details loaded').catch(() => {});
+}
+
 function seedSession(id, userText, assistantText) {
   const dir = path.join(WORK, '.loam', 'sessions', id);
   fs.mkdirSync(dir, { recursive: true });
@@ -508,6 +513,7 @@ async function scenario12(page) {
   await page.locator('.tool-tag').nth(0).click();
   await waitFor(async () => await panel.isVisible(), 3000, 'tool panel opens').catch(() => {});
   await check('s12: panel opens on click', await panel.isVisible());
+  await detailsLoaded(page);
   const text = await page.locator('#tool-panel .inner').innerText();
   await check('s12: panel shows the tool', text.includes('exec') && text.includes('ls -la') && text.includes('file-two.txt'), text.replace(/\s+/g, ' ').slice(0, 120));
   await check('s12: selected tag highlighted', (await page.locator('.tool-tag.selected').count()) === 1);
@@ -528,6 +534,7 @@ async function scenario12(page) {
 
   // the failed tool, and stepping back with the previous button
   await page.locator('.tool-tag').nth(1).click();
+  await detailsLoaded(page);
   const t2 = await page.locator('#tool-panel .inner').innerText();
   await check('s12: failed tool shown with its state', t2.includes('read_file') && t2.includes('失敗') && t2.includes('no such file'));
   await page.locator('#tool-panel button[title^="上一個"]').click();
@@ -1024,6 +1031,7 @@ async function scenario19(page) {
   if (!(await clickSessionRow(page, 0))) throw new Error('s19: no session row after reload');
   await waitFor(async () => (await chips().count()) > before, 10000, 'chip after reload').catch(() => {});
   await chips().last().click();
+  await detailsLoaded(page);
   await check('s19: recorded thinking shows after a reload', (await body()).includes('thought0 thought1'), await body());
   await chips().last().click();
   await check('s19: clicking the chip again closes the panel', !(await panel.isVisible()));
@@ -1053,11 +1061,14 @@ async function scenario20(page) {
   const body = () => page.locator('#thinking-panel .body').innerText().catch(() => '');
   const toolText = () => page.locator('#tool-panel .inner').innerText().catch(() => '');
   await tags.nth(0).click();
+  await detailsLoaded(page);
   await check('s20: the first thinking opens', (await thinkPanel.isVisible()) && (await body()) === 'first plan', await body());
   await check('s20: nothing before the first detail', await page.locator('#thinking-panel button[title="上一個"]').isDisabled());
   await page.locator('#thinking-panel button[title="下一個"]').click();
+  await detailsLoaded(page);
   await check('s20: next goes from thinking to its tool', (await toolPanel.isVisible()) && !(await thinkPanel.isVisible()) && (await toolText()).includes('one'), await toolText());
   await page.locator('#tool-panel button[title="下一個"]').click();
+  await detailsLoaded(page);
   await check('s20: next goes from a tool to the next thinking', (await thinkPanel.isVisible()) && (await body()) === 'second plan', await body());
   await page.locator('#thinking-panel button[title="上一個"]').click();
   await check('s20: previous goes back to the tool', (await toolPanel.isVisible()) && (await toolText()).includes('out one'), await toolText());

@@ -1,7 +1,7 @@
 // The details of the tool selected in the conversation.
 import { css, html, LitElement, nothing } from "lit";
 import { customElement } from "lit/decorators.js";
-import { details, StoreController, tools } from "../store.ts";
+import { details, loader, StoreController, tools, type ToolInfo } from "../store.ts";
 import { baseStyles, iconBtnStyles, monoFont, sidePanelStyles } from "../styles.ts";
 import "./loam-panel-resizer.ts";
 
@@ -76,7 +76,7 @@ export class LoamToolPanel extends LitElement {
 
   constructor() {
     super();
-    new StoreController(this, [tools, details]);
+    new StoreController(this, [tools, details, loader]);
   }
 
   override willUpdate() {
@@ -103,30 +103,42 @@ export class LoamToolPanel extends LitElement {
           <button class="close" @click=${() => tools.close()} title="關閉 (Esc)">✕</button>
         </header>
         <div class="tool-body">
-          <section>
-            <h4>
-              Input
-              ${tool.input ? html`<button class="copy" @click=${() => copy(tool.input!)}>複製</button>` : nothing}
-            </h4>
-            ${tool.input ? html`<pre>${tool.input}</pre>` : html`<span class="empty">（無）</span>`}
-          </section>
-          <section>
-            <h4>
-              Output
-              ${tool.output ? html`<button class="copy" @click=${() => copy(tool.output!)}>複製</button>` : nothing}
-            </h4>
-            ${info.output ? html`<pre class=${tool.is_error ? "error" : ""}>${info.output}</pre>` : nothing}
-            ${info.truncated
-              ? html`<button class="show-all" @click=${() => tools.showAllOutput()}>
-                  顯示全部（共 <span>${tool.output!.length}</span> 字元）
-                </button>`
-              : nothing}
-            ${tool.output
-              ? nothing
-              : html`<span class="empty">${info.state === "running" ? "（執行中…）" : "（無）"}</span>`}
-          </section>
+          ${info.detail === "loaded" ? this.#sections(info) : this.#pending(info)}
         </div>
       </div>
+    `;
+  }
+
+  #pending(info: ToolInfo) {
+    if (info.detail === "loading") return html`<span class="empty">（載入中…）</span>`;
+    return html`<button class="show-all" @click=${info.retry}>載入失敗，重試</button>`;
+  }
+
+  #sections(info: ToolInfo) {
+    const { tool } = info;
+    return html`
+      <section>
+        <h4>
+          Input
+          ${tool.input ? html`<button class="copy" @click=${() => copy(tool.input!)}>複製</button>` : nothing}
+        </h4>
+        ${tool.input ? html`<pre>${tool.input}</pre>` : html`<span class="empty">（無）</span>`}
+      </section>
+      <section>
+        <h4>
+          Output
+          ${tool.output ? html`<button class="copy" @click=${() => copy(tool.output!)}>複製</button>` : nothing}
+        </h4>
+        ${info.output ? html`<pre class=${tool.is_error ? "error" : ""}>${info.output}</pre>` : nothing}
+        ${info.truncated
+          ? html`<button class="show-all" @click=${() => tools.showAllOutput()}>
+              顯示全部（共 <span>${tool.output!.length}</span> 字元）
+            </button>`
+          : nothing}
+        ${tool.output
+          ? nothing
+          : html`<span class="empty">${info.state === "running" ? "（執行中…）" : "（無）"}</span>`}
+      </section>
     `;
   }
 }

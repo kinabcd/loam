@@ -2,7 +2,7 @@
 import { css, html, LitElement, nothing } from "lit";
 import { customElement, query } from "lit/decorators.js";
 import type { ViewMessage } from "../api.ts";
-import { details, StoreController, thinking } from "../store.ts";
+import { details, loader, StoreController, thinking, type ThinkingInfo } from "../store.ts";
 import { baseStyles, iconBtnStyles, sidePanelStyles } from "../styles.ts";
 import "./loam-panel-resizer.ts";
 
@@ -30,6 +30,18 @@ export class LoamThinkingPanel extends LitElement {
         white-space: pre-wrap;
         word-break: break-word;
       }
+      .empty {
+        font-style: italic;
+      }
+      .retry {
+        background: none;
+        border: 1px solid var(--border);
+        color: var(--muted);
+        border-radius: 6px;
+        padding: 2px 8px;
+        font-size: 11px;
+        cursor: pointer;
+      }
     `,
   ];
 
@@ -41,7 +53,7 @@ export class LoamThinkingPanel extends LitElement {
 
   constructor() {
     super();
-    new StoreController(this, [thinking, details]);
+    new StoreController(this, [thinking, details, loader]);
   }
 
   // layout is only read once the panel is on screen: reading it while the
@@ -72,6 +84,12 @@ export class LoamThinkingPanel extends LitElement {
     if (b) this.#follow = b.scrollHeight - b.scrollTop - b.clientHeight < 40;
   }
 
+  #body(info: ThinkingInfo) {
+    if (info.detail === "loaded") return info.message.thinking;
+    if (info.detail === "loading") return html`<span class="empty">（載入中…）</span>`;
+    return html`<button class="retry" @click=${() => loader.load(info.message)}>載入失敗，重試</button>`;
+  }
+
   override render() {
     const info = thinking.info;
     if (!info) return nothing;
@@ -87,7 +105,7 @@ export class LoamThinkingPanel extends LitElement {
           <button @click=${() => details.step(here, 1)} ?disabled=${!details.neighbor(here, 1)} title="下一個">↓</button>
           <button class="close" @click=${() => thinking.close()} title="關閉 (Esc)">✕</button>
         </header>
-        <div class="body" @scroll=${this.#onScroll}>${info.message.thinking}</div>
+        <div class="body" @scroll=${this.#onScroll}>${this.#body(info)}</div>
       </div>
     `;
   }

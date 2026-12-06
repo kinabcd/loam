@@ -51,6 +51,16 @@ export interface ViewMessage {
   thinking?: string;
   tool_calls?: ViewTool[];
   time?: string; // RFC 3339; absent for messages saved before it was recorded
+  // set on a history message whose thinking and tools' input and output were
+  // left out, to be read with api.message
+  has_thinking?: boolean;
+  detail?: MessageRef;
+}
+
+// where a message whose details were left out is kept
+export interface MessageRef {
+  page: string;
+  index: number;
 }
 
 export interface HistoryPage {
@@ -286,6 +296,10 @@ export const api = {
 
   history: (agent: string, id: string, before: string) =>
     request<History>(sessionURL(agent, id) + "/history?before=" + enc(before)),
+
+  // a history message in full
+  message: (agent: string, id: string, ref: MessageRef) =>
+    request<ViewMessage>(sessionURL(agent, id) + "/pages/" + enc(ref.page) + "/messages/" + ref.index),
 
   listFiles: async (agent: string, dir: string) =>
     (await request<{ entries: FileEntry[] }>(agentURL(agent) + "/files?path=" + enc(dir))).entries,

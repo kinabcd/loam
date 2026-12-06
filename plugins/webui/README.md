@@ -35,6 +35,7 @@
 | `GET` | `/api/agents/{agent}` | 單一 agent 的資訊：執行中的設定、`config`（`gateway.json` 中的設定）、`models`（可選的 model）、預設值 |
 | `PUT` | `/api/agents/{agent}/config` | 修改 agent 設定 `{name, model, max_steps, workspace, loam_path}`（數字 0、字串空表示預設）並寫回 `gateway.json`，回傳更新後的資訊；設定無效回 400；agent 會以新設定重建（見 `gateway/README.md`） |
 | `GET` | `/api/agents/{agent}/sessions/{id}/history` | 對話紀錄，游標分頁（見下） |
+| `GET` | `/api/agents/{agent}/sessions/{id}/pages/{page}/messages/{index}` | 一則歷史訊息的完整內容（含 thinking 與 tool 的 input、output），`index` 是該訊息在 page 渲染結果中的位置 |
 | `POST` | `/api/agents/{agent}/sessions` | 建立新 session，回傳 `{id}` |
 | `PUT` | `/api/agents/{agent}/sessions/{id}/summary` | 修改 session 摘要 `{summary}`，回 204；空字串表示讓下一輪的訊息成為新摘要 |
 | `DELETE` | `/api/agents/{agent}/sessions/{id}` | 刪除 session（歷史、頁面、摘要）；回 204，該 session 正在工作時回 409 |
@@ -58,6 +59,7 @@
 - 整頁回傳：從最新頁往前收，收滿 `limit` 個 step 為止，所以實際 step 數可能略超 `limit`。
 - 不帶 `before` 時從最新頁往前收；帶 `before` 時從該頁的前一頁往前收（`before` 未知回 404）。
 - 前端先載入最新一批，使用者往上滑動時以 `before=<最舊頁 ID>` 取更早的頁並 prepend。
+- 不含 thinking 與 tool 的 input、output，只保留顯示標籤所需的欄位（tool 的名稱、emoji、是否失敗、`shown`）。被省略的訊息帶 `has_thinking`（有 thinking 時）與 `detail: {page, index}`，前端開啟 tool 或 thinking 面板時才以 message API 讀入。
 
 ## 3. SSE
 
@@ -75,7 +77,7 @@
 
 | type | 欄位 | 說明 |
 |---|---|---|
-| `history` | `{pages, has_more}` | 最近的 pages（step 數上限同 history API），訂閱後 server 主動送一次。有回合進行中時是「該回合開始時」的歷史，不含進行中的回合；更早的 pages 以 history API 的 `before` 取得 |
+| `history` | `{pages, has_more}` | 最近的 pages（step 數上限同 history API，同樣省略 thinking 與 tool 細節），訂閱後 server 主動送一次。有回合進行中時是「該回合開始時」的歷史，不含進行中的回合；更早的 pages 以 history API 的 `before` 取得 |
 | `turn` | `{turn}` | 目前進行中的回合 `{id, messages, answered}`，沒有則為 `null`。`messages` 依序含該回合至今的所有訊息（user 與 assistant 可交錯，`{role, text, images, files, thinking, tool_calls, time}`；user 訊息的 `images` 是圖片 `{path}`（讀自的檔案，上傳的圖片以 media API 讀取）或沒有檔案時的 `{url}`（data URI），`files` 是其他附件的 `{media_type, filename}`），訂閱時與回合開始時送出 |
 | `delta` | `{turn, index, role, text, thinking, images, files, time}` | 第 `index` 則訊息的文字或 thinking 增量（一次只帶其中一個）；`role` 為 `assistant`（streaming 輸出）或 `user`（插入的訊息，一次帶完整的文字與附件）。`index` 等於目前訊息數時表示新訊息，`time` 為該訊息的時間 |
 | `tool-call` | `{turn, index, tool, time}` | 第 `index` 則 assistant 訊息開始執行 tool，`tool` 為 `{id, name, emoji, input, output, is_error, shown}`（`shown` 是成功的 `show_to_user` 給使用者看的檔案 `{path, image}`），`time` 同 `delta` |

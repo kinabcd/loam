@@ -717,6 +717,7 @@ func TestHandleHistoryRendersToolCalls(t *testing.T) {
 		Messages: agent.Messages{
 			{Role: agent.RoleUser, Content: []agent.Part{{Type: agent.PartText, Text: "run it"}}},
 			{Role: agent.RoleAssistant, Content: []agent.Part{
+				{Type: agent.PartReasoning, Text: "let me look"},
 				{Type: agent.PartToolCall, ToolCallID: "tc1", ToolName: "exec", ToolEmoji: "⚡️", ToolInput: json.RawMessage(`{"cmd":"ls"}`)},
 			}},
 			{Role: agent.RoleTool, Content: []agent.Part{
@@ -745,12 +746,40 @@ func TestHandleHistoryRendersToolCalls(t *testing.T) {
 	if len(tools) != 1 {
 		t.Fatalf("got %d tool calls, want 1", len(tools))
 	}
+	// the history leaves out the thinking and the tool's input and output
 	tool := tools[0].(map[string]any)
-	if tool["name"] != "exec" || tool["emoji"] != "⚡️" || tool["output"] != "file.txt" || tool["is_error"] != false {
+	if tool["name"] != "exec" || tool["emoji"] != "⚡️" || tool["is_error"] != false || tool["input"] != nil || tool["output"] != nil {
 		t.Fatalf("got tool %v", tool)
 	}
-	if msgs[2].(map[string]any)["text"] != "done" {
-		t.Fatalf("got final message %v", msgs[2])
+	if assistant["thinking"] != nil || assistant["has_thinking"] != true {
+		t.Fatalf("got assistant %v", assistant)
+	}
+	detail := assistant["detail"].(map[string]any)
+	if detail["page"] != "page-1" || detail["index"] != float64(1) {
+		t.Fatalf("got detail %v", detail)
+	}
+	final := msgs[2].(map[string]any)
+	if final["text"] != "done" || final["detail"] != nil {
+		t.Fatalf("got final message %v", final)
+	}
+
+	// and the message endpoint gives them back
+	full := getJSON(t, s.handler(), "/api/agents/test-agent/sessions/sess-1/pages/page-1/messages/1")
+	tool = full["tool_calls"].([]any)[0].(map[string]any)
+	if full["thinking"] != "let me look" || tool["output"] != "file.txt" || tool["input"] != "{\n  \"cmd\": \"ls\"\n}" {
+		t.Fatalf("got full message %v", full)
+	}
+	for path, want := range map[string]int{
+		"/api/agents/test-agent/sessions/sess-1/pages/page-1/messages/3":      http.StatusNotFound,
+		"/api/agents/test-agent/sessions/sess-1/pages/page-1/messages/x":      http.StatusBadRequest,
+		"/api/agents/test-agent/sessions/sess-1/pages/nope/messages/0":        http.StatusNotFound,
+		"/api/agents/test-agent/sessions/sess-1/pages/..%2Fsess-1/messages/0": http.StatusBadRequest,
+	} {
+		res := httptest.NewRecorder()
+		s.handler().ServeHTTP(res, httptest.NewRequest(http.MethodGet, path, nil))
+		if res.Code != want {
+			t.Errorf("GET %s: got %d, want %d", path, res.Code, want)
+		}
 	}
 }
 

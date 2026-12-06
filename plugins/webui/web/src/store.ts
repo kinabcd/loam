@@ -405,12 +405,57 @@ const OUTPUT_LIMIT = 100000;
 
 export type ToolState = "error" | "done" | "running";
 
+// whether a message's details are still to be read, being read, or failed
+export type DetailState = "loaded" | "loading" | "failed";
+
+// Reads in the details the history left out of a message, when a panel
+// shows them.
+class DetailLoaderStore extends Store {
+  #loading = new Set<ViewMessage>();
+  #failed = new Set<ViewMessage>();
+
+  stateOf(m: ViewMessage): DetailState {
+    if (!m.detail) return "loaded";
+    return this.#failed.has(m) ? "failed" : "loading";
+  }
+
+  // fills in m's thinking and its tools' input and output
+  load(m: ViewMessage) {
+    const ref = m.detail;
+    const { agent, session } = nav;
+    if (!ref || !agent || !session || this.#loading.has(m)) return;
+    this.#loading.add(m);
+    this.#failed.delete(m);
+    api
+      .message(agent, session, ref)
+      .then((full) => {
+        m.thinking = full.thinking;
+        for (const t of m.tool_calls || []) {
+          const f = full.tool_calls?.find((x) => x.id === t.id);
+          if (f) {
+            t.input = f.input;
+            t.output = f.output;
+          }
+        }
+        delete m.detail;
+      })
+      .catch(() => this.#failed.add(m))
+      .finally(() => {
+        this.#loading.delete(m);
+        this.changed();
+      });
+    this.changed();
+  }
+}
+
 export interface ToolInfo {
   tool: ViewTool;
   state: ToolState;
   status: string;
   output: string;
   truncated: boolean;
+  detail: DetailState;
+  retry: () => void;
 }
 
 const STATUS: Record<ToolState, string> = { error: "失敗", done: "完成", running: "執行中…" };
@@ -419,6 +464,7 @@ const STATUS: Record<ToolState, string> = { error: "失敗", done: "完成", run
 // store decides which one is shown and how.
 class ToolsStore extends Store {
   items: ViewTool[] = []; // every tool of the conversation, in order
+  #owners = new Map<string, ViewMessage>(); // tool id -> its message
   liveIds: string[] = []; // ids of the tools in the running turn
   // the selected tool is found again by id because a finished turn replaces
   // its tool objects with the recorded ones
@@ -437,11 +483,20 @@ class ToolsStore extends Store {
     });
   }
 
-  // called by the conversation whenever its tools change
-  setItems(items: ViewTool[], liveIds: string[]) {
-    this.items = items;
+  // called by the conversation whenever its messages change
+  setItems(messages: ViewMessage[], liveIds: string[]) {
+    this.#owners = new Map(messages.flatMap((m) => (m.tool_calls || []).map((t) => [t.id, m] as const)));
+    this.items = messages.flatMap((m) => m.tool_calls || []);
     this.liveIds = liveIds;
+    this.#loadSelected();
     this.changed();
+  }
+
+  // the history that replaced the messages may have left the shown tool's
+  // details out again
+  #loadSelected() {
+    const owner = this.selectedId != null ? this.#owners.get(this.selectedId) : undefined;
+    if (owner) loader.load(owner);
   }
 
   // the selected tool with how to present it, or null when none is shown
@@ -454,12 +509,15 @@ class ToolsStore extends Store {
     const state: ToolState = tool.is_error ? "error" : tool.output ? "done" : live ? "running" : "done";
     const output = tool.output || "";
     const truncated = !this.showAll && output.length > OUTPUT_LIMIT;
+    const owner = this.#owners.get(tool.id);
     return {
       tool,
       state,
       status: STATUS[state],
       output: truncated ? output.slice(0, OUTPUT_LIMIT) : output,
       truncated,
+      detail: owner ? loader.stateOf(owner) : "loaded",
+      retry: () => owner && loader.load(owner),
     };
   }
 
@@ -472,6 +530,7 @@ class ToolsStore extends Store {
     if (!panel.request("tool")) return;
     this.showAll = false;
     this.selectedId = id;
+    this.#loadSelected();
     this.changed();
   }
 
@@ -491,6 +550,7 @@ class ToolsStore extends Store {
 export interface ThinkingInfo {
   message: ViewMessage;
   running: boolean;
+  detail: DetailState;
 }
 
 // The thinking panel. The conversation publishes its messages that carry
@@ -529,7 +589,7 @@ class ThinkingStore extends Store {
     if (!this.items.includes(m)) return null;
     // still thinking until the message moves on to its answer or tools
     const running = this.live.includes(m) && !m.text && !m.tool_calls?.length;
-    return { message: m, running };
+    return { message: m, running, detail: loader.stateOf(m) };
   }
 
   // selecting the shown message again closes the panel
@@ -540,6 +600,7 @@ class ThinkingStore extends Store {
     }
     if (!panel.request("thinking")) return;
     this.selected = m;
+    loader.load(m);
     this.changed();
   }
 
@@ -597,6 +658,7 @@ export const openFile = new OpenFileStore();
 export const sessionFiles = new SessionFilesStore();
 export const attach = new AttachStore();
 export const panel = new PanelStore();
+export const loader = new DetailLoaderStore();
 export const tools = new ToolsStore();
 export const thinking = new ThinkingStore();
 export const details = new DetailsStore();

@@ -63,6 +63,7 @@ func (s *server) handler() http.Handler {
 	mux.HandleFunc("DELETE /api/providers/{name}", s.handleDeleteProvider)
 	mux.HandleFunc("PUT /api/agents/{agent}/config", s.handleSetAgentConfig)
 	mux.HandleFunc("GET /api/agents/{agent}/sessions/{id}/history", s.handleHistory)
+	mux.HandleFunc("GET /api/agents/{agent}/sessions/{id}/pages/{page}/messages/{index}", s.handleMessage)
 	mux.HandleFunc("POST /api/agents/{agent}/sessions", s.handleCreateSession)
 	mux.HandleFunc("POST /api/agents/{agent}/sessions/{id}/messages", s.handleSendMessage)
 	mux.HandleFunc("POST /api/agents/{agent}/sessions/{id}/cancel", s.handleCancelTurn)
@@ -256,6 +257,18 @@ type viewMessage struct {
 	Thinking  string      `json:"thinking,omitempty"`
 	ToolCalls []viewTool  `json:"tool_calls,omitempty"`
 	Time      time.Time   `json:"time,omitzero"`
+
+	// set when the thinking and the tools' input and output were left out,
+	// to be read through handleMessage
+	HasThinking bool       `json:"has_thinking,omitempty"`
+	Detail      *detailRef `json:"detail,omitempty"`
+}
+
+// detailRef locates a message whose details were left out: its index among
+// the rendered messages of its page.
+type detailRef struct {
+	Page  string `json:"page"`
+	Index int    `json:"index"`
 }
 
 // viewImage is an image attached to a user message: the file it was read
@@ -358,6 +371,9 @@ func (s *server) historyWindow(ga *gateway.Agent, sessionID, start string, keep,
 			p.Messages = p.Messages[:keep]
 		}
 		msgs := renderMessages(p.Messages)
+		for i := range msgs {
+			stripDetails(&msgs[i], p.ID, i)
+		}
 		steps += len(msgs)
 		out = append(out, historyPage{
 			ID:        p.ID,
@@ -368,6 +384,63 @@ func (s *server) historyWindow(ga *gateway.Agent, sessionID, start string, keep,
 	}
 	slices.Reverse(out)
 	return out, id != "", nil
+}
+
+// stripDetails leaves out a message's thinking and its tools' input and
+// output, keeping what the conversation shows without opening them.
+func stripDetails(m *viewMessage, page string, index int) {
+	if m.Thinking == "" && len(m.ToolCalls) == 0 {
+		return
+	}
+	m.HasThinking = m.Thinking != ""
+	m.Thinking = ""
+	for i := range m.ToolCalls {
+		m.ToolCalls[i].Input = ""
+		m.ToolCalls[i].Output = ""
+	}
+	m.Detail = &detailRef{Page: page, Index: index}
+}
+
+// handleMessage returns one rendered message of a page in full, for a
+// message whose details the history left out.
+func (s *server) handleMessage(w http.ResponseWriter, r *http.Request) {
+	agentID := r.PathValue("agent")
+	ga, ok := s.agentByID(agentID)
+	if !ok {
+		writeError(w, http.StatusNotFound, "agent not found: "+agentID)
+		return
+	}
+	index, err := strconv.Atoi(r.PathValue("index"))
+	if err != nil || index < 0 {
+		writeError(w, http.StatusBadRequest, "invalid index: "+r.PathValue("index"))
+		return
+	}
+	sessionID, pageID := r.PathValue("id"), r.PathValue("page")
+	if !plainName(sessionID) || !plainName(pageID) {
+		writeError(w, http.StatusBadRequest, "invalid session or page")
+		return
+	}
+	p, err := ga.Store.LoadPage(sessionID, pageID)
+	if errors.Is(err, os.ErrNotExist) {
+		writeError(w, http.StatusNotFound, "unknown page: "+r.PathValue("page"))
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to load page: "+err.Error())
+		return
+	}
+	msgs := renderMessages(p.Messages)
+	if index >= len(msgs) {
+		writeError(w, http.StatusNotFound, "unknown message")
+		return
+	}
+	writeJSON(w, http.StatusOK, msgs[index])
+}
+
+// plainName reports whether an ID names one file in its directory, so it
+// cannot reach outside the session store.
+func plainName(id string) bool {
+	return id != "" && id != "." && id != ".." && !strings.ContainsAny(id, `/\`)
 }
 
 // historyEvent is the recent history of the session with the given key.

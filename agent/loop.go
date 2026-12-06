@@ -120,11 +120,15 @@ func runToolLoop(
 			params.Messages = msgs.toProvider()
 		}
 
+		wait := startModelWait(step, msgs)
 		sr, err := model.DoStream(ctx, params)
 		if err != nil {
+			wait.finish("", err)
 			return partial(), err
 		}
-		ds := drainStep(sr.Stream, hooks.onStepDelta, step)
+		wait.responded()
+		ds := drainStep(sr.Stream, hooks.onStepDelta, step, wait)
+		wait.finish(string(ds.finishReason), ds.err)
 		if ds.err != nil {
 			return partial(), ds.err
 		}
@@ -229,7 +233,7 @@ func insertInput(msgs Messages, step int, hooks loopHooks) Messages {
 // only), reasoning parts, complete tool calls, usage, finish reason, response
 // metadata, and sources. It also forwards text/thinking deltas to
 // onStepDelta as they arrive.
-func drainStep(source <-chan provider.StreamChunk, onStepDelta func(step int, thinking string, text string), step int) drainResult {
+func drainStep(source <-chan provider.StreamChunk, onStepDelta func(step int, thinking string, text string), step int, wait *modelWait) drainResult {
 	var (
 		textBuf   strings.Builder
 		reasoning reasoningAccumulator
@@ -237,6 +241,7 @@ func drainStep(source <-chan provider.StreamChunk, onStepDelta func(step int, th
 	)
 
 	for chunk := range source {
+		wait.chunk()
 		switch chunk.Type {
 		case provider.ChunkText:
 			textBuf.WriteString(chunk.Text)

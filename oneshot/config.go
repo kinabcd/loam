@@ -26,6 +26,12 @@ type ProviderConfig struct {
 	BaseURL string                 `json:"base_url"`
 	APIKey  string                 `json:"api_key"`
 	Models  map[string]ModelConfig `json:"models"`
+	// ResponseTimeout is how many seconds a response may take to start;
+	// 0 means DefaultResponseTimeout.
+	ResponseTimeout int `json:"response_timeout,omitempty"`
+	// IdleTimeout is how many seconds a started response may go without
+	// output; 0 means DefaultIdleTimeout.
+	IdleTimeout int `json:"idle_timeout,omitempty"`
 }
 
 // ModelConfig configures a single named model under a provider.
@@ -84,8 +90,17 @@ func (c *Config) Resolve(modelOverride string) (ProviderConfig, ModelConfig, err
 }
 
 // BuildModel constructs the goai provider.LanguageModel for p, using modelID
-// as the actual model identifier sent to the provider.
+// as the actual model identifier sent to the provider. Its calls fail when
+// the provider stops answering for longer than p's timeouts.
 func BuildModel(p ProviderConfig, modelID string) (provider.LanguageModel, error) {
+	model, err := buildModel(p, modelID)
+	if err != nil {
+		return nil, err
+	}
+	return &timeoutModel{LanguageModel: model, response: p.responseTimeout(), idle: p.idleTimeout()}, nil
+}
+
+func buildModel(p ProviderConfig, modelID string) (provider.LanguageModel, error) {
 	switch p.Type {
 	case "anthropic":
 		return anthropic.Chat(modelID, anthropicOpts(p)...), nil
@@ -104,7 +119,7 @@ func BuildModel(p ProviderConfig, modelID string) (provider.LanguageModel, error
 }
 
 func anthropicOpts(p ProviderConfig) []anthropic.Option {
-	var opts []anthropic.Option
+	opts := []anthropic.Option{anthropic.WithHTTPClient(httpClient(p.responseTimeout()))}
 	if p.BaseURL != "" {
 		opts = append(opts, anthropic.WithBaseURL(p.BaseURL))
 	}
@@ -115,7 +130,7 @@ func anthropicOpts(p ProviderConfig) []anthropic.Option {
 }
 
 func openaiOpts(p ProviderConfig) []openai.Option {
-	var opts []openai.Option
+	opts := []openai.Option{openai.WithHTTPClient(httpClient(p.responseTimeout()))}
 	if p.BaseURL != "" {
 		opts = append(opts, openai.WithBaseURL(p.BaseURL))
 	}
@@ -126,7 +141,7 @@ func openaiOpts(p ProviderConfig) []openai.Option {
 }
 
 func googleOpts(p ProviderConfig) []google.Option {
-	var opts []google.Option
+	opts := []google.Option{google.WithHTTPClient(httpClient(p.responseTimeout()))}
 	if p.BaseURL != "" {
 		opts = append(opts, google.WithBaseURL(p.BaseURL))
 	}
@@ -137,7 +152,7 @@ func googleOpts(p ProviderConfig) []google.Option {
 }
 
 func compatOpts(p ProviderConfig) []compat.Option {
-	var opts []compat.Option
+	opts := []compat.Option{compat.WithHTTPClient(httpClient(p.responseTimeout()))}
 	if p.BaseURL != "" {
 		opts = append(opts, compat.WithBaseURL(p.BaseURL))
 	}

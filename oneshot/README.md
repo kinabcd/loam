@@ -45,6 +45,8 @@
 | `providers.<key>.type` | `anthropic`／`openai`／`google`／`openai-compat` |
 | `providers.<key>.base_url` | 自訂 API endpoint；`openai-compat` 必填，其餘可留空 |
 | `providers.<key>.api_key` | API 金鑰；可留空（自動讀取環境變數） |
+| `providers.<key>.response_timeout` | 送出請求後等回應開始的秒數，超過就讓該回合以錯誤結束；預設 600。llama.cpp 要處理完整個 prompt（含圖片）才會開始回應 |
+| `providers.<key>.idle_timeout` | 回應開始後，最多可以多少秒沒有輸出；預設 300 |
 | `providers.<key>.models.<key>.id` | 實際送給 provider 的 model ID |
 | `providers.<key>.models.<key>.temperature` | 生成參數；未填則使用 provider 預設值 |
 | `providers.<key>.models.<key>.top_p` | 同上 |

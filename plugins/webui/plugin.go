@@ -94,6 +94,7 @@ func (p *Plugin) hookGatewayStart(ctx context.Context, g *gateway.Gateway) {
 			slog.Error("webui: server error", "error", err)
 		}
 	}()
+	go s.watcher.run(ctx)
 	go func() {
 		<-ctx.Done()
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

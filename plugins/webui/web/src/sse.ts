@@ -105,3 +105,16 @@ export class SseClient {
 
 // The page's one SSE connection.
 export const stream = new SseClient();
+
+// a workspace file's event: {version}, with version "" when the file is gone
+export const fileEvent = (agent: string, path: string) => `file:${agent}/${path}`;
+
+// a workspace directory's event: {entries}, or {missing: true} when it cannot
+// be listed; "" is the workspace root
+export const dirEvent = (agent: string, dir: string) => `dir:${agent}/${dir || "."}`;
+
+// listens to an event until the returned function is called
+export function watch(name: string, fn: Listener): () => void {
+  stream.addEventListener(name, fn);
+  return () => stream.removeEventListener(name, fn);
+}

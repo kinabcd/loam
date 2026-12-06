@@ -61,7 +61,6 @@ func TestFilesAPI(t *testing.T) {
 	if data, _ := os.ReadFile(filepath.Join(ws, "b.txt")); string(data) != "changed!" {
 		t.Fatalf("file = %q", data)
 	}
-	rec = fileReq(t, s, "GET", "/api/agents/test-agent/file/version?path=b.txt", "")
 	var v struct{ Version string }
 	must(json.Unmarshal(rec.Body.Bytes(), &v))
 	if v.Version == f.Version {

@@ -297,9 +297,6 @@ export const api = {
   rawFileURL: (agent: string, path: string, version: string) =>
     agentURL(agent) + "/file/raw?path=" + enc(path) + "&v=" + enc(version),
 
-  fileVersion: async (agent: string, path: string) =>
-    (await request<{ version: string }>(agentURL(agent) + "/file/version?path=" + enc(path))).version,
-
   writeFile: async (agent: string, path: string, content: string) =>
     (await request<{ version: string }>(agentURL(agent) + "/file?path=" + enc(path), jsonBody("PUT", { content })))
       .version,

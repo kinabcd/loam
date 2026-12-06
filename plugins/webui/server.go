@@ -32,19 +32,22 @@ const maxHistoryLimit = 200
 
 // server holds the state the HTTP handlers need.
 type server struct {
-	gw  *gateway.Gateway
-	hub *hub
+	gw      *gateway.Gateway
+	hub     *hub
+	watcher *watcher
 	// tells browsers the agent list changed
 	notifyAgents func()
 }
 
 // newServer creates the server state for the web UI.
 func (p *Plugin) newServer(g *gateway.Gateway) *server {
-	return &server{
+	s := &server{
 		gw:           g,
 		hub:          p.hub,
 		notifyAgents: p.notifySessions,
 	}
+	s.watcher = newWatcher(s)
+	return s
 }
 
 // handler builds the HTTP handler for the web UI server.
@@ -70,7 +73,6 @@ func (s *server) handler() http.Handler {
 	mux.HandleFunc("GET /api/agents/{agent}/media", s.handleMedia)
 	mux.HandleFunc("GET /api/agents/{agent}/files", s.handleListFiles)
 	mux.HandleFunc("GET /api/agents/{agent}/file", s.handleReadFile)
-	mux.HandleFunc("GET /api/agents/{agent}/file/version", s.handleFileVersion)
 	mux.HandleFunc("GET /api/agents/{agent}/file/raw", s.handleRawFile)
 	mux.HandleFunc("PUT /api/agents/{agent}/file", s.handleWriteFile)
 	mux.HandleFunc("GET /api/stream", s.handleStream)
@@ -746,7 +748,7 @@ func writeSSE(w http.ResponseWriter, name string, data any) {
 
 // limits on a listen request, so one client cannot grow the hub unboundedly
 const (
-	maxListenNames   = 64
+	maxListenNames   = 256
 	maxListenNameLen = 256
 )
 
@@ -778,8 +780,12 @@ func (s *server) handleStreamListen(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "unknown connection")
 		return
 	}
-	for _, key := range added {
-		go s.sendHistory(c, key)
+	for _, name := range added {
+		if key, ok := strings.CutPrefix(name, sessionEventPrefix); ok {
+			go s.sendHistory(c, key)
+		} else if isWatchEvent(name) {
+			go s.watcher.sendCurrent(c, name)
+		}
 	}
 	w.WriteHeader(http.StatusOK)
 }

@@ -1,7 +1,6 @@
 package webui
 
 import (
-	"strings"
 	"sync"
 	"time"
 )
@@ -319,7 +318,7 @@ func (h *hub) subscribeConn(id string) *hubConn {
 // setConnEvents updates the event names a connection listens to; the global
 // events are always kept. seq numbers the requests of one connection: one
 // that is not newer than the last accepted is ignored, so a late old request
-// cannot overwrite a newer one. It returns the connection and the sessions
+// cannot overwrite a newer one. It returns the connection and the names
 // newly subscribed to, whose current state the caller must send; the
 // connection is nil when it is gone.
 func (h *hub) setConnEvents(id string, seq int64, names []string) (*hubConn, []string) {
@@ -358,9 +357,7 @@ func (h *hub) setConnEvents(id string, seq int64, names []string) (*hubConn, []s
 			continue
 		}
 		h.subscribeLocked(n, c)
-		if sessionID, ok := strings.CutPrefix(n, sessionEventPrefix); ok {
-			added = append(added, sessionID)
-		}
+		added = append(added, n)
 	}
 	for n := range old {
 		if _, keep := new[n]; !keep {
@@ -421,6 +418,27 @@ func (h *hub) sendLocked(c *hubConn, ev sseEvent) {
 	default:
 		h.dropLocked(c)
 	}
+}
+
+// send queues ev for c alone.
+func (h *hub) send(c *hubConn, ev sseEvent) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.sendLocked(c, ev)
+}
+
+// namesMatching returns the event names that have subscribers and satisfy
+// match.
+func (h *hub) namesMatching(match func(name string) bool) []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	var names []string
+	for n := range h.subs {
+		if match(n) {
+			names = append(names, n)
+		}
+	}
+	return names
 }
 
 // publish sends ev to every subscriber of its event name.

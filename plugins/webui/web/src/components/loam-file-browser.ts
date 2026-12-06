@@ -2,11 +2,10 @@
 // by bus event.
 import { css, html, LitElement, type PropertyValues } from "lit";
 import { customElement, property, state } from "lit/decorators.js";
-import { api, IMAGE_EXT, ApiError, type FileEntry } from "../api.ts";
+import { api, IMAGE_EXT, type FileEntry } from "../api.ts";
+import { dirEvent, watch } from "../sse.ts";
 import { emit, openFile, StoreController } from "../store.ts";
 import { baseStyles, iconBtnStyles, monoFont } from "../styles.ts";
-
-const POLL_MS = 2000;
 
 interface Row {
   path: string;
@@ -108,7 +107,9 @@ export class LoamFileBrowser extends LitElement {
   @state()
   accessor expanded: Record<string, boolean> = {};
 
-  #poll: number | undefined;
+  // event name -> the function that stops listening to it, for every
+  // visible directory
+  #watches = new Map<string, () => void>();
 
   constructor() {
     super();
@@ -119,18 +120,47 @@ export class LoamFileBrowser extends LitElement {
     if (changed.has("agent")) this.#open();
   }
 
+  override updated(changed: PropertyValues<this>) {
+    if (changed.has("agent") || changed.has("dir") || changed.has("expanded")) this.#syncWatches();
+  }
+
+  override connectedCallback() {
+    super.connectedCallback();
+    this.#syncWatches();
+  }
+
   override disconnectedCallback() {
     super.disconnectedCallback();
-    clearInterval(this.#poll);
+    for (const stop of this.#watches.values()) stop();
+    this.#watches.clear();
   }
 
   async #open() {
     this.dir = "";
     this.entries = {};
     this.expanded = {};
-    clearInterval(this.#poll);
     await this.#load("");
-    this.#poll = setInterval(() => this.#refresh(), POLL_MS);
+  }
+
+  // listen to changes of exactly the visible directories
+  #syncWatches() {
+    const agent = this.agent;
+    const wanted = new Map<string, string>();
+    if (agent && this.isConnected) {
+      for (const dir of [this.dir, ...Object.keys(this.expanded)]) wanted.set(dirEvent(agent, dir), dir);
+    }
+    for (const [name, stop] of this.#watches) {
+      if (wanted.has(name)) continue;
+      stop();
+      this.#watches.delete(name);
+    }
+    for (const [name, dir] of wanted) {
+      if (this.#watches.has(name)) continue;
+      this.#watches.set(
+        name,
+        watch(name, (data: { entries?: FileEntry[]; missing?: boolean }) => this.#onDirChange(agent, dir, data)),
+      );
+    }
   }
 
   async #load(dir: string): Promise<boolean> {
@@ -146,29 +176,21 @@ export class LoamFileBrowser extends LitElement {
     return true;
   }
 
-  // relist the visible directories so files created or removed elsewhere
-  // show up; unchanged listings are left alone
-  async #refresh() {
-    const agent = this.agent;
-    for (const dir of [this.dir, ...Object.keys(this.expanded)]) {
-      let entries: FileEntry[];
-      try {
-        entries = await api.listFiles(agent, dir);
-      } catch (e) {
-        if (this.agent !== agent) return;
-        // an expanded directory that vanished is dropped from view
-        if (e instanceof ApiError && e.status === 404 && dir !== this.dir) {
-          const { [dir]: _e, ...restEntries } = this.entries;
-          const { [dir]: _x, ...restExpanded } = this.expanded;
-          this.entries = restEntries;
-          this.expanded = restExpanded;
-        }
-        continue;
+  // a visible directory changed elsewhere; unchanged listings are left alone
+  #onDirChange(agent: string, dir: string, data: { entries?: FileEntry[]; missing?: boolean }) {
+    if (this.agent !== agent) return;
+    if (!data.entries) {
+      // an expanded directory that vanished is dropped from view
+      if (data.missing && dir !== this.dir && this.expanded[dir]) {
+        const { [dir]: _e, ...restEntries } = this.entries;
+        const { [dir]: _x, ...restExpanded } = this.expanded;
+        this.entries = restEntries;
+        this.expanded = restExpanded;
       }
-      if (this.agent !== agent) return;
-      if (JSON.stringify(entries) !== JSON.stringify(this.entries[dir])) {
-        this.entries = { ...this.entries, [dir]: entries };
-      }
+      return;
+    }
+    if (JSON.stringify(data.entries) !== JSON.stringify(this.entries[dir])) {
+      this.entries = { ...this.entries, [dir]: data.entries };
     }
   }
 

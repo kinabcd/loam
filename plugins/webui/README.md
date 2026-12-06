@@ -21,7 +21,7 @@
 
 ## 2. REST API
 
-路徑中的 `{agent}` 是 agent 的 ID（`gateway.json` 中 `agents` 的 key），不是顯示用的名稱；SSE 事件名 `session:{agent}/{id}` 也一樣。
+路徑中的 `{agent}` 是 agent 的 ID（`gateway.json` 中 `agents` 的 key），不是顯示用的名稱；SSE 事件名 `session:{agent}/{id}`、`file:{agent}/{path}`、`dir:{agent}/{path}` 也一樣。
 
 | Method | Path | 說明 |
 |---|---|---|
@@ -46,7 +46,6 @@
 | `GET` | `/api/agents/{agent}/files?path=` | 列出 workspace 內的目錄（目錄在前，依名稱排序），`path` 為相對於 workspace 的路徑，空表示根目錄 |
 | `GET` | `/api/agents/{agent}/file?path=` | 讀文字檔，回 `{content, version, abs}`；圖片回 `{version, abs, image: true}`，其他二進位檔回 415，超過 2MB 回 413 |
 | `GET` | `/api/agents/{agent}/file/raw?path=` | 讀 workspace 中的圖片原始內容；非圖片回 415 |
-| `GET` | `/api/agents/{agent}/file/version?path=` | 只回檔案目前的 `{version}`（修改時間與大小），給前端偵測檔案是否被改動 |
 | `PUT` | `/api/agents/{agent}/file?path=` | 覆寫既有的文字檔 `{content}`，回新的 `{version}`；檔案不存在回 404 |
 
 檔案 API 只能存取該 agent 的 workspace：`..` 與指向 workspace 外的 symlink 都會被拒絕（以 `os.Root` 實作）。
@@ -62,13 +61,15 @@
 
 ## 3. SSE
 
-`GET /api/stream`：單一多工連線，所有 agent 的 session 共用一個 hub（以事件名為 key）。連線先收到 `id` 事件（連線 ID），前端再以 `POST /api/stream`（body `{id, seq, names}`）訂閱要收的事件名；同一條連線的請求以遞增的 `seq` 編號，server 忽略不比已接受的最新一個新的請求，避免晚到的舊請求蓋掉新請求；連線只收訂閱的事件（全域事件 `sessions` 連線一建立就會收到，不必等訂閱；`POST` 的 names 最多 64 個、每個最長 256 字元，超過或缺少 `seq` 回 400，未知連線 ID 回 404，前端失敗時會重試）。一個 session 的所有事件共用事件名 `session:{agent}/{id}`（子項目見下），全域事件用原名；前端訂閱的事件名就是它註冊的 listener 事件名，不需要另外設定。每個事件都是預設的 `message` 事件，data 為 `{"event": 事件名, "data": payload}`，前端只需一個 `onmessage` 處理、依事件名分派（下表的「payload」欄是 `data`）。事件：
+`GET /api/stream`：單一多工連線，所有 agent 的 session 共用一個 hub（以事件名為 key）。連線先收到 `id` 事件（連線 ID），前端再以 `POST /api/stream`（body `{id, seq, names}`）訂閱要收的事件名；同一條連線的請求以遞增的 `seq` 編號，server 忽略不比已接受的最新一個新的請求，避免晚到的舊請求蓋掉新請求；連線只收訂閱的事件（全域事件 `sessions` 連線一建立就會收到，不必等訂閱；`POST` 的 names 最多 256 個、每個最長 256 字元，超過或缺少 `seq` 回 400，未知連線 ID 回 404，前端失敗時會重試）。一個 session 的所有事件共用事件名 `session:{agent}/{id}`（子項目見下），全域事件用原名；前端訂閱的事件名就是它註冊的 listener 事件名，不需要另外設定。每個事件都是預設的 `message` 事件，data 為 `{"event": 事件名, "data": payload}`，前端只需一個 `onmessage` 處理、依事件名分派（下表的「payload」欄是 `data`）。事件：
 
 | 事件 | payload | 說明 |
 |---|---|---|
 | `id` | 連線 ID（字串） | 連線建立時第一個事件，前端用它訂閱 session |
 | `sessions` | `[{id, name, sessions: [{id, updated_at, summary, message_count, working}]}]` | 全域：所有 agent 及其 session 列表（側欄的唯一資料來源）。連線建立後立刻送一次；之後 session 開始／結束回合、已存資料變動（回合存檔、摘要更新、刪除）或新增／刪除／改名 agent 時再送，50ms 內的多次變動合併為一次 |
 | `session:{agent}/{id}` | `{type, ...}` | 該 session 的所有事件共用這一個事件名，以 `type` 區分子項目（下表）。訂閱後 server 先送 `turn`、再送 `history` |
+| `file:{agent}/{path}` | `{version}` | workspace 檔案的版本（修改時間與大小），檔案不存在時為 `""`。訂閱後立刻送一次目前的版本，之後 server 每秒檢查，變了才送 |
+| `dir:{agent}/{path}` | `{entries}` 或 `{missing: true}` | workspace 目錄的列表（格式同 `GET /files`），`path` 為 `.` 表示根目錄；無法列出時為 `{missing: true}`。訂閱後立刻送一次，之後 server 每秒檢查，變了才送 |
 
 `session:{agent}/{id}` 的子項目：
 
@@ -116,8 +117,8 @@
 ### 4.3 檔案瀏覽器與編輯器
 
 - 點 agent 列會讓左側邊欄上半只顯示該 agent 與它的 session，下半顯示 workspace 的檔案列表；最上方的 `←` 回到所有 agent 的列表。列表頂端顯示目前目錄（workspace 根為 `/`），`↑` 回上一層。
-- 目錄在前、檔案在後，各有圖示；檔名只顯示一行，太長以省略號截斷。點目錄前的箭頭在原地展開（子項縮排一層），點目錄名稱則把目前目錄換成它。可見的目錄每 2 秒重新列出，所以其他地方新增或刪除的檔案會自動出現。
-- 點文字檔會在右側開編輯器，標頭依序為檔名、同步標示、存檔（`Ctrl+S`）、縮小、關閉。同步標示比較編輯器內容與檔案最新內容：相同顯示 ✓，不同顯示 ↻ 重讀按鈕。每 2 秒檢查檔案版本；檔案被改動時，編輯器沒改過就自動換成最新內容，改過則保留目前內容，只讓標示變成重讀按鈕。
+- 目錄在前、檔案在後，各有圖示；檔名只顯示一行，太長以省略號截斷。點目錄前的箭頭在原地展開（子項縮排一層），點目錄名稱則把目前目錄換成它。可見的目錄以 `dir:` 事件訂閱，其他地方新增或刪除的檔案會自動出現。
+- 點文字檔會在右側開編輯器，標頭依序為檔名、同步標示、存檔（`Ctrl+S`）、縮小、關閉。同步標示比較編輯器內容與檔案最新內容：相同顯示 ✓，不同顯示 ↻ 重讀按鈕。開啟的檔案以 `file:` 事件訂閱；檔案被改動時，編輯器沒改過就自動換成最新內容，改過則保留目前內容，只讓標示變成重讀按鈕。
 - 編輯器有自動換行與行號兩個開關（設定存在 `localStorage`）。行號開著時，點行號選取該行（`Ctrl`/`Cmd` 點為加減、`Shift` 點為選到上次點的行），輸入框上方會顯示選取，送出訊息時在開頭加上 `[selected: "絕對路徑" line:100,101]` 一行，成功送出後清除；只有檔案所屬的 agent 就是目前 session 的 agent 時才會附上。
 - 點圖片會在同一個位置顯示圖片（標頭只有檔名、縮小、關閉，圖片被改動時自動更新），並直接把整個檔案當作選取，送出時在開頭加上 `[selected: "絕對路徑"]`。
 - 編輯器、tool 面板與 thinking 面板共用右側位置與寬度，同時只開一個。
@@ -143,6 +144,7 @@ plugins/webui/
   plugin.go     // gateway.Plugin：SSE hub、HookGatewayStart、HookSessionAgentBuilt、HookSessionUpdate、stream agent plugin
   server.go     // REST + SSE handlers、renderMessages
   files.go      // workspace 檔案 API（列目錄、讀寫文字檔）
+  watch.go      // 檢查被訂閱的 workspace 檔案與目錄，有變動時推送 file:／dir: 事件
   embed.go      // 以 web/dist 提供靜態檔案
   web/          // 前端（見 web/README.md）
 ```

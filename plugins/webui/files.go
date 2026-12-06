@@ -10,7 +10,6 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"sort"
 	"strings"
 	"unicode/utf8"
 
@@ -70,55 +69,17 @@ func (s *server) handleListFiles(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer root.Close()
-	dir, err := root.Open(rel)
+	entries, err := listDir(root, rel)
 	if err != nil {
 		writeError(w, fileErrorStatus(err), err.Error())
 		return
 	}
-	defer dir.Close()
-	items, err := dir.ReadDir(-1)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	entries := make([]fileEntry, 0, len(items))
-	for _, it := range items {
-		isDir := it.IsDir()
-		if it.Type()&fs.ModeSymlink != 0 {
-			// a symlink counts as what it points to, if that stays inside
-			if info, err := root.Stat(path.Join(rel, it.Name())); err == nil {
-				isDir = info.IsDir()
-			}
-		}
-		entries = append(entries, fileEntry{Name: it.Name(), IsDir: isDir})
-	}
-	sort.Slice(entries, func(i, j int) bool {
-		if entries[i].IsDir != entries[j].IsDir {
-			return entries[i].IsDir
-		}
-		return strings.ToLower(entries[i].Name) < strings.ToLower(entries[j].Name)
-	})
 	writeJSON(w, http.StatusOK, map[string]any{"entries": entries})
 }
 
 // fileVersion identifies a file's current content for change detection.
 func fileVersion(info fs.FileInfo) string {
 	return fmt.Sprintf("%d-%d", info.ModTime().UnixNano(), info.Size())
-}
-
-// handleFileVersion reports the file's version without reading it.
-func (s *server) handleFileVersion(w http.ResponseWriter, r *http.Request) {
-	_, root, rel, ok := s.workspaceRoot(w, r)
-	if !ok {
-		return
-	}
-	defer root.Close()
-	info, err := root.Stat(rel)
-	if err != nil || info.IsDir() {
-		writeError(w, http.StatusNotFound, "file not found")
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"version": fileVersion(info)})
 }
 
 // handleReadFile returns a text file's content; binary or oversized files

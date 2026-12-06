@@ -122,7 +122,9 @@ func newTestServer(t *testing.T) (*server, *gateway.Agent) {
 	}
 	ga := g.Agents()[0]
 	ga.Model = &fakeModel{reply: "ok"}
-	return &server{gw: g, hub: newHub(), notifyAgents: func() {}}, ga
+	s := &server{gw: g, hub: newHub(), notifyAgents: func() {}}
+	s.watcher = newWatcher(s)
+	return s, ga
 }
 
 // seedPages saves n pages for sessionID, each with one user message, and
@@ -461,7 +463,7 @@ func TestHubDropsConnWhenBufferFull(t *testing.T) {
 	h.unsubscribeConn("c1")
 }
 
-func TestHubSetConnEventsReportsNewSessions(t *testing.T) {
+func TestHubSetConnEventsReportsNewNames(t *testing.T) {
 	h := newHub()
 	h.subscribeConn("c1")
 	c, added := h.setConnEvents("c1", nextSeq(), []string{"session:s1", "session:s2", "other"})
@@ -469,17 +471,17 @@ func TestHubSetConnEventsReportsNewSessions(t *testing.T) {
 		t.Fatal("setConnEvents on a live connection failed")
 	}
 	slices.Sort(added)
-	if !slices.Equal(added, []string{"s1", "s2"}) {
-		t.Fatalf("added = %v, want [s1 s2]", added)
+	if !slices.Equal(added, []string{"other", "session:s1", "session:s2"}) {
+		t.Fatalf("added = %v, want [other session:s1 session:s2]", added)
 	}
 	// unchanged names are not new
-	if _, added = h.setConnEvents("c1", nextSeq(), []string{"session:s1", "session:s3"}); !slices.Equal(added, []string{"s3"}) {
-		t.Fatalf("added = %v, want [s3]", added)
+	if _, added = h.setConnEvents("c1", nextSeq(), []string{"session:s1", "session:s3"}); !slices.Equal(added, []string{"session:s3"}) {
+		t.Fatalf("added = %v, want [session:s3]", added)
 	}
 	// dropping and re-adding reports it again
 	h.setConnEvents("c1", nextSeq(), nil)
-	if _, added = h.setConnEvents("c1", nextSeq(), []string{"session:s1"}); !slices.Equal(added, []string{"s1"}) {
-		t.Fatalf("added = %v, want [s1]", added)
+	if _, added = h.setConnEvents("c1", nextSeq(), []string{"session:s1"}); !slices.Equal(added, []string{"session:s1"}) {
+		t.Fatalf("added = %v, want [session:s1]", added)
 	}
 	// and a dropped name stops receiving
 	h.setConnEvents("c1", nextSeq(), nil)
@@ -493,8 +495,8 @@ func TestHubSetConnEventsReportsNewSessions(t *testing.T) {
 func TestHubSetConnEventsIgnoresStaleRequests(t *testing.T) {
 	h := newHub()
 	h.subscribeConn("c1")
-	if _, added := h.setConnEvents("c1", 5, []string{"session:s1"}); !slices.Equal(added, []string{"s1"}) {
-		t.Fatalf("added = %v, want [s1]", added)
+	if _, added := h.setConnEvents("c1", 5, []string{"session:s1"}); !slices.Equal(added, []string{"session:s1"}) {
+		t.Fatalf("added = %v, want [session:s1]", added)
 	}
 	// an older request arriving late must not undo the newer one
 	for _, seq := range []int64{4, 5} {
@@ -509,8 +511,8 @@ func TestHubSetConnEventsIgnoresStaleRequests(t *testing.T) {
 	if _, ok := h.connEvents["c1"]["session:s2"]; ok {
 		t.Fatal("stale request was applied")
 	}
-	if _, added := h.setConnEvents("c1", 6, []string{"session:s2"}); !slices.Equal(added, []string{"s2"}) {
-		t.Fatalf("added = %v, want [s2]", added)
+	if _, added := h.setConnEvents("c1", 6, []string{"session:s2"}); !slices.Equal(added, []string{"session:s2"}) {
+		t.Fatalf("added = %v, want [session:s2]", added)
 	}
 }
 

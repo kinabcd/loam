@@ -7,10 +7,10 @@ import { customElement, query, state } from "lit/decorators.js";
 import { live } from "lit/directives/live.js";
 import { api, ApiError, type FileContent } from "../api.ts";
 import { attach, type FileRef, nav, on, openFile, panel, sessionFiles, StoreController } from "../store.ts";
+import { fileEvent, watch } from "../sse.ts";
 import { baseStyles, iconBtnStyles, monoFont, sidePanelStyles } from "../styles.ts";
 import "./loam-panel-resizer.ts";
 
-const POLL_MS = 2000;
 const LINE_PX = 18; // the editor's line height
 const MEASURE_DELAY_MS = 150;
 const DISCARD_PROMPT = "目前的檔案有未存檔的修改，要捨棄嗎？";
@@ -189,7 +189,8 @@ export class LoamEditor extends LitElement {
   accessor wrapRows: number[] = [];
 
   #version = "";
-  #poll: number | undefined;
+  #unwatch: (() => void) | null = null;
+  #checkSeq = 0; // numbers the checks so only the newest one applies
   #anchor: number | null = null; // the last clicked line, where a shift-click range starts
   #measureTimer: number | undefined;
   #panelWidth = panel.width;
@@ -227,7 +228,7 @@ export class LoamEditor extends LitElement {
     for (const fn of this.#cleanup) fn();
     this.#cleanup = [];
     window.removeEventListener("resize", this.#onResize);
-    this.#stopPoll();
+    this.#stopWatch();
   }
 
   get #dirty(): boolean {
@@ -266,7 +267,7 @@ export class LoamEditor extends LitElement {
   }
 
   #show(file: FileRef, f: FileContent) {
-    this.#stopPoll();
+    this.#stopWatch();
     this.agent = file.agent;
     this.path = file.path;
     this.abs = f.abs;
@@ -277,7 +278,9 @@ export class LoamEditor extends LitElement {
     if (f.image) attach.setWhole(file.agent, f.abs);
     else attach.clear();
     openFile.set(file.agent, file.path);
-    this.#poll = setInterval(() => this.#check(), POLL_MS);
+    this.#unwatch = watch(fileEvent(file.agent, file.path), ({ version }: { version: string }) =>
+      this.#check(file.agent, file.path, version),
+    );
   }
 
   // each selection has its own open file: the editor follows the selection
@@ -341,7 +344,7 @@ export class LoamEditor extends LitElement {
 
   // forget the open file
   #teardown() {
-    this.#stopPoll();
+    this.#stopWatch();
     this.path = null;
     this.agent = null;
     this.abs = null;
@@ -349,28 +352,28 @@ export class LoamEditor extends LitElement {
     openFile.set(null, null);
   }
 
-  #stopPoll() {
-    clearInterval(this.#poll);
-    this.#poll = undefined;
+  #stopWatch() {
+    this.#unwatch?.();
+    this.#unwatch = null;
   }
 
   // pick up changes made to the file elsewhere; an untouched editor follows
   // them, an edited one keeps its text and shows the reload button
-  async #check() {
-    const agent = this.agent;
-    const path = this.path;
-    if (!agent || !path) return;
+  async #check(agent: string, path: string, version: string) {
+    // "" means the file is gone; keep showing what was there
+    if (!version || version === this.#version) return;
+    const seq = ++this.#checkSeq;
+    const current = () => seq === this.#checkSeq && this.agent === agent && this.path === path;
     try {
-      if ((await api.fileVersion(agent, path)) === this.#version || this.path !== path) return;
       const f = await api.readFile(agent, path);
-      if (this.path !== path) return;
+      if (!current()) return;
       const follow = !this.#dirty;
       this.latest = f.content;
       this.#version = f.version;
       if (f.image) this.imageVersion = f.version;
       if (follow) this.content = this.base = f.content;
     } catch {
-      // try again on the next poll
+      // the next change event tries again
     }
   }
 

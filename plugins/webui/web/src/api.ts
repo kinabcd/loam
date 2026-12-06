@@ -130,17 +130,22 @@ export interface ProviderModel {
   thinking: Thinking | null;
 }
 
+// the timeouts are in seconds; 0 means the default
 export interface Provider {
   name: string;
   type: string;
   base_url: string;
   has_api_key: boolean;
+  response_timeout: number;
+  idle_timeout: number;
   models: ProviderModel[];
 }
 
 export interface ProviderList {
   providers: Provider[];
   types: string[];
+  default_response_timeout: number;
+  default_idle_timeout: number;
 }
 
 // What is saved for a provider; without api_key the saved key is kept.
@@ -148,6 +153,8 @@ export interface ProviderInput {
   type: string;
   base_url: string;
   api_key?: string;
+  response_timeout: number;
+  idle_timeout: number;
   models: ProviderModel[];
 }
 

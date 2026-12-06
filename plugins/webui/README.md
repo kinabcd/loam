@@ -7,7 +7,7 @@
 左邊欄最下方有一排圖示按鈕（瀏覽檔案列表時不顯示），把右邊換成設定頁：
 
 - 🤖 Agents：agent 列表，可新增與刪除 agent，每個 agent 的 ⚙ 進入它的 Agent 設定。新增會以預設值建立一個 agent 並直接進入它的 Agent 設定。刪除只把 agent 從 `gateway.json` 移除並停止它，workspace 與 session 檔案留在磁碟上。
-- 🔌 Providers：provider 列表，可新增與刪除 provider，每個 provider 的 ⚙ 進入它的設定頁，在那裡修改 type、base URL、API key 與它的 models（名稱、model ID、context window、temperature、top P、max output tokens、thinking）。新增會先跳出對話框輸入名稱，建立後直接進入設定頁；名稱之後不能改。API key 不會送到瀏覽器，只顯示是否已設定；編輯時留空表示不變。仍有 agent 使用的 provider 或 model 不能刪除。
+- 🔌 Providers：provider 列表，可新增與刪除 provider，每個 provider 的 ⚙ 進入它的設定頁，在那裡修改 type、base URL、API key、回應等候秒數、輸出中斷秒數（留空表示預設）與它的 models（名稱、model ID、context window、temperature、top P、max output tokens、thinking）。新增會先跳出對話框輸入名稱，建立後直接進入設定頁；名稱之後不能改。API key 不會送到瀏覽器，只顯示是否已設定；編輯時留空表示不變。仍有 agent 使用的 provider 或 model 不能刪除。
 
 螢幕窄（700px 以下）時左邊的列表是蓋滿整頁的抽屜：進入 Agent 設定、設定頁或選取 Session 後收起，以右邊左上角的 ☰ 叫回來。主要輸入是觸控螢幕的裝置上，Enter 是換行，訊息只能用按鈕發送或插入。
 
@@ -28,9 +28,9 @@
 | `GET` | `/api/agents` | agent 列表 `{agents: [{id, name, model, workspace}]}`，依名稱排序 |
 | `POST` | `/api/agents` | 以預設值新增一個 agent（名稱 `New Agent`，其餘見 `gateway/README.md` 的 `Gateway.AddAgent`）並寫回 `gateway.json`，回 201 與該 agent 的資訊；沒有任何 model 可用時回 400 |
 | `DELETE` | `/api/agents/{agent}` | 把 agent 從 `gateway.json` 移除並停止它，回 204；磁碟上的檔案不動 |
-| `GET` | `/api/providers` | provider 列表 `{providers: [{name, type, base_url, has_api_key, models}], types}`，`types` 是可選的 provider type；不含 API key |
+| `GET` | `/api/providers` | provider 列表 `{providers: [{name, type, base_url, has_api_key, response_timeout, idle_timeout, models}], types, default_response_timeout, default_idle_timeout}`，`types` 是可選的 provider type，timeout 單位是秒、0 表示預設；不含 API key |
 | `POST` | `/api/providers` | 以預設值新增 provider `{name}`（type 為第一個可選的 type、沒有 model），回 201 與該 provider；名稱已存在回 409，名稱無效回 400 |
-| `PUT` | `/api/providers/{name}` | 新增或覆寫 provider `{type, base_url, api_key, models: [{name, id, context_window, temperature, top_p, max_output_tokens, thinking}]}` 並寫回 `gateway.json`，回傳該 provider；不帶 `api_key` 表示沿用已存的 key，數值為 `null` 表示用預設；設定無效或拿掉仍被 agent 使用的 model 回 400 |
+| `PUT` | `/api/providers/{name}` | 新增或覆寫 provider `{type, base_url, api_key, response_timeout, idle_timeout, models: [{name, id, context_window, temperature, top_p, max_output_tokens, thinking}]}` 並寫回 `gateway.json`，回傳該 provider；不帶 `api_key` 表示沿用已存的 key，數值為 `null`、timeout 為 0 表示用預設；設定無效或拿掉仍被 agent 使用的 model 回 400 |
 | `DELETE` | `/api/providers/{name}` | 刪除 provider，回 204；仍有 agent 使用時回 409 |
 | `GET` | `/api/agents/{agent}` | 單一 agent 的資訊：執行中的設定、`config`（`gateway.json` 中的設定）、`models`（可選的 model）、預設值 |
 | `PUT` | `/api/agents/{agent}/config` | 修改 agent 設定 `{name, model, max_steps, workspace, loam_path}`（數字 0、字串空表示預設）並寫回 `gateway.json`，回傳更新後的資訊；設定無效回 400；agent 會以新設定重建（見 `gateway/README.md`） |

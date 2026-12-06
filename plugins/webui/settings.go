@@ -83,12 +83,15 @@ type modelView struct {
 }
 
 // providerView is one provider. The API key is never sent to the browser.
+// The timeouts are in seconds; 0 means the default.
 type providerView struct {
-	Name      string      `json:"name"`
-	Type      string      `json:"type"`
-	BaseURL   string      `json:"base_url"`
-	HasAPIKey bool        `json:"has_api_key"`
-	Models    []modelView `json:"models"`
+	Name            string      `json:"name"`
+	Type            string      `json:"type"`
+	BaseURL         string      `json:"base_url"`
+	HasAPIKey       bool        `json:"has_api_key"`
+	ResponseTimeout int         `json:"response_timeout"`
+	IdleTimeout     int         `json:"idle_timeout"`
+	Models          []modelView `json:"models"`
 }
 
 func providerViewOf(name string, pc oneshot.ProviderConfig) providerView {
@@ -105,17 +108,31 @@ func providerViewOf(name string, pc oneshot.ProviderConfig) providerView {
 		})
 	}
 	slices.SortFunc(models, func(a, b modelView) int { return strings.Compare(a.Name, b.Name) })
-	return providerView{Name: name, Type: pc.Type, BaseURL: pc.BaseURL, HasAPIKey: pc.APIKey != "", Models: models}
+	return providerView{
+		Name:            name,
+		Type:            pc.Type,
+		BaseURL:         pc.BaseURL,
+		HasAPIKey:       pc.APIKey != "",
+		ResponseTimeout: pc.ResponseTimeout,
+		IdleTimeout:     pc.IdleTimeout,
+		Models:          models,
+	}
 }
 
-// handleProviders lists the providers with the types one can be set to.
+// handleProviders lists the providers with the types one can be set to and
+// the default timeouts, in seconds.
 func (s *server) handleProviders(w http.ResponseWriter, r *http.Request) {
 	providers := []providerView{}
 	for name, pc := range s.gw.Providers() {
 		providers = append(providers, providerViewOf(name, pc))
 	}
 	slices.SortFunc(providers, func(a, b providerView) int { return cmp.Compare(a.Name, b.Name) })
-	writeJSON(w, http.StatusOK, map[string]any{"providers": providers, "types": providerTypes})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"providers":                providers,
+		"types":                    providerTypes,
+		"default_response_timeout": int(oneshot.DefaultResponseTimeout.Seconds()),
+		"default_idle_timeout":     int(oneshot.DefaultIdleTimeout.Seconds()),
+	})
 }
 
 // handleCreateProvider adds a provider called name with default settings and
@@ -146,20 +163,28 @@ func (s *server) handleCreateProvider(w http.ResponseWriter, r *http.Request) {
 func (s *server) handleSetProvider(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
 	var body struct {
-		Type    string      `json:"type"`
-		BaseURL string      `json:"base_url"`
-		APIKey  *string     `json:"api_key"`
-		Models  []modelView `json:"models"`
+		Type            string      `json:"type"`
+		BaseURL         string      `json:"base_url"`
+		APIKey          *string     `json:"api_key"`
+		ResponseTimeout int         `json:"response_timeout"`
+		IdleTimeout     int         `json:"idle_timeout"`
+		Models          []modelView `json:"models"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid body: "+err.Error())
 		return
 	}
+	if body.ResponseTimeout < 0 || body.IdleTimeout < 0 {
+		writeError(w, http.StatusBadRequest, "timeouts must not be negative")
+		return
+	}
 	pc := oneshot.ProviderConfig{
-		Type:    body.Type,
-		BaseURL: strings.TrimSpace(body.BaseURL),
-		APIKey:  s.gw.Providers()[name].APIKey,
-		Models:  make(map[string]oneshot.ModelConfig, len(body.Models)),
+		Type:            body.Type,
+		BaseURL:         strings.TrimSpace(body.BaseURL),
+		APIKey:          s.gw.Providers()[name].APIKey,
+		Models:          make(map[string]oneshot.ModelConfig, len(body.Models)),
+		ResponseTimeout: body.ResponseTimeout,
+		IdleTimeout:     body.IdleTimeout,
 	}
 	if body.APIKey != nil {
 		pc.APIKey = *body.APIKey

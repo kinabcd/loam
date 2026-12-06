@@ -200,6 +200,8 @@ func (e configEntry) setProvider(pc oneshot.ProviderConfig) error {
 		e.set("base_url", pc.BaseURL, pc.BaseURL == ""),
 		e.set("api_key", pc.APIKey, pc.APIKey == ""),
 		e.set("models", models, false),
+		e.set("response_timeout", pc.ResponseTimeout, pc.ResponseTimeout == 0),
+		e.set("idle_timeout", pc.IdleTimeout, pc.IdleTimeout == 0),
 	)
 }
 

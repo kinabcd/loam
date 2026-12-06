@@ -1388,10 +1388,21 @@ func TestHandleProviders(t *testing.T) {
 		t.Fatalf("response leaks the API key: %s", res.Body.String())
 	}
 	// no api_key in the body keeps the saved one
-	if res := do(http.MethodPut, "/api/providers/q", `{"type":"anthropic","models":[{"name":"big","id":"claude-big2"}]}`); res.Code != http.StatusOK {
+	res = do(http.MethodPut, "/api/providers/q", `{"type":"anthropic","response_timeout":900,"idle_timeout":120,"models":[{"name":"big","id":"claude-big2"}]}`)
+	if res.Code != http.StatusOK {
 		t.Fatalf("update: got %d: %s", res.Code, res.Body.String())
 	}
 	q := s.gw.Providers()["q"]
+	if q.ResponseTimeout != 900 || q.IdleTimeout != 120 {
+		t.Fatalf("timeouts not saved: %+v", q)
+	}
+	var view providerView
+	if err := json.Unmarshal(res.Body.Bytes(), &view); err != nil || view.ResponseTimeout != 900 || view.IdleTimeout != 120 {
+		t.Fatalf("returned provider: %+v, %v", view, err)
+	}
+	if res := do(http.MethodPut, "/api/providers/q", `{"type":"anthropic","response_timeout":-1,"models":[]}`); res.Code != http.StatusBadRequest {
+		t.Fatalf("negative timeout: got %d, want 400", res.Code)
+	}
 	if q.APIKey != "secret" || q.Models["big"].ID != "claude-big2" || q.Models["big"].Temperature != nil {
 		t.Fatalf("saved provider: %+v", q)
 	}
@@ -1414,11 +1425,16 @@ func TestHandleProviders(t *testing.T) {
 
 	res = do(http.MethodGet, "/api/providers", "")
 	var list struct {
-		Providers []providerView `json:"providers"`
-		Types     []string       `json:"types"`
+		Providers              []providerView `json:"providers"`
+		Types                  []string       `json:"types"`
+		DefaultResponseTimeout int            `json:"default_response_timeout"`
+		DefaultIdleTimeout     int            `json:"default_idle_timeout"`
 	}
 	if err := json.Unmarshal(res.Body.Bytes(), &list); err != nil {
 		t.Fatal(err)
+	}
+	if list.DefaultResponseTimeout != 600 || list.DefaultIdleTimeout != 300 {
+		t.Fatalf("default timeouts: %+v", list)
 	}
 	if len(list.Providers) != 2 || list.Providers[1].Name != "q" || !list.Providers[1].HasAPIKey || len(list.Types) == 0 {
 		t.Fatalf("list: %+v", list)

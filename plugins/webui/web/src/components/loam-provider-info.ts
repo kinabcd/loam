@@ -26,6 +26,9 @@ interface Form {
   // only sent when changed, so that the saved key is kept otherwise
   api_key: string;
   api_key_changed: boolean;
+  // seconds; empty means the default
+  response_timeout: string;
+  idle_timeout: string;
   models: ModelForm[];
 }
 
@@ -75,12 +78,20 @@ function formOf(p: Provider): Form {
     has_api_key: p.has_api_key,
     api_key: "",
     api_key_changed: false,
+    response_timeout: p.response_timeout ? String(p.response_timeout) : "",
+    idle_timeout: p.idle_timeout ? String(p.idle_timeout) : "",
     models: p.models.map(modelFormOf),
   };
 }
 
 function inputOf(f: Form): ProviderInput {
-  const input: ProviderInput = { type: f.type, base_url: f.base_url.trim(), models: f.models.map(modelOf) };
+  const input: ProviderInput = {
+    type: f.type,
+    base_url: f.base_url.trim(),
+    response_timeout: Number(f.response_timeout) || 0,
+    idle_timeout: Number(f.idle_timeout) || 0,
+    models: f.models.map(modelOf),
+  };
   if (f.api_key_changed) input.api_key = f.api_key;
   return input;
 }
@@ -126,6 +137,12 @@ export class LoamProviderInfo extends LitElement {
   accessor types: string[] = [];
 
   @state()
+  accessor defaultResponseTimeout = 0;
+
+  @state()
+  accessor defaultIdleTimeout = 0;
+
+  @state()
   accessor form: Form | null = null;
 
   @state()
@@ -153,6 +170,8 @@ export class LoamProviderInfo extends LitElement {
         return;
       }
       this.types = list.types;
+      this.defaultResponseTimeout = list.default_response_timeout;
+      this.defaultIdleTimeout = list.default_idle_timeout;
       this.#show(p);
     } catch (e) {
       this.error = "讀取失敗：" + (e as Error).message;
@@ -273,6 +292,28 @@ export class LoamProviderInfo extends LitElement {
                     清除已儲存的 API key
                   </label>`
               : nothing}
+            <label for="response-timeout">回應等候秒數</label>
+            <input
+              id="response-timeout"
+              type="number"
+              min="0"
+              step="1"
+              .value=${f.response_timeout}
+              placeholder=${`預設 ${this.defaultResponseTimeout}`}
+              title="送出請求後，等模型開始回應的上限"
+              @input=${(e: Event) => this.#set({ response_timeout: value(e) })}
+            />
+            <label for="idle-timeout">輸出中斷秒數</label>
+            <input
+              id="idle-timeout"
+              type="number"
+              min="0"
+              step="1"
+              .value=${f.idle_timeout}
+              placeholder=${`預設 ${this.defaultIdleTimeout}`}
+              title="模型開始回應後，最多可以多久沒有輸出"
+              @input=${(e: Event) => this.#set({ idle_timeout: value(e) })}
+            />
           </div>
         </div>
       </section>

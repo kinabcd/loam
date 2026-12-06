@@ -919,6 +919,52 @@ async function scenario3(page) {
   await check('s3: full reply rendered', finalText.length > bubbleText.length, `before=${bubbleText.length} after=${finalText.length}`);
 }
 
+// ---- scenario 21: provider timeouts are edited on the provider page --------
+async function scenario21(page) {
+  log('=== scenario 21: provider timeouts ===');
+  // saving rewrites the config file, which belongs to the repository
+  const configPath = path.join(WORK, 'gateway.json');
+  const original = fs.readFileSync(configPath, 'utf8');
+  try {
+    await providerTimeouts(page, configPath);
+  } finally {
+    fs.writeFileSync(configPath, original);
+  }
+}
+
+async function providerTimeouts(page, configPath) {
+  const savedTimeouts = () => {
+    const p = JSON.parse(fs.readFileSync(configPath, 'utf8')).providers.mock;
+    return { response: p.response_timeout, idle: p.idle_timeout };
+  };
+  const openMock = async () => {
+    await page.goto(WEBUI_PROXY + '/');
+    await page.locator('footer button[title="Providers"]').click();
+    await page.locator('.item', { hasText: 'mock' }).locator('button[title="Provider 設定"]').click();
+    await page.waitForSelector('#response-timeout', { timeout: 10000 });
+  };
+  await openMock();
+  await check('s21: empty means the default', (await page.inputValue('#response-timeout')) === '' &&
+    (await page.getAttribute('#response-timeout', 'placeholder')) === '預設 600' &&
+    (await page.getAttribute('#idle-timeout', 'placeholder')) === '預設 300');
+  await page.fill('#response-timeout', '900');
+  await page.fill('#idle-timeout', '120');
+  await page.locator('button.save').click();
+  await waitFor(async () => savedTimeouts().response === 900, 5000, 'timeouts saved').catch(() => {});
+  const saved = savedTimeouts();
+  await check('s21: timeouts written to the config', saved.response === 900 && saved.idle === 120, JSON.stringify(saved));
+  await openMock();
+  await check('s21: timeouts shown after a reload', (await page.inputValue('#response-timeout')) === '900' &&
+    (await page.inputValue('#idle-timeout')) === '120');
+  // back to the defaults, so the other scenarios run as before
+  await page.fill('#response-timeout', '');
+  await page.fill('#idle-timeout', '');
+  await page.locator('button.save').click();
+  await waitFor(async () => savedTimeouts().response === undefined, 5000, 'timeouts cleared').catch(() => {});
+  const cleared = savedTimeouts();
+  await check('s21: clearing removes them from the config', cleared.response === undefined && cleared.idle === undefined, JSON.stringify(cleared));
+}
+
 // ---- scenario 5: no duplicate streaming after a session switch ------------
 // Regression test: SseClient used to install a new EventSource dispatch
 // handler on every addEventListener, so switching sessions accumulated
@@ -1294,6 +1340,7 @@ async function scenario4(page) {
     await scenario18(page);
     await scenario19(page);
     await scenario20(page);
+    await scenario21(page);
     await scenario5(page);
     await scenario6(page);
     await scenario7(page);

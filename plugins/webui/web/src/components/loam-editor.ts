@@ -1,14 +1,17 @@
 // The text editor in the right-hand panel: opens a workspace file on request,
 // follows changes made to it elsewhere, saves it, and lets the user pick
-// lines to send along with the next message. An image is shown instead, and
-// goes along with the next message as a whole.
+// lines to send along with the next message. A markdown file can also be
+// shown rendered. An image is shown instead, and goes along with the next
+// message as a whole.
 import { css, html, LitElement, type PropertyValues } from "lit";
 import { customElement, query, state } from "lit/decorators.js";
 import { live } from "lit/directives/live.js";
+import { unsafeHTML } from "lit/directives/unsafe-html.js";
 import { api, ApiError, type FileContent } from "../api.ts";
-import { attach, type FileRef, nav, on, openFile, panel, sessionFiles, StoreController } from "../store.ts";
+import { type MarkdownBlock, renderMarkdownBlocks } from "../markdown.ts";
+import { attach, emit, type FileRef, nav, on, openFile, panel, sessionFiles, StoreController } from "../store.ts";
 import { fileEvent, watch } from "../sse.ts";
-import { baseStyles, iconBtnStyles, monoFont, sidePanelStyles } from "../styles.ts";
+import { baseStyles, iconBtnStyles, markdownStyles, monoFont, sidePanelStyles } from "../styles.ts";
 import "./loam-panel-resizer.ts";
 
 const LINE_PX = 18; // the editor's line height
@@ -29,12 +32,29 @@ function storeFlag(key: string, on: boolean) {
   } catch {}
 }
 
+function isMarkdown(path: string): boolean {
+  return /\.(md|markdown)$/i.test(path);
+}
+
+// the workspace path a reference in a file at base points to; null when the
+// reference is not a relative one
+function resolveRef(base: string, ref: string): string | null {
+  if (!ref || /^([a-z][a-z0-9+.-]*:|\/|#|\?)/i.test(ref)) return null;
+  try {
+    const url = new URL(ref, "file:///" + base.split("/").map(encodeURIComponent).join("/"));
+    return decodeURIComponent(url.pathname.slice(1)) || null;
+  } catch {
+    return null;
+  }
+}
+
 @customElement("loam-editor")
 export class LoamEditor extends LitElement {
   static override styles = [
     baseStyles,
     sidePanelStyles,
     iconBtnStyles,
+    markdownStyles,
     css`
       .file-title {
         min-width: 0;
@@ -128,6 +148,72 @@ export class LoamEditor extends LitElement {
         height: auto;
         cursor: zoom-in;
       }
+      .preview-body {
+        flex: 1;
+        min-height: 0;
+        overflow: auto;
+        padding: 10px 12px 24px 0;
+        background: var(--bg);
+        outline: none;
+        font-size: 14px;
+        line-height: 1.6;
+      }
+      .md-block {
+        display: flex;
+        position: relative;
+      }
+      .md-block.selected::before {
+        content: "";
+        position: absolute;
+        inset: 0;
+        background: rgba(79, 140, 255, 0.15);
+        pointer-events: none;
+      }
+      .md-gutter {
+        flex: none;
+        width: 44px;
+        padding: 0.5em 8px 0 0;
+        color: var(--muted);
+        font: 12px/18px ${monoFont};
+        text-align: right;
+        cursor: pointer;
+        user-select: none;
+      }
+      .md-gutter:hover {
+        color: var(--text);
+      }
+      .md-block.selected .md-gutter {
+        color: var(--accent);
+      }
+      .md-block .markdown {
+        flex: 1;
+        min-width: 0;
+        padding-left: 12px;
+        overflow-wrap: anywhere;
+      }
+      .md-block .markdown > :first-child {
+        margin-top: 0.5em;
+      }
+      .md-block .markdown > :last-child {
+        margin-bottom: 0.5em;
+      }
+      /* the items of one list sit together */
+      .md-block.item .markdown > ul,
+      .md-block.item .markdown > ol {
+        margin: 0;
+      }
+      .md-block.item .md-gutter {
+        padding-top: 0;
+      }
+      .md-block:not(.item) + .md-block.item .markdown > :first-child {
+        margin-top: 0.5em;
+      }
+      .md-block:not(.item) + .md-block.item .md-gutter {
+        padding-top: 0.5em;
+      }
+      .md-block .markdown img {
+        max-width: 100%;
+      }
       .sel-bar {
         position: absolute;
         left: -8px;
@@ -183,6 +269,10 @@ export class LoamEditor extends LitElement {
   @state()
   accessor showLines = storedFlag("editorLines");
 
+  // shows a markdown file rendered instead of its text
+  @state()
+  accessor preview = storedFlag("editorPreview");
+
   // rows each line takes when wrapped, measured only with wrapping and line
   // numbers on
   @state()
@@ -197,6 +287,7 @@ export class LoamEditor extends LitElement {
   // the selection the open file belongs to
   #owner = { key: nav.key, agent: nav.agent, session: nav.session };
   #cleanup: (() => void)[] = [];
+  #rendered: { content: string; agent: string; path: string; blocks: MarkdownBlock[] } | null = null;
 
   constructor() {
     super();
@@ -416,6 +507,15 @@ export class LoamEditor extends LitElement {
     storeFlag("editorLines", this.showLines);
   }
 
+  #togglePreview() {
+    this.preview = !this.preview;
+    storeFlag("editorPreview", this.preview);
+  }
+
+  get #previewing(): boolean {
+    return this.preview && !!this.path && isMarkdown(this.path);
+  }
+
   override willUpdate() {
     this.hidden = !this.path;
   }
@@ -423,7 +523,14 @@ export class LoamEditor extends LitElement {
   override updated(changed: PropertyValues<this>) {
     const widthChanged = this.#panelWidth !== panel.width;
     this.#panelWidth = panel.width;
-    if (changed.has("content") || changed.has("wrap") || changed.has("showLines") || changed.has("path") || widthChanged) {
+    if (
+      changed.has("content") ||
+      changed.has("wrap") ||
+      changed.has("showLines") ||
+      changed.has("path") ||
+      changed.has("preview") ||
+      widthChanged
+    ) {
       this.#measureLines();
     }
   }
@@ -495,24 +602,27 @@ export class LoamEditor extends LitElement {
       }
       n = lo + 1;
     }
-    if (row >= 0 && n >= 1 && n <= this.#lineCount) this.#pickLine(n, e);
+    if (row >= 0 && n >= 1 && n <= this.#lineCount) this.#pickLines(n, n, e);
   }
 
-  // a click selects just that line, ctrl-click toggles it among the others,
-  // shift-click adds the range from the last click
-  #pickLine(n: number, e: MouseEvent) {
+  // a click selects just lines first to last, ctrl-click toggles them among
+  // the others, shift-click adds the range from the last click
+  #pickLines(first: number, last: number, e: MouseEvent) {
     let set = new Set(attach.abs === this.abs ? attach.lines : []);
+    const span = Array.from({ length: last - first + 1 }, (_, i) => first + i);
     if (e.shiftKey && this.#anchor != null) {
-      const [a, b] = [this.#anchor, n].sort((x, y) => x - y);
+      const a = Math.min(this.#anchor, first);
+      const b = Math.max(this.#anchor, last);
       for (let i = a; i <= b; i++) set.add(i);
     } else if (e.ctrlKey || e.metaKey) {
-      if (set.has(n)) set.delete(n);
-      else set.add(n);
+      if (span.every((n) => set.has(n))) for (const n of span) set.delete(n);
+      else for (const n of span) set.add(n);
     } else {
-      // clicking the only selected line clears it
-      set = set.size === 1 && set.has(n) ? new Set() : new Set([n]);
+      // clicking what alone is selected clears it
+      const only = set.size === span.length && span.every((n) => set.has(n));
+      set = only ? new Set() : new Set(span);
     }
-    this.#anchor = n;
+    this.#anchor = first;
     attach.set(this.agent, this.abs, [...set].sort((x, y) => x - y));
   }
 
@@ -548,6 +658,77 @@ export class LoamEditor extends LitElement {
     }, MEASURE_DELAY_MS);
   }
 
+  // ---- markdown preview ----
+
+  get #blocks(): MarkdownBlock[] {
+    const agent = this.agent!;
+    const path = this.path!;
+    const r = this.#rendered;
+    if (r && r.content === this.content && r.agent === agent && r.path === path) return r.blocks;
+    const blocks = renderMarkdownBlocks(this.content).map((b) => ({ ...b, html: this.#localize(b.html) }));
+    this.#rendered = { content: this.content, agent, path, blocks };
+    return blocks;
+  }
+
+  // points relative images at the workspace, and marks relative links to be
+  // opened in the editor
+  #localize(html: string): string {
+    if (!/<(img|a)\b/i.test(html)) return html;
+    const t = document.createElement("template");
+    t.innerHTML = html;
+    for (const img of t.content.querySelectorAll("img[src]")) {
+      const p = resolveRef(this.path!, img.getAttribute("src")!);
+      if (p) img.setAttribute("src", api.rawFileURL(this.agent!, p, this.#version));
+    }
+    for (const a of t.content.querySelectorAll("a[href]")) {
+      const href = a.getAttribute("href")!;
+      const p = resolveRef(this.path!, href);
+      if (p) a.setAttribute("data-path", p);
+      if (p || href.startsWith("#")) a.removeAttribute("target");
+    }
+    return t.innerHTML;
+  }
+
+  #onPreviewClick(e: MouseEvent) {
+    const a = e.composedPath().find((n): n is HTMLAnchorElement => n instanceof HTMLAnchorElement);
+    if (!a) return;
+    const href = a.getAttribute("href") ?? "";
+    const path = a.dataset.path;
+    if (path) {
+      e.preventDefault();
+      emit("file:open", { agent: this.agent!, path });
+    } else if (href.startsWith("#")) {
+      e.preventDefault();
+    }
+  }
+
+  #renderPreview() {
+    const selected = new Set(attach.abs === this.abs ? attach.lines : []);
+    const isSelected = (b: MarkdownBlock) => {
+      for (let n = b.start; n <= b.end; n++) if (selected.has(n)) return true;
+      return false;
+    };
+    return html`
+      <div class="preview-body" tabindex="-1" @click=${this.#onPreviewClick}>
+        ${this.#blocks.map(
+          (b) => html`
+            <div class="md-block ${b.item ? "item" : ""} ${isSelected(b) ? "selected" : ""}">
+              <div
+                class="md-gutter"
+                ?hidden=${!this.showLines}
+                title=${b.start === b.end ? `第 ${b.start} 行` : `第 ${b.start}–${b.end} 行`}
+                @click=${(e: MouseEvent) => this.#pickLines(b.start, b.end, e)}
+              >
+                ${b.start}
+              </div>
+              <div class="markdown">${unsafeHTML(b.html)}</div>
+            </div>
+          `,
+        )}
+      </div>
+    `;
+  }
+
   #renderImage() {
     const name = this.path!.split("/").pop();
     const src = api.rawFileURL(this.agent!, this.path!, this.imageVersion);
@@ -572,17 +753,28 @@ export class LoamEditor extends LitElement {
     if (this.imageVersion) return this.#renderImage();
     const name = this.path.split("/").pop();
     const inSync = this.#inSync;
+    const previewing = this.#previewing;
     return html`
       <loam-panel-resizer></loam-panel-resizer>
-      <div class="inner">
+      <div class="inner" @keydown=${this.#onKeydown}>
         <header>
           <span class="title file-title" title=${this.path}>${name}</span>
           ${inSync
             ? html`<span class="sync-ok" title="與檔案內容相同">✓</span>`
             : html`<button class="reload" title="檔案已變更，重新讀取" @click=${() => this.#reload()}>↻</button>`}
           <span class="spacer"></span>
+          ${isMarkdown(this.path)
+            ? html`<button
+                class="preview-toggle ${this.preview ? "on" : ""}"
+                title=${this.preview ? "Markdown 預覽：開" : "Markdown 預覽：關"}
+                @click=${() => this.#togglePreview()}
+              >
+                👁
+              </button>`
+            : ""}
           <button
             class="wrap-toggle ${this.wrap ? "on" : ""}"
+            ?hidden=${previewing}
             title=${this.wrap ? "自動換行：開" : "自動換行：關"}
             @click=${() => this.#toggleWrap()}
           >
@@ -600,23 +792,28 @@ export class LoamEditor extends LitElement {
           <button class="close" title="關閉" @click=${() => this.#close()}>✕</button>
         </header>
         <div class="editor-body">
-          <div class="gutter" ?hidden=${!this.showLines}>
-            <div class="gutter-inner" @click=${this.#clickGutter}>
-              ${this.#selBars.map((b) => html`<div class="sel-bar" style="top:${b.top}px;height:${b.height}px"></div>`)}
-              <pre>${this.#gutterText}</pre>
-            </div>
-          </div>
-          <textarea
-            class="editor ${this.wrap ? "wrap" : ""}"
-            spellcheck="false"
-            .value=${live(this.content)}
-            @input=${(e: Event) => (this.content = (e.target as HTMLTextAreaElement).value)}
-            @keydown=${this.#onKeydown}
-            @scroll=${this.#syncGutter}
-          ></textarea>
-          <div class="editor-mirror" aria-hidden="true"></div>
+          ${previewing ? this.#renderPreview() : this.#renderEditor()}
         </div>
       </div>
+    `;
+  }
+
+  #renderEditor() {
+    return html`
+      <div class="gutter" ?hidden=${!this.showLines}>
+        <div class="gutter-inner" @click=${this.#clickGutter}>
+          ${this.#selBars.map((b) => html`<div class="sel-bar" style="top:${b.top}px;height:${b.height}px"></div>`)}
+          <pre>${this.#gutterText}</pre>
+        </div>
+      </div>
+      <textarea
+        class="editor ${this.wrap ? "wrap" : ""}"
+        spellcheck="false"
+        .value=${live(this.content)}
+        @input=${(e: Event) => (this.content = (e.target as HTMLTextAreaElement).value)}
+        @scroll=${this.#syncGutter}
+      ></textarea>
+      <div class="editor-mirror" aria-hidden="true"></div>
     `;
   }
 }

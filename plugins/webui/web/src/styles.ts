@@ -382,3 +382,85 @@ export const sidePanelStyles = css`
 `;
 
 export const monoFont = css`ui-monospace, "SF Mono", Consolas, monospace`;
+
+// rendered markdown, inside an element of class "markdown"
+export const markdownStyles = css`
+  .markdown > :first-child {
+    margin-top: 0;
+  }
+  .markdown > :last-child {
+    margin-bottom: 0;
+  }
+  .markdown p,
+  .markdown ul,
+  .markdown ol,
+  .markdown pre,
+  .markdown blockquote,
+  .markdown table {
+    margin: 0.5em 0;
+  }
+  .markdown ul,
+  .markdown ol {
+    padding-left: 1.5em;
+  }
+  .markdown h1,
+  .markdown h2,
+  .markdown h3,
+  .markdown h4 {
+    margin: 0.6em 0 0.3em;
+    line-height: 1.3;
+  }
+  .markdown h1 {
+    font-size: 1.3em;
+  }
+  .markdown h2 {
+    font-size: 1.15em;
+  }
+  .markdown h3,
+  .markdown h4 {
+    font-size: 1.05em;
+  }
+  .markdown code {
+    background: rgba(0, 0, 0, 0.3);
+    padding: 1px 4px;
+    border-radius: 4px;
+    font-family: ${monoFont};
+    font-size: 0.9em;
+  }
+  .markdown pre {
+    background: rgba(0, 0, 0, 0.3);
+    padding: 8px 10px;
+    border-radius: 6px;
+    overflow-x: auto;
+  }
+  .markdown pre code {
+    background: none;
+    padding: 0;
+  }
+  .markdown blockquote {
+    border-left: 3px solid var(--border);
+    padding-left: 10px;
+    opacity: 0.85;
+  }
+  .markdown a {
+    color: var(--accent);
+  }
+  /* a wide table scrolls inside its box */
+  .markdown table {
+    display: block;
+    max-width: 100%;
+    overflow-x: auto;
+    border-collapse: collapse;
+  }
+  .markdown th,
+  .markdown td {
+    border: 1px solid var(--border);
+    padding: 3px 8px;
+    word-break: normal;
+    overflow-wrap: normal;
+  }
+  .markdown hr {
+    border: none;
+    border-top: 1px solid var(--border);
+  }
+`;

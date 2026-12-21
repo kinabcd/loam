@@ -9,7 +9,7 @@ import { api, IMAGE_EXT, ApiError, type SessionEvent, type Turn, type ViewImage,
 import { renderMarkdown } from "../markdown.ts";
 import { stream } from "../sse.ts";
 import { agentNames, attach, conn, details, drawer, nav, sessionFiles, StoreController, thinking, tools, type Detail } from "../store.ts";
-import { baseStyles, btnStyles, drawerBtnStyles, monoFont } from "../styles.ts";
+import { baseStyles, btnStyles, drawerBtnStyles, markdownStyles, monoFont } from "../styles.ts";
 
 // rendered markdown by message, so that a streamed delta only renders the
 // message it belongs to
@@ -105,6 +105,7 @@ export class LoamChat extends LitElement {
     baseStyles,
     btnStyles,
     drawerBtnStyles,
+    markdownStyles,
     css`
       :host {
         flex: 1;
@@ -212,84 +213,6 @@ export class LoamChat extends LitElement {
       }
       .msg.assistant .bubble {
         background: var(--bg3);
-      }
-      .bubble > :first-child {
-        margin-top: 0;
-      }
-      .bubble > :last-child {
-        margin-bottom: 0;
-      }
-      .bubble p,
-      .bubble ul,
-      .bubble ol,
-      .bubble pre,
-      .bubble blockquote,
-      .bubble table {
-        margin: 0.5em 0;
-      }
-      .bubble ul,
-      .bubble ol {
-        padding-left: 1.5em;
-      }
-      .bubble h1,
-      .bubble h2,
-      .bubble h3,
-      .bubble h4 {
-        margin: 0.6em 0 0.3em;
-        line-height: 1.3;
-      }
-      .bubble h1 {
-        font-size: 1.3em;
-      }
-      .bubble h2 {
-        font-size: 1.15em;
-      }
-      .bubble h3,
-      .bubble h4 {
-        font-size: 1.05em;
-      }
-      .bubble code {
-        background: rgba(0, 0, 0, 0.3);
-        padding: 1px 4px;
-        border-radius: 4px;
-        font-family: ${monoFont};
-        font-size: 0.9em;
-      }
-      .bubble pre {
-        background: rgba(0, 0, 0, 0.3);
-        padding: 8px 10px;
-        border-radius: 6px;
-        overflow-x: auto;
-      }
-      .bubble pre code {
-        background: none;
-        padding: 0;
-      }
-      .bubble blockquote {
-        border-left: 3px solid var(--border);
-        padding-left: 10px;
-        opacity: 0.85;
-      }
-      .bubble a {
-        color: var(--accent);
-      }
-      /* a wide table scrolls inside the bubble */
-      .bubble table {
-        display: block;
-        max-width: 100%;
-        overflow-x: auto;
-        border-collapse: collapse;
-      }
-      .bubble th,
-      .bubble td {
-        border: 1px solid var(--border);
-        padding: 3px 8px;
-        word-break: normal;
-        overflow-wrap: normal;
-      }
-      .bubble hr {
-        border: none;
-        border-top: 1px solid var(--border);
       }
       .images {
         display: flex;
@@ -1061,7 +984,7 @@ export class LoamChat extends LitElement {
               ${m.files.map((f) => html`<span class="file-tag">📄 ${f.filename || f.media_type || "檔案"}</span>`)}
             </div>`
           : nothing}
-        <div class="bubble" ?hidden=${!m.text}>${unsafeHTML(markdownOf(m))}</div>
+        <div class="bubble markdown" ?hidden=${!m.text}>${unsafeHTML(markdownOf(m))}</div>
         <div class="tools" ?hidden=${!tags.length}>${tags}</div>
         ${this.#shown([m, ...b.rest])}
         ${showTime && last.time

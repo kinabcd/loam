@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestWatcherReportsChanges(t *testing.T) {
@@ -33,12 +34,14 @@ func TestWatcherReportsChanges(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.watcher.check()
-	ev = recvEvent(t, c.events, fileName)
-	changed := ev.Data.(map[string]any)["version"]
+	seen := recvEventsByType(t, c.events, 2)
+	changed := seen[fileName]["version"]
 	if changed == version || changed == "" {
 		t.Fatalf("version after change = %v", changed)
 	}
-	recvEvent(t, c.events, dirName)
+	if _, ok := seen[dirName]; !ok {
+		t.Fatalf("got %v, want a %q event", seen, dirName)
+	}
 	noEvents(t, c.events)
 
 	// later checks report only changes
@@ -58,11 +61,7 @@ func TestWatcherReportsChanges(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.watcher.check()
-	seen := map[string]map[string]any{}
-	for range 2 {
-		ev := <-c.events
-		seen[ev.Type] = ev.Data.(map[string]any)
-	}
+	seen = recvEventsByType(t, c.events, 2)
 	if seen[fileName]["version"] != "" {
 		t.Fatalf("removed file = %v", seen[fileName])
 	}
@@ -76,6 +75,23 @@ func TestWatcherReportsChanges(t *testing.T) {
 	if len(s.watcher.last) != 0 {
 		t.Fatalf("still tracking %v", s.watcher.last)
 	}
+}
+
+// recvEventsByType receives n events and returns their payloads by event
+// type, since one check sends its events in no set order.
+func recvEventsByType(t *testing.T, ch chan sseEvent, n int) map[string]map[string]any {
+	t.Helper()
+	deadline := time.After(2 * time.Second)
+	seen := map[string]map[string]any{}
+	for range n {
+		select {
+		case ev := <-ch:
+			seen[ev.Type] = ev.Data.(map[string]any)
+		case <-deadline:
+			t.Fatalf("timed out after %d of %d events: %v", len(seen), n, seen)
+		}
+	}
+	return seen
 }
 
 func TestWatchStateRejectsEscapes(t *testing.T) {

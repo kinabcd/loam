@@ -10,7 +10,7 @@
 | `working_dir` | 可選；覆蓋預設的 `workingDir` |
 | `timeout` | 可選；秒數，預設 300（背景模式預設不限時）。逾時或取消時會連同子行程一起結束 |
 | `background` | 可選；在背景執行並立即回傳 job id（僅背景模式） |
-| `detach` | 可選；完全脫離 loam 執行並立即回傳 pid，不能與 `timeout` 併用（僅背景模式） |
+| `detach` | 可選；完全脫離 Loam 執行並立即回傳 pid，不能與 `timeout` 併用（僅背景模式） |
 
 ## 背景工作
 
@@ -20,7 +20,7 @@
 - 輸出只保留 stdout／stderr 各自最後 10000 bytes。
 - 已結束的工作最多保留 20 個，較舊的會被移除。
 
-`detach` 的程序在自己的 session 中啟動（Windows：新 process group、隱藏的獨立 console，並在允許時脫離 loam 所在的 Job Object），輸入輸出接到 null device。loam 不追蹤它：不會出現在工作清單、不會通知、不會被 `exec_kill`／`KillAll` 結束。
+`detach` 的程序在自己的 session 中啟動（Windows：新 process group、隱藏的獨立 console，並在允許時脫離 Loam 所在的 Job Object），輸入輸出接到 null device。Loam 不追蹤它：不會出現在工作清單、不會通知、不會被 `exec_kill`／`KillAll` 結束。
 
 | 工具 | 參數 |
 |---|---|
@@ -31,7 +31,7 @@
 
 指令的 shell 與它開出的所有行程視為一棵行程樹，逾時、取消或 kill 時整棵一起結束，包括父程序已結束的孤兒行程：Unix 用 process group，Windows 用 Job Object。
 
-- Linux 判斷行程樹是否還在時不計 zombie；loam 是 PID 1 或 subreaper 時，交給 loam 的孤兒 zombie 由 loam 回收。
+- Linux 判斷行程樹是否還在時不計 zombie；Loam 是 PID 1 或 subreaper 時，交給 Loam 的孤兒 zombie 由 Loam 回收。
 - 其他 Unix 會把 zombie 當成還在執行；`exec_kill`／`KillAll` 最多等 5 秒就回傳。
 
 ## 輸出格式

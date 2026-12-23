@@ -1,6 +1,6 @@
 # package agent
 
-`agent` 是 loam 的核心套件：把一個 LLM model 與一組 plugin 組裝成 `Agent`，每次 `Process` 執行一個完整的對話回合（含工具呼叫、串流、壓縮等）。本套件是獨立模組，不依賴 repo 內的其他套件（`oneshot`／`gateway` 等皆為它的呼叫端）。
+`agent` 是 Loam 的核心套件：把一個 LLM model 與一組 plugin 組裝成 `Agent`，每次 `Process` 執行一個完整的對話回合（含工具呼叫、串流、壓縮等）。本套件是獨立模組，不依賴 repo 內的其他套件（`oneshot`／`gateway` 等皆為它的呼叫端）。
 
 ## `New` 的用法
 
@@ -16,7 +16,7 @@ func New(cfg AgentConfig) (*Agent, error)
 |------|------|
 | `Name` | agent 名稱（僅供識別／日誌用） |
 | `Workspace` | workspace 的絕對路徑（已解析） |
-| `LoamPath` | loam 狀態目錄的絕對路徑（已解析；sessions／MEMORY.md／SOUL.md／skills 都在此下） |
+| `LoamPath` | Loam 狀態目錄的絕對路徑（已解析；sessions／MEMORY.md／SOUL.md／skills 都在此下） |
 | `Model` | 已建構好的 `provider.LanguageModel`（由呼叫端用 provider 套件建立） |
 | `Params` | 每輪 `Process` 使用的 `provider.GenerateParams`（生成參數，如 temperature／thinking） |
 | `ContextWindow` | model 的 context window；`<= 0` 時套用 `DefaultContextWindow`（64000） |

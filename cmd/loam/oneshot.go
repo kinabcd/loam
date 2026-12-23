@@ -24,7 +24,7 @@ func runOneshot(ctx context.Context, args []string) {
 	versionFlag := fs.Bool("version", false, "Print version information")
 	debugFlag := fs.Bool("debug", false, "Enable debug mode")
 	workspaceFlag := fs.String("workspace", "", "Path to the workspace directory (default: current directory)")
-	loamPathFlag := fs.String("loam-path", "", "Path to loam's state directory - sessions, MEMORY.md, memory/, SOUL.md, skills (default: <workspace>/.loam)")
+	loamPathFlag := fs.String("loam-path", "", "Path to Loam's state directory - sessions, MEMORY.md, memory/, SOUL.md, skills (default: <workspace>/.loam)")
 	modelFlag := fs.String("model", "", "Model to use, as <provider>/<model> (default: the \"model\" field in config.json)")
 	modeFlag := fs.String("mode", "text", "Output mode: text, json, or stream-jsonl")
 	sessionFlag := fs.String("session", "", "Session ID to use or create")

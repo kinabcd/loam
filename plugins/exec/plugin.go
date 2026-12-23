@@ -125,7 +125,7 @@ func parseExecCommand(input string, background bool) (execArgs, bool) {
 	fs.IntVar(&args.timeout, "t", 0, "timeout in seconds")
 	if background {
 		fs.BoolVar(&args.background, "bg", false, "run in the background")
-		fs.BoolVar(&args.detach, "detach", false, "run detached from loam")
+		fs.BoolVar(&args.detach, "detach", false, "run detached from Loam")
 	}
 	if err := fs.Parse(strings.Fields(rest)); err != nil {
 		return execArgs{}, false
@@ -151,7 +151,7 @@ type backgroundExecInput struct {
 	WorkingDir string `json:"working_dir,omitempty" jsonschema:"description=Optional working directory for the command"`
 	Timeout    int    `json:"timeout,omitempty" jsonschema:"description=Optional timeout in seconds (default 300; no limit in the background unless set)"`
 	Background bool   `json:"background,omitempty" jsonschema:"description=Run in the background and return a job id at once; check it with exec_status. Use for servers, watchers and other long-running commands"`
-	Detach     bool   `json:"detach,omitempty" jsonschema:"description=Run fully detached from loam and return its pid at once: no output, no job, no notification, never killed by loam. Use for processes that must outlive loam; redirect output in the command to keep it. Cannot be combined with timeout"`
+	Detach     bool   `json:"detach,omitempty" jsonschema:"description=Run fully detached from Loam and return its pid at once: no output, no job, no notification, never killed by Loam. Use for processes that must outlive Loam; redirect output in the command to keep it. Cannot be combined with timeout"`
 }
 
 // execResult holds the result of an exec run. Stdout/Stderr are truncated;
@@ -243,9 +243,9 @@ func startDetached(command, dir string, timeoutSeconds int, defaultDir string) s
 	pid := cmd.Process.Pid
 	go cmd.Wait()
 	if runtime.GOOS == "windows" {
-		return fmt.Sprintf("detached (pid %d); loam no longer tracks it", pid)
+		return fmt.Sprintf("detached (pid %d); Loam no longer tracks it", pid)
 	}
-	return fmt.Sprintf("detached (pid %d); loam no longer tracks it, stop it with: kill -- -%d", pid, pid)
+	return fmt.Sprintf("detached (pid %d); Loam no longer tracks it, stop it with: kill -- -%d", pid, pid)
 }
 
 // startBackground starts a background job and reports its id.

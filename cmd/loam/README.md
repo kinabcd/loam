@@ -1,6 +1,6 @@
 # cmd/loam
 
-`loam` 的 CLI 入口。兩種模式：
+Loam 的 CLI 入口。兩種模式：
 
 - **預設（oneshot）**：送一則訊息給 LLM，取得回應後結束。
 - **`--gateway`**：啟動 gateway daemon（見下方）。

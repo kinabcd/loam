@@ -401,7 +401,7 @@ export class LoamSidebar extends LitElement {
         </div>
         <div class="brand">
           <img class="app-icon" src="/icon.svg" alt="" />
-          <span>LoAM</span>
+          <span>Loam</span>
         </div>
         <div class="side right">
           ${nav.agent

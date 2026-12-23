@@ -1,6 +1,8 @@
-# loam
+# Loam
 
 輕量、單檔執行、plugin 架構的 LLM agent。
+
+**Loam**，意為「壤土」，是最適合萬物生長的土壤。埋下一顆種子（LLM），施以合適的肥料（plugins），長出專屬於你的 agent。
 
 > [!WARNING]
 > 本專案處於重度開發中，API 會經常變動。

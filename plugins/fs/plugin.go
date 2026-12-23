@@ -13,7 +13,6 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/kinabcd/loam/agent"
 	"github.com/kinabcd/loam/internal/media"
@@ -38,6 +37,38 @@ func isBinaryFile(f *os.File) (bool, error) {
 	return bytes.IndexByte(buf[:n], 0) != -1, nil
 }
 
+// readLine reads the next line without its line ending, or returns io.EOF
+// when there is none. A line longer than maxLen is cut, but always to more
+// than maxLen bytes.
+//   - size: the line's full length in bytes
+func readLine(r *bufio.Reader, maxLen int) (line []byte, size int, err error) {
+	var buf []byte
+	for {
+		frag, err := r.ReadSlice('\n')
+		size += len(frag)
+		// room for a line ending after a line of maxLen
+		buf = append(buf, frag[:min(len(frag), maxLen+2-len(buf))]...)
+		if err == bufio.ErrBufferFull {
+			continue
+		}
+		if err != nil && (err != io.EOF || size == 0) {
+			return nil, 0, err
+		}
+		if err == nil {
+			size--
+		}
+		break
+	}
+	if len(buf) > size {
+		buf = buf[:size]
+		if size > 0 && buf[size-1] == '\r' {
+			size--
+			buf = buf[:size]
+		}
+	}
+	return buf, size, nil
+}
+
 type readInput struct {
 	Path        string `json:"path" jsonschema:"description=Path to the file to read (relative paths are resolved against the working directory)"`
 	Offset      int    `json:"offset,omitempty" jsonschema:"description=Number of lines to skip before reading (0 = start from the beginning)"`
@@ -48,8 +79,6 @@ type readInput struct {
 const (
 	// readOutputLimit 為單次 read 輸出的總位元組上限，超過時需用 offset 分段讀取。
 	readOutputLimit = 10000
-	// readLineLimit 為單行輸出的位元組上限。
-	readLineLimit = 10000
 	// readAudioLimit 為 read 可讀取的音訊檔大小上限（位元組）。
 	readAudioLimit = 10 << 20
 	// editReportLimit 為 edit 結果最多列出的匹配數。
@@ -100,30 +129,29 @@ func newReadTool(workingDir string) agent.Tool {
 			}
 
 			s := &strings.Builder{}
-			scanner := bufio.NewScanner(f)
-			scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+			r := bufio.NewReaderSize(f, 64*1024)
 			lineNum := 0
-			for scanner.Scan() {
+			for limit > 0 {
+				text, size, err := readLine(r, readOutputLimit)
+				if err == io.EOF {
+					break
+				}
+				if err != nil {
+					return "", fmt.Errorf("failed to read %s: %w", in.Path, err)
+				}
 				lineNum++
 				if offset > 0 {
 					offset--
 					continue
 				}
-				if limit <= 0 {
-					break
-				}
-				line := scanner.Text()
-				if len(line) > readLineLimit {
-					cut := readLineLimit
-					for cut > 0 && !utf8.RuneStart(line[cut]) {
-						cut--
-					}
-					line = fmt.Sprintf("%s...[%d bytes truncated]", line[:cut], len(line)-cut)
-				}
+				line := string(text)
 				if in.LineNumbers {
 					line = strconv.Itoa(lineNum) + "\t" + line
 				}
 				if s.Len()+len(line)+1 > readOutputLimit {
+					if s.Len() == 0 {
+						return "", fmt.Errorf("line %d of %s is too long to read (%d bytes); use offset=%d to skip it, or another tool to read part of it", lineNum, in.Path, size, lineNum)
+					}
 					fmt.Fprintf(s, "...[output truncated at line %d; use offset=%d to continue reading]\n", lineNum-1, lineNum-1)
 					return s.String(), nil
 				}
@@ -131,7 +159,7 @@ func newReadTool(workingDir string) agent.Tool {
 				s.WriteString("\n")
 				limit--
 			}
-			return s.String(), scanner.Err()
+			return s.String(), nil
 		})
 	tool.ResolveInput = agent.ResolveInputThen("read", func(ctx context.Context, in readInput) (string, error) {
 		return in.Path, nil

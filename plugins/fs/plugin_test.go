@@ -1,9 +1,13 @@
 package fs
 
 import (
+	"bufio"
 	"context"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -399,5 +403,113 @@ func TestEditToolOverlappingMatches(t *testing.T) {
 	}
 	if got, _ := os.ReadFile(path); string(got) != "bba" || !strings.Contains(out, "Replaced 2 occurrence(s)") {
 		t.Fatalf("got %q, report %q", got, out)
+	}
+}
+
+func TestReadToolReportsTooLongLine(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "f.txt")
+	os.WriteFile(path, []byte("first\n"+strings.Repeat("x", readOutputLimit)+"\nlast\n"), 0o644)
+	read := func(args string) (string, error) {
+		return newReadTool("").Execute(context.Background(), []byte(`{"path":"`+path+`"`+args+`}`))
+	}
+
+	if out, err := read(""); err != nil || !strings.HasPrefix(out, "first\n") || !strings.Contains(out, "use offset=1 ") {
+		t.Fatalf("expected the lines before the long one, got %q, err=%v", out, err)
+	}
+	_, err := read(`,"offset":1`)
+	if err == nil || !strings.Contains(err.Error(), "line 2 of ") || !strings.Contains(err.Error(), "too long to read (10000 bytes); use offset=2 to skip") {
+		t.Fatalf("expected a too-long error, got %v", err)
+	}
+	if out, err := read(`,"offset":2`); err != nil || out != "last\n" {
+		t.Fatalf("expected the line after the long one, got %q, err=%v", out, err)
+	}
+}
+
+func TestReadToolSkipsHugeLine(t *testing.T) {
+	const huge = 5 << 20
+	path := filepath.Join(t.TempDir(), "f.txt")
+	os.WriteFile(path, []byte("first\n"+strings.Repeat("x", huge)+"\nlast"), 0o644)
+	read := func(args string) (string, error) {
+		return newReadTool("").Execute(context.Background(), []byte(`{"path":"`+path+`"`+args+`}`))
+	}
+
+	if out, err := read(""); err != nil || !strings.HasPrefix(out, "first\n") {
+		t.Fatalf("expected the lines before the huge one, got %q, err=%v", out, err)
+	}
+	if _, err := read(`,"offset":1`); err == nil || !strings.Contains(err.Error(), "(5242880 bytes)") {
+		t.Fatalf("expected a too-long error, got %v", err)
+	}
+	if out, err := read(`,"offset":2`); err != nil || out != "last\n" {
+		t.Fatalf("expected the line after the huge one, got %q, err=%v", out, err)
+	}
+}
+
+func TestReadLine(t *testing.T) {
+	type line struct {
+		text string
+		size int
+	}
+	cases := []struct {
+		in   string
+		want []line
+	}{
+		{"", nil},
+		{"\n", []line{{"", 0}}},
+		{"a\n\nb", []line{{"a", 1}, {"", 0}, {"b", 1}}},
+		{"a\r\nb\r\n", []line{{"a", 1}, {"b", 1}}},
+		{"\r\n", []line{{"", 0}}},
+		{"abcde\r\nx\n", []line{{"abcde", 5}, {"x", 1}}},
+		{"abcdef\nx", []line{{"abcdef", 6}, {"x", 1}}},
+		{strings.Repeat("a", 40) + "\nx", []line{{"aaaaaaa", 40}, {"x", 1}}},
+	}
+	for _, c := range cases {
+		// the smallest buffer makes long lines arrive in several pieces
+		r := bufio.NewReaderSize(strings.NewReader(c.in), 16)
+		var got []line
+		for {
+			text, size, err := readLine(r, 5)
+			if err == io.EOF {
+				break
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			got = append(got, line{string(text), size})
+		}
+		if !slices.Equal(got, c.want) {
+			t.Errorf("%q: got %v, want %v", c.in, got, c.want)
+		}
+	}
+}
+
+func TestGrepToolSearchesPastHugeLine(t *testing.T) {
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "f.txt"), []byte("first\n"+strings.Repeat("x", 5<<20)+"needle\nneedle last\n"), 0o644)
+
+	out, err := newGrepTool(dir).Execute(context.Background(), []byte(`{"pattern":"needle"}`))
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	lines := strings.Split(out, "\n")
+	if len(lines) != 2 || !strings.HasPrefix(lines[0], "f.txt:2:xxx") || len(lines[0]) > 400 || lines[1] != "f.txt:3:needle last" {
+		t.Fatalf("got %d lines: %.500q", len(lines), out)
+	}
+}
+
+func BenchmarkGrepTool(b *testing.B) {
+	dir := b.TempDir()
+	content := []byte(strings.Repeat("some ordinary line of source code here\n", 50000))
+	for i := range 20 {
+		if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("%d.txt", i)), content, 0o644); err != nil {
+			b.Fatal(err)
+		}
+	}
+	tool := newGrepTool(dir)
+	b.SetBytes(int64(20 * len(content)))
+	b.ReportAllocs()
+	for b.Loop() {
+		if _, err := tool.Execute(context.Background(), []byte(`{"pattern":"nothing"}`)); err != nil {
+			b.Fatal(err)
+		}
 	}
 }

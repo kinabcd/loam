@@ -22,6 +22,8 @@ const (
 	searchOutputLimit = 20000
 	// searchLineLimit 為單行輸出的位元組上限（例如 minified 檔案的超長行）。
 	searchLineLimit = 300
+	// searchLineMaxLen 為單行搜尋的位元組上限，超過的部分不搜尋。
+	searchLineMaxLen = 64 << 20
 )
 
 var errSearchFull = errors.New("search result limit reached")
@@ -132,15 +134,17 @@ func newGrepTool(workingDir string) agent.Tool {
 				if _, err := f.Seek(0, io.SeekStart); err != nil {
 					return nil
 				}
-				scanner := bufio.NewScanner(f)
-				scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
-				lineNum := 0
-				for scanner.Scan() {
-					lineNum++
-					if !re.MatchString(scanner.Text()) {
+				r := bufio.NewReaderSize(f, 64*1024)
+				for lineNum := 1; ; lineNum++ {
+					text, _, err := readLine(r, searchLineMaxLen)
+					if err != nil {
+						// 讀完或讀取錯誤都只結束該檔案，不中止整個搜尋。
+						return nil
+					}
+					if !re.Match(text) {
 						continue
 					}
-					line := fmt.Sprintf("%s:%d:%s", rel, lineNum, truncateLine(scanner.Text()))
+					line := fmt.Sprintf("%s:%d:%s", rel, lineNum, truncateLine(string(text)))
 					if len(results) >= searchResultLimit || size+len(line) > searchOutputLimit {
 						full = true
 						return errSearchFull
@@ -148,8 +152,6 @@ func newGrepTool(workingDir string) agent.Tool {
 					results = append(results, line)
 					size += len(line) + 1
 				}
-				// 單行過長等讀取錯誤只略過該檔案，不中止整個搜尋。
-				return nil
 			})
 			if err != nil && !errors.Is(err, errSearchFull) {
 				return "", fmt.Errorf("failed to search %s: %w", base, err)

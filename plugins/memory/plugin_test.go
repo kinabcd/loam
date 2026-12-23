@@ -164,3 +164,92 @@ func TestMemoryPluginCleansOldSnapshots(t *testing.T) {
 		t.Fatalf("expected the recent snapshot to be kept, got err=%v", err)
 	}
 }
+
+func lastUserTexts(params provider.GenerateParams) []string {
+	var texts []string
+	msg := params.Messages[len(params.Messages)-1]
+	for _, p := range msg.Content {
+		texts = append(texts, p.Text)
+	}
+	return texts
+}
+
+func hasReminder(texts []string) bool {
+	for _, t := range texts {
+		if strings.Contains(t, "<system-reminder>") {
+			return true
+		}
+	}
+	return false
+}
+
+func TestMemoryPluginRemindsOnceWhenMemoryChanges(t *testing.T) {
+	workspace := t.TempDir()
+	loamPath := t.TempDir()
+	memoryFile := filepath.Join(loamPath, "MEMORY.md")
+	os.WriteFile(memoryFile, []byte("old fact"), 0o644)
+
+	model := &recordingModel{reply: "ok"}
+	a, err := agent.New(agent.AgentConfig{Name: "test", Workspace: workspace, LoamPath: loamPath, Model: model})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	a.Plugins = agent.Plugins{NewPlugin(workspace, loamPath, "s1")}
+
+	if _, err := a.Process(context.Background(), "first"); err != nil {
+		t.Fatalf("Process: %v", err)
+	}
+	if hasReminder(lastUserTexts(model.calls[0])) {
+		t.Fatalf("expected no reminder while MEMORY.md is unchanged")
+	}
+
+	os.WriteFile(memoryFile, []byte("new fact"), 0o644)
+	modified := time.Date(2026, 12, 23, 13, 47, 0, 0, time.Local)
+	os.Chtimes(memoryFile, modified, modified)
+	result, err := a.Process(context.Background(), "second")
+	if err != nil {
+		t.Fatalf("Process: %v", err)
+	}
+	if !hasReminder(lastUserTexts(model.calls[1])) {
+		t.Fatalf("expected a reminder after MEMORY.md changed, got %q", lastUserTexts(model.calls[1]))
+	}
+	if !strings.Contains(strings.Join(lastUserTexts(model.calls[1]), ""), "modified at 2026-12-23 13:47") {
+		t.Fatalf("expected the reminder to give the modification time, got %q", lastUserTexts(model.calls[1]))
+	}
+	if strings.Contains(model.calls[1].System, "new fact") {
+		t.Fatalf("expected the system prompt to keep the snapshot")
+	}
+	if !hasReminder([]string{result.FinalMessages[0].Content[len(result.FinalMessages[0].Content)-1].Text}) {
+		t.Fatalf("expected the reminder to stay in the history")
+	}
+
+	if _, err := a.Process(context.Background(), "third"); err != nil {
+		t.Fatalf("Process: %v", err)
+	}
+	if hasReminder(lastUserTexts(model.calls[2])) {
+		t.Fatalf("expected the reminder only once per change")
+	}
+}
+
+func TestMemoryPluginNoReminderForOwnWrites(t *testing.T) {
+	workspace := t.TempDir()
+	loamPath := t.TempDir()
+	memoryFile := filepath.Join(loamPath, "MEMORY.md")
+	os.WriteFile(memoryFile, []byte("old fact"), 0o644)
+
+	plugin := NewPlugin(workspace, loamPath, "s1")
+	plugin.Prompt()
+	ctx := agent.NewContext(context.Background())
+	input, _ := json.Marshal(map[string]string{"path": memoryFile})
+	plugin.HookBeforeToolCall(ctx, 1, agent.Tool{Name: "edit"}, agent.ToolCall{ID: "c1", Name: "edit", Input: input})
+	os.WriteFile(memoryFile, []byte("new fact"), 0o644)
+	plugin.HookAfterToolCall(ctx, 1, agent.ToolResult{ToolCallID: "c1", ToolName: "edit"})
+
+	var messages agent.Messages
+	messages.AppendUser("hi")
+	req := &agent.TurnRequest{RequestMessage: messages[0], InitMessages: messages}
+	plugin.HookBeforeChat(ctx, req)
+	if len(req.InitMessages[0].Content) != 1 {
+		t.Fatalf("expected no reminder for the session's own change, got %+v", req.InitMessages[0].Content)
+	}
+}

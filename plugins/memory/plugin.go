@@ -8,7 +8,9 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/kinabcd/loam/agent"
@@ -26,6 +28,11 @@ type MemoryPlugin struct {
 	memoryDir string
 	cacheDir  string
 	sessionID string
+
+	mu sync.Mutex
+	// ownWrites holds this turn's pending write/edit calls on MEMORY.md, by
+	// tool call ID.
+	ownWrites map[string]bool
 }
 
 // snapshotMaxAge is how long an unused snapshot is kept before it is
@@ -44,9 +51,13 @@ func NewPlugin(workspace, loamPath, sessionID string) *agent.Plugin {
 		memoryDir: memoryDir,
 		cacheDir:  filepath.Join(loamPath, "memory-cache"),
 		sessionID: sessionID,
+		ownWrites: map[string]bool{},
 	}
 	return &agent.Plugin{
 		Prompt:               mp.prompt,
+		HookBeforeChat:       mp.beforeChat,
+		HookBeforeToolCall:   mp.beforeToolCall,
+		HookAfterToolCall:    mp.afterToolCall,
 		HookBeforeCompacting: mp.beforeCompacting,
 	}
 }
@@ -74,6 +85,12 @@ func (mp *MemoryPlugin) todayFile() string {
 
 func (mp *MemoryPlugin) snapshotFile() string {
 	return filepath.Join(mp.cacheDir, mp.sessionID+".md")
+}
+
+// seenFile holds the MEMORY.md content this session last knew about, once it
+// differs from the snapshot.
+func (mp *MemoryPlugin) seenFile() string {
+	return filepath.Join(mp.cacheDir, mp.sessionID+".seen.md")
 }
 
 // snapshot returns this session's long-term memory snapshot, taking one from
@@ -116,6 +133,77 @@ func (mp *MemoryPlugin) prompt() string {
 	fmt.Fprintf(b, "%s\n\n", mp.snapshot())
 	fmt.Fprintf(b, "# Daily notes: %s\n\nRead them when you need recent context.\n\n", filepath.Join(mp.memoryDir, "YYYY-MM", "YYYY-MM-DD.md"))
 	return b.String()
+}
+
+// beforeChat appends a reminder to the turn's user message when MEMORY.md has
+// changed since this session last knew it. The reminder stays in the history
+// sent to the model, but not in RequestMessage, so the user does not see it.
+func (mp *MemoryPlugin) beforeChat(ctx agent.Context, req *agent.TurnRequest) {
+	if len(req.InitMessages) == 0 || !mp.memoryChanged() {
+		return
+	}
+	last := len(req.InitMessages) - 1
+	msg := req.InitMessages[last]
+	msg.Content = append(slices.Clone(msg.Content), agent.Part{Type: agent.PartText, Text: mp.changedReminder()})
+	req.InitMessages = append(slices.Clone(req.InitMessages[:last]), msg)
+	mp.markSeen()
+}
+
+func (mp *MemoryPlugin) changedReminder() string {
+	changed := "has changed"
+	if info, err := os.Stat(mp.longTermFile()); err == nil {
+		changed += " (modified at " + info.ModTime().Format("2006-01-02 15:04 Mon -07:00") + ")"
+	}
+	return "<system-reminder>\n" +
+		"The long-term memory file " + mp.longTermFile() + " " + changed + " since the version in your system prompt, probably by another session. " +
+		"Read it if it may matter for this conversation.\n" +
+		"</system-reminder>"
+}
+
+// memoryChanged reports whether MEMORY.md differs from what this session
+// last knew.
+func (mp *MemoryPlugin) memoryChanged() bool {
+	known, err := os.ReadFile(mp.seenFile())
+	if err != nil {
+		if known, err = os.ReadFile(mp.snapshotFile()); err != nil {
+			return false
+		}
+	}
+	return readFileOrEmpty(mp.longTermFile()) != string(known)
+}
+
+// markSeen records the current MEMORY.md as known to this session.
+func (mp *MemoryPlugin) markSeen() {
+	if err := os.WriteFile(mp.seenFile(), []byte(readFileOrEmpty(mp.longTermFile())), 0o644); err != nil {
+		slog.Warn("memory: failed to record the seen MEMORY.md", "session", mp.sessionID, "error", err)
+	}
+}
+
+// beforeToolCall notes the session's own changes to MEMORY.md, so they do
+// not trigger a reminder.
+func (mp *MemoryPlugin) beforeToolCall(ctx agent.Context, step int, tool agent.Tool, call agent.ToolCall) {
+	if call.Name != "write" && call.Name != "edit" {
+		return
+	}
+	var in struct {
+		Path string `json:"path"`
+	}
+	if json.Unmarshal(call.Input, &in) != nil || mp.absPath(in.Path) != mp.longTermFile() {
+		return
+	}
+	mp.mu.Lock()
+	mp.ownWrites[call.ID] = true
+	mp.mu.Unlock()
+}
+
+func (mp *MemoryPlugin) afterToolCall(ctx agent.Context, step int, result agent.ToolResult) {
+	mp.mu.Lock()
+	own := mp.ownWrites[result.ToolCallID]
+	delete(mp.ownWrites, result.ToolCallID)
+	mp.mu.Unlock()
+	if own && !result.IsError {
+		mp.markSeen()
+	}
 }
 
 // flushMaxSteps keeps the flush within the room left by the compaction
@@ -179,11 +267,15 @@ func (mp *MemoryPlugin) guardTools(tools []agent.Tool) []agent.Tool {
 
 var errFlushOnly = errors.New("only the memory files can be read or written while saving memory")
 
-func (mp *MemoryPlugin) isMemoryFile(path string) bool {
+func (mp *MemoryPlugin) absPath(path string) string {
 	if !filepath.IsAbs(path) {
 		path = filepath.Join(mp.workspace, path)
 	}
-	path = filepath.Clean(path)
+	return filepath.Clean(path)
+}
+
+func (mp *MemoryPlugin) isMemoryFile(path string) bool {
+	path = mp.absPath(path)
 	if path == mp.longTermFile() {
 		return true
 	}
@@ -193,7 +285,9 @@ func (mp *MemoryPlugin) isMemoryFile(path string) bool {
 
 // dropSnapshot makes the next turn take a fresh snapshot.
 func (mp *MemoryPlugin) dropSnapshot() {
-	if err := os.Remove(mp.snapshotFile()); err != nil && !os.IsNotExist(err) {
-		slog.Warn("memory snapshot: failed to remove", "session", mp.sessionID, "error", err)
+	for _, f := range []string{mp.snapshotFile(), mp.seenFile()} {
+		if err := os.Remove(f); err != nil && !os.IsNotExist(err) {
+			slog.Warn("memory snapshot: failed to remove", "session", mp.sessionID, "error", err)
+		}
 	}
 }

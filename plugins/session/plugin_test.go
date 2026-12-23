@@ -2,6 +2,8 @@ package session
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -9,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/kinabcd/loam/agent"
+	"github.com/zendev-sh/goai"
 	"github.com/zendev-sh/goai/provider"
 )
 
@@ -460,5 +463,142 @@ func TestBeforeChatNamesSessionAfterFirstMessage(t *testing.T) {
 	p.HookBeforeChat(ctx, turn("later message"))
 	if got := store.Summary("s1"); got != want {
 		t.Fatalf("expected later messages to keep the first summary, got %q", got)
+	}
+}
+
+// overflowModel answers every request with a numbered summary, failing with
+// a context overflow when the request's text is longer than limit.
+type overflowModel struct {
+	limit int
+	calls []provider.GenerateParams
+	sizes []int
+	ok    int
+}
+
+func (m *overflowModel) ModelID() string { return "fake-overflow" }
+
+func (m *overflowModel) DoGenerate(ctx context.Context, params provider.GenerateParams) (*provider.GenerateResult, error) {
+	return nil, errors.New("not used")
+}
+
+func requestSize(params provider.GenerateParams) int {
+	n := 0
+	for _, msg := range params.Messages {
+		for _, p := range msg.Content {
+			n += len(p.Text) + len(p.ToolOutput) + len(p.URL)
+		}
+	}
+	return n
+}
+
+func (m *overflowModel) DoStream(ctx context.Context, params provider.GenerateParams) (*provider.StreamResult, error) {
+	m.calls = append(m.calls, params)
+	size := requestSize(params)
+	m.sizes = append(m.sizes, size)
+	if size > m.limit {
+		return nil, &goai.ContextOverflowError{Message: "prompt is too long"}
+	}
+	m.ok++
+	ch := make(chan provider.StreamChunk, 2)
+	ch <- provider.StreamChunk{Type: provider.ChunkText, Text: fmt.Sprintf("summary %d", m.ok)}
+	ch <- provider.StreamChunk{Type: provider.ChunkFinish, FinishReason: provider.FinishStop}
+	close(ch)
+	return &provider.StreamResult{Stream: ch}, nil
+}
+
+func compactWith(t *testing.T, model provider.LanguageModel, in agent.Messages) agent.Messages {
+	t.Helper()
+	sp := &SessionPlugin{session: &Session{ID: "s1"}}
+	return sp.AfterStep(newTurnContext(t, model), agent.AfterStepInfo{Step: 1, Messages: in, HighContextUsage: true})
+}
+
+func TestCompactionStripsLargeToolOutputsOnOverflow(t *testing.T) {
+	var in agent.Messages
+	in.AppendUser("hello")
+	in.AppendAssistant("", agent.ToolCall{ID: "1", Name: "exec"})
+	in.AppendTool(agent.ToolResult{ToolCallID: "1", ToolName: "exec", Output: "HEAD" + strings.Repeat("x", 5000) + "TAIL"})
+	in.AppendAssistant("done")
+	model := &overflowModel{limit: 2000}
+
+	out := compactWith(t, model, in)
+
+	if len(model.calls) != 2 || model.ok != 1 {
+		t.Fatalf("expected one overflow then one summary, got sizes %v", model.sizes)
+	}
+	if !strings.Contains(out[0].Content[0].Text, "summary 1") {
+		t.Fatalf("expected the summary of the stripped history, got %+v", out)
+	}
+	trimmed := model.calls[1].Messages[2].Content[0].ToolOutput
+	if !strings.HasPrefix(trimmed, "HEAD") || !strings.HasSuffix(trimmed, "TAIL") || !strings.Contains(trimmed, "4508 characters omitted") {
+		t.Fatalf("expected the tool output trimmed to its head and tail, got %q", trimmed)
+	}
+	if strings.Contains(in[2].Content[0].ToolOutput, "omitted") {
+		t.Fatalf("expected the original history to stay untouched")
+	}
+}
+
+func TestCompactionSummarizesInChunksOnOverflow(t *testing.T) {
+	var in agent.Messages
+	for i := 0; i < 8; i++ {
+		in.AppendUser(strings.Repeat("q", 300))
+		in.AppendAssistant(strings.Repeat("a", 300))
+	}
+	model := &overflowModel{limit: 1500}
+
+	out := compactWith(t, model, in)
+
+	if model.ok < 2 {
+		t.Fatalf("expected several chunk summaries, got sizes %v", model.sizes)
+	}
+	if want := fmt.Sprintf("summary %d", model.ok); !strings.Contains(out[0].Content[0].Text, want) {
+		t.Fatalf("expected the last chunk's summary %q, got %+v", want, out[0])
+	}
+	// every chunk after the first carries the summary so far
+	seen := 0
+	for _, call := range model.calls {
+		if requestSize(call) > model.limit {
+			continue
+		}
+		seen++
+		first := call.Messages[0].Content[len(call.Messages[0].Content)-1].Text
+		if seen > 1 && !strings.Contains(first, fmt.Sprintf("summary %d", seen-1)) {
+			t.Fatalf("expected chunk %d to start with the previous summary, got %q", seen, first)
+		}
+	}
+}
+
+func TestCompactionDropsHistoryWhenAMessageCannotFit(t *testing.T) {
+	var in agent.Messages
+	in.AppendUser(strings.Repeat("q", 5000))
+	in.AppendAssistant("ok")
+	model := &overflowModel{limit: 1000}
+
+	out := compactWith(t, model, in)
+
+	if len(out) != 2 || out[0].Content[0].Text != droppedHead || out[1].Content[0].Text != summaryAck {
+		t.Fatalf("expected the history dropped, got %+v", out)
+	}
+}
+
+func TestHalfChunkEndKeepsToolRounds(t *testing.T) {
+	var in agent.Messages
+	in.AppendUser("u")
+	in.AppendAssistant("", agent.ToolCall{ID: "1", Name: "exec"})
+	in.AppendTool(agent.ToolResult{ToolCallID: "1", ToolName: "exec", Output: "o"})
+	in.AppendTool(agent.ToolResult{ToolCallID: "2", ToolName: "exec", Output: "o"})
+	in.AppendAssistant("a")
+	in.AppendUser("u")
+
+	cases := []struct{ start, end, want int }{
+		{0, 6, 1}, // the tool results at 2 and 3 cannot start a chunk
+		{0, 2, 1},
+		{0, 1, -1},
+		{1, 5, 4},
+		{4, 6, 5},
+	}
+	for _, c := range cases {
+		if got := halfChunkEnd(in, c.start, c.end); got != c.want {
+			t.Errorf("halfChunkEnd(%d, %d) = %d, want %d", c.start, c.end, got, c.want)
+		}
 	}
 }

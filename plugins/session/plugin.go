@@ -177,8 +177,7 @@ var errCompacting = errors.New("tools are unavailable while the conversation is 
 // so this hook no longer needs a triggerSize or the step's usage.
 //
 // On success it replaces the loop's history (the returned slice) and
-// sp.session.Messages with a compacted summary produced by one extra LLM
-// call. When the history ends on a tool result, the last assistant message
+// sp.session.Messages with a compacted summary (see compactedHead). When the history ends on a tool result, the last assistant message
 // and everything after it are kept verbatim - the model is mid tool round
 // and must not lose the round-trip it is about to answer. On failure the
 // history is returned unchanged.
@@ -199,15 +198,15 @@ func (sp *SessionPlugin) AfterStep(ctx agent.Context, info agent.AfterStepInfo) 
 	return compacted
 }
 
-// compact summarizes messages into a compacted history via one extra LLM
-// call. When the history ends on a tool result, the last assistant message
+// compact summarizes messages into a compacted history (see compactedHead).
+// When the history ends on a tool result, the last assistant message
 // and everything after it are kept verbatim - the model is mid tool round
 // and must not lose the round-trip it is about to answer.
 func (sp *SessionPlugin) compact(ctx agent.Context, messages agent.Messages) (agent.Messages, error) {
 	sp.finalizePage()
 	ctx.EmitBeforeCompacting(messages)
 
-	summary, err := sp.summarize(ctx, messages)
+	head, err := sp.compactedHead(ctx, messages)
 	if err != nil {
 		return nil, err
 	}
@@ -223,9 +222,9 @@ func (sp *SessionPlugin) compact(ctx agent.Context, messages agent.Messages) (ag
 	}
 
 	var compacted agent.Messages
-	compacted.AppendUser("[之前的對話已自動壓縮，以下是摘要]\n" + summary)
+	compacted.AppendUser(head)
 	if len(tail) == 0 {
-		compacted.AppendAssistant("好的，我會依據這份摘要的內容繼續協助。")
+		compacted.AppendAssistant(summaryAck)
 	} else {
 		compacted = append(compacted, tail...)
 	}

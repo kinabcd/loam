@@ -51,7 +51,9 @@ func waitFor(t *testing.T, timeout time.Duration, cond func() bool) {
 
 // newTestGatewayAgent builds a minimal *Agent (bypassing GatewayConfig/
 // newGatewayAgent entirely) so agent/scheduler tests don't need a real
-// provider config - just a fake model and a scratch workspace.
+// provider config - just a fake model and a scratch workspace. The test ends
+// only after the agent's turns do, since they save to the workspace after
+// replying.
 func newTestGatewayAgent(t *testing.T, model *fakeModel) *Agent {
 	t.Helper()
 	workspace := t.TempDir()
@@ -66,7 +68,7 @@ func newTestGatewayAgent(t *testing.T, model *fakeModel) *Agent {
 		t.Fatalf("NewSessionRouter: %v", err)
 	}
 
-	return &Agent{
+	ga := &Agent{
 		Name:          "test-agent",
 		Channels:      []string{"test"},
 		Workspace:     workspace,
@@ -77,6 +79,14 @@ func newTestGatewayAgent(t *testing.T, model *fakeModel) *Agent {
 		Sessions:      sessions,
 		shared:        newAgentShared(),
 	}
+	t.Cleanup(func() {
+		waitFor(t, 5*time.Second, func() bool {
+			ga.shared.mu.Lock()
+			defer ga.shared.mu.Unlock()
+			return len(ga.shared.turns) == 0
+		})
+	})
+	return ga
 }
 
 func TestAgentCommands(t *testing.T) {

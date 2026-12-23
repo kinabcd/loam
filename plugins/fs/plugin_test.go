@@ -379,3 +379,25 @@ func TestReadToolRejectsLargeAudio(t *testing.T) {
 		t.Fatalf("expected a too-large error, got %v", err)
 	}
 }
+
+func TestEditToolOverlappingMatches(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "f.txt")
+	os.WriteFile(path, []byte("aaaaa"), 0o644)
+	edit := func(args string) (string, error) {
+		return newEditTool("").Execute(context.Background(), []byte(`{"path":"`+path+`",`+args+`}`))
+	}
+
+	if _, err := edit(`"old_string":"aaaa","new_string":"b"`); err == nil || !strings.Contains(err.Error(), "not unique") {
+		t.Fatalf("expected overlapping matches to be ambiguous, got %v", err)
+	}
+	if _, err := edit(`"old_string":"","new_string":"b","replace_all":true`); err == nil || !strings.Contains(err.Error(), "required") {
+		t.Fatalf("expected an empty old_string to be rejected, got %v", err)
+	}
+	out, err := edit(`"old_string":"aa","new_string":"b","replace_all":true`)
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if got, _ := os.ReadFile(path); string(got) != "bba" || !strings.Contains(out, "Replaced 2 occurrence(s)") {
+		t.Fatalf("got %q, report %q", got, out)
+	}
+}

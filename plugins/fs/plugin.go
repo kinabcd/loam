@@ -286,8 +286,17 @@ func formatEditReport(report []string) string {
 }
 
 func editPlain(content string, in editInput) (string, []string, error) {
+	if in.OldString == "" {
+		return "", nil, fmt.Errorf("old_string is required")
+	}
 	if in.OldString == in.NewString {
 		return "", nil, fmt.Errorf("old_string and new_string must differ")
+	}
+	// overlapping matches make a single replacement ambiguous, but cannot all
+	// be replaced
+	advance := 1
+	if in.ReplaceAll {
+		advance = len(in.OldString)
 	}
 	var starts []int
 	for i := 0; ; {
@@ -296,7 +305,7 @@ func editPlain(content string, in editInput) (string, []string, error) {
 			break
 		}
 		starts = append(starts, i+idx)
-		i += idx + 1
+		i += idx + advance
 	}
 	if len(starts) == 0 {
 		return "", nil, fmt.Errorf("old_string not found in %s", in.Path)

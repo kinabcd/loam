@@ -151,7 +151,8 @@ func (a *Agent) Process(parentCtx context.Context, userInput string, attachments
 				slog.Debug("using tool", "tool", toolCall.Name, "step", step, "input", toolCall.InputString)
 				a.Plugins.BeforeToolCall(ctx, step, tool, toolCall)
 			},
-			insertedInput: a.InsertedInput,
+			insertedInput:   a.InsertedInput,
+			shrinkToolRound: a.saveToolOutputs,
 			onInsertInput: func(step int, msg Message) {
 				a.Plugins.InsertInput(ctx, step, msg)
 			},

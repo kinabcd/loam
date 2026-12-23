@@ -44,6 +44,11 @@ type loopHooks struct {
 	insertedInput func() []UserInput
 	onInsertInput func(step int, msg Message)
 
+	// shrinkToolRound, when set, makes the last tool round smaller after a
+	// model call overflowed the context; the call is retried once with the
+	// returned history. It reports false when there is nothing to shrink.
+	shrinkToolRound func(messages Messages) (Messages, bool)
+
 	// onAfterStep runs after each step's round-trip is appended to the
 	// history, including the final no-tool step. contextTokens is the step's
 	// context token usage (input + cache read + cache write + output). The
@@ -119,6 +124,19 @@ func runToolLoop(
 		return result
 	}
 
+	callModel := func(step int) drainResult {
+		wait := startModelWait(step, msgs, omitted)
+		sr, err := model.DoStream(ctx, params)
+		if err != nil {
+			wait.finish("", provider.Usage{}, err)
+			return drainResult{err: err}
+		}
+		wait.responded()
+		ds := drainStep(sr.Stream, hooks.onStepDelta, step, wait)
+		wait.finish(string(ds.finishReason), ds.usage, ds.err)
+		return ds
+	}
+
 	for step := 1; step <= maxSteps; step++ {
 		// a cancelled turn stops before another model call
 		if err := ctx.Err(); err != nil {
@@ -129,15 +147,15 @@ func runToolLoop(
 			params.Messages = send(msgs)
 		}
 
-		wait := startModelWait(step, msgs, omitted)
-		sr, err := model.DoStream(ctx, params)
-		if err != nil {
-			wait.finish("", provider.Usage{}, err)
-			return partial(), err
+		ds := callModel(step)
+		// only a round this loop ran is shrunk, never the given history
+		if isContextOverflow(ds.err) && lastStepHadTool && hooks.shrinkToolRound != nil {
+			if shrunk, ok := hooks.shrinkToolRound(msgs); ok {
+				msgs = shrunk
+				params.Messages = send(msgs)
+				ds = callModel(step)
+			}
 		}
-		wait.responded()
-		ds := drainStep(sr.Stream, hooks.onStepDelta, step, wait)
-		wait.finish(string(ds.finishReason), ds.usage, ds.err)
 		if ds.err != nil {
 			return partial(), ds.err
 		}

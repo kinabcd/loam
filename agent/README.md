@@ -287,6 +287,7 @@ func (a *Agent) Process(ctx context.Context, userInput string, attachments ...At
 - `Process` 一律透過 `provider.LanguageModel.DoStream` 驅動 tool loop（見 `agent/loop.go`）；若任何 plugin 設了 `HookStepDelta`，串流增量會轉發給 hook，否則只消費不轉發。
 - `Agent` 本身不保存任何 session 狀態；持久化完全由 `SessionPlugin` 負責。
 - 設了 `MaxImages` 時，歷史中的圖超過上限，最舊的圖在送出時改成一行說明（有檔案路徑時附上，讓 model 需要時再讀一次）；存下的歷史不變。每次省略半個上限的張數，所以送出的歷史在兩批之間只會往後增加，provider 的 prompt cache 不會每步都失效。`Fork` 也套用同樣的限制。
+- tool 執行後的下一次 model 呼叫因 context 不足失敗（`*goai.ContextOverflowError`）時，把這一輪超過 1000 字元的 tool output 各寫成一個檔案（`<loam_path>/tool-output/`，保留七天），歷史中只留頭尾各 250 字元與檔案路徑，然後重試一次。沒有可替換的 output 或重試仍失敗，就照一般的 model 錯誤處理。`ResponseMessages` 仍保留完整 output；`Fork` 不套用。
 - model 呼叫失敗時，錯誤訊息（`發生錯誤：...`）成為該回合的回覆，已完成的步驟保留，`Process` 仍回傳該錯誤。
 - `ctx` 被取消時回合中斷：不再發起新的 model 呼叫，以 `InterruptedReply`（`（使用者中斷了這個回合）`，留在歷史中讓 model 知道工作停下的原因）結束，已完成的步驟保留；`HookAnswer`／`HookAfterChat` 改用不會被取消的 context 照常執行（回覆、存檔），`Process` 回傳 `context.Canceled`。
 - 每個回合結束時印一行 `Info` 等級的 `turn finished` log，帶 `reason` 與整個回合的 token 用量（`input_tokens`／`cache_read_tokens`／`cache_write_tokens`／`output_tokens`）。`reason` 是最後一步的 finish reason（例如 `stop`、`length`），或 `max_steps`（步數用完）、`interrupted`、`error`（附 `error` 欄位）、`command`（觸發指令，沒有呼叫模型）。

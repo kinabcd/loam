@@ -50,13 +50,26 @@ const (
 	readOutputLimit = 10000
 	// readLineLimit 為單行輸出的位元組上限。
 	readLineLimit = 10000
+	// readAudioLimit 為 read 可讀取的音訊檔大小上限（位元組）。
+	readAudioLimit = 10 << 20
+	// editReportLimit 為 edit 結果最多列出的匹配數。
+	editReportLimit = 50
 )
 
 func newReadTool(workingDir string) agent.Tool {
 	tool := agent.NewTool("read", "Read the contents of a file. Supports text files, images, and audio (returned as base64). Binary files are not supported.", "📖",
 		func(ctx context.Context, in readInput) (string, error) {
 			in.Path = resolveBase(workingDir, in.Path)
-			if _, _, ok := media.MediaTypeForExt(strings.ToLower(filepath.Ext(in.Path))); ok {
+			if _, kind := media.MediaTypeForExt(strings.ToLower(filepath.Ext(in.Path))); kind != media.KindUnknown {
+				if kind == media.KindAudio {
+					info, err := os.Stat(in.Path)
+					if err != nil {
+						return "", fmt.Errorf("failed to read %s: %w", in.Path, err)
+					}
+					if info.Size() > readAudioLimit {
+						return "", fmt.Errorf("audio file %s is too large to read: %d bytes (max %d); split or compress it first", in.Path, info.Size(), readAudioLimit)
+					}
+				}
 				dataURI, err := media.LocalFileAsBase64(in.Path)
 				if err != nil {
 					return "", fmt.Errorf("failed to read %s: %w", in.Path, err)
@@ -255,12 +268,21 @@ func newEditTool(workingDir string) agent.Tool {
 			if err := os.WriteFile(in.Path, []byte(updated), 0o644); err != nil {
 				return "", fmt.Errorf("failed to write %s: %w", in.Path, err)
 			}
-			return strings.Join(report, "\n"), nil
+			return formatEditReport(report), nil
 		})
 	tool.ResolveInput = agent.ResolveInputThen("edit", func(ctx context.Context, in editInput) (string, error) {
 		return in.Path, nil
 	})
 	return tool
+}
+
+// formatEditReport joins an edit's report, a summary line followed by one
+// line per match, listing at most editReportLimit matches.
+func formatEditReport(report []string) string {
+	if omitted := len(report) - 1 - editReportLimit; omitted > 0 {
+		report = append(report[:1+editReportLimit:1+editReportLimit], fmt.Sprintf("...[%d more match(es) not listed]", omitted))
+	}
+	return strings.Join(report, "\n")
 }
 
 func editPlain(content string, in editInput) (string, []string, error) {

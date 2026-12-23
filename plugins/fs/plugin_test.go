@@ -333,3 +333,49 @@ func TestReadToolLineNumbers(t *testing.T) {
 		t.Fatalf("read without line numbers = %q, %v", out, err)
 	}
 }
+
+func TestEditToolLimitsReport(t *testing.T) {
+	for _, mode := range []string{"plain", "regex"} {
+		for _, c := range []struct {
+			matches int
+			lines   int
+			omitted string
+		}{
+			{editReportLimit, editReportLimit + 1, ""},
+			{editReportLimit + 7, editReportLimit + 2, "7 more match(es) not listed"},
+		} {
+			path := filepath.Join(t.TempDir(), "f.txt")
+			os.WriteFile(path, []byte(strings.Repeat("foo\n", c.matches)), 0o644)
+
+			out, err := newEditTool("").Execute(context.Background(), []byte(`{"path":"`+path+`","old_string":"foo","new_string":"baz","replace_all":true,"mode":"`+mode+`"}`))
+			if err != nil {
+				t.Fatalf("Execute: %v", err)
+			}
+			lines := strings.Split(out, "\n")
+			if len(lines) != c.lines || !strings.Contains(lines[len(lines)-1], c.omitted) {
+				t.Errorf("%s, %d matches: got %d lines ending in %q", mode, c.matches, len(lines), lines[len(lines)-1])
+			}
+			if got, _ := os.ReadFile(path); strings.Count(string(got), "baz") != c.matches {
+				t.Errorf("%s: expected all %d matches replaced", mode, c.matches)
+			}
+		}
+	}
+}
+
+func TestReadToolRejectsLargeAudio(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "a.mp3")
+	read := func(size int64) (string, error) {
+		os.WriteFile(path, nil, 0o644)
+		if err := os.Truncate(path, size); err != nil {
+			t.Fatal(err)
+		}
+		return newReadTool("").Execute(context.Background(), []byte(`{"path":"`+path+`"}`))
+	}
+
+	if out, err := read(readAudioLimit); err != nil || !strings.HasPrefix(out, "data:audio/mpeg;base64,") {
+		t.Fatalf("expected audio at the limit to be read, got err=%v", err)
+	}
+	if _, err := read(readAudioLimit + 1); err == nil || !strings.Contains(err.Error(), "too large") {
+		t.Fatalf("expected a too-large error, got %v", err)
+	}
+}

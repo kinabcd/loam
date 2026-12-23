@@ -38,16 +38,25 @@ var AudioExtensions = map[string]string{
 	".wma":  "audio/x-ms-wma",
 }
 
-// MediaTypeForExt returns the media type for a lowercased file extension,
-// covering both image and audio types. isImage reports whether it's an image.
-func MediaTypeForExt(ext string) (mediaType string, isImage bool, ok bool) {
+// Kind is the kind of media a file holds.
+type Kind string
+
+const (
+	KindUnknown Kind = ""
+	KindImage   Kind = "image"
+	KindAudio   Kind = "audio"
+)
+
+// MediaTypeForExt returns the media type and kind for a lowercased file
+// extension, or KindUnknown when the extension is not supported.
+func MediaTypeForExt(ext string) (mediaType string, kind Kind) {
 	if mt, found := ImageExtensions[ext]; found {
-		return mt, true, true
+		return mt, KindImage
 	}
 	if mt, found := AudioExtensions[ext]; found {
-		return mt, false, true
+		return mt, KindAudio
 	}
-	return "", false, false
+	return "", KindUnknown
 }
 
 func ResizeWithMaxDim(src image.Image, maxDim int) image.Image {
@@ -78,11 +87,11 @@ func ResizeWithMaxDim(src image.Image, maxDim int) image.Image {
 // derived from the file extension; image files are decoded and resized via
 // LocalImageAsBase64, other media (e.g. audio) are read as raw bytes.
 func LocalFileAsBase64(path string) (string, error) {
-	mediaType, isImage, ok := MediaTypeForExt(strings.ToLower(filepath.Ext(path)))
-	if !ok {
+	mediaType, kind := MediaTypeForExt(strings.ToLower(filepath.Ext(path)))
+	if kind == KindUnknown {
 		return "", fmt.Errorf("unsupported media type: %s", path)
 	}
-	if isImage {
+	if kind == KindImage {
 		return LocalImageAsBase64(path)
 	}
 	data, err := os.ReadFile(path)
@@ -106,7 +115,7 @@ func LocalImageAsBase64(path string) (string, error) {
 		return "", err
 	}
 	scaledImg := ResizeWithMaxDim(img, 1024)
-	mimeType, _, _ := MediaTypeForExt(strings.ToLower(filepath.Ext(path)))
+	mimeType, _ := MediaTypeForExt(strings.ToLower(filepath.Ext(path)))
 	bs := &bytes.Buffer{}
 	if err := encodeImage(bs, scaledImg, mimeType); err != nil {
 		// Fall back to JPEG when the original format can't encode.
